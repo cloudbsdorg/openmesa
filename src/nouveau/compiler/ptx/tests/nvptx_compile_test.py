@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 REVYTECH, Inc.
+#
+# Test of nvptx-compile, the PTX compiler of native CUDA (Track #2426).
+#
+#   nvptx_compile_test.py <nvptx-compile> <data directory>
+#
+# The answer of the helper is read the way libcuda reads it (cuda_code_parse
+# in lib/libcuda/cuda_compiler.c): the same limits, the same refusals.  The
+# golden answer of vector_add is compared byte for byte; it is written when
+# NVPTX_COMPILE_TEST_UPDATE=1 is in the environment.
+
+import json
+import os
+import subprocess
+import sys
+
+helper, data = sys.argv[1], sys.argv[2]
+ok = bad = 0
+
+NAME_MAX = 256
+ENTRY_MAX_BYTES = 16 * 1024 * 1024
+MAX_ENTRIES = 4096
+
+
+def check(cond, name, why=""):
+    global ok, bad
+    if cond:
+        ok += 1
+        print("ok - " + name)
+    else:
+        bad += 1
+        print("not ok - %s: %s" % (name, why))
+
+
+def run(args, text=b""):
+    if isinstance(text, str):
+        text = text.encode()
+    p = subprocess.run([helper] + args, input=text, capture_output=True)
+    return p.returncode, p.stdout, p.stderr.decode(errors="replace")
+
+
+def parse_frame(out):
+    """libcuda's cuda_code_parse: a list of (name, code, gprs, shared, local),
+    or a string that says why libcuda would refuse the answer."""
+    pos = 0
+
+    def line():
+        nonlocal pos
+        i = out.find(b"\n", pos)
+        if i < 0:
+            return None
+        t = out[pos:i].decode()
+        pos = i + 1
+        return t
+
+    if line() != "NVPTXIMG 1":
+        return "does not start with NVPTXIMG 1"
+    entries = []
+    while True:
+        t = line()
+        if t is None:
+            return "no end line"
+        if t == "end":
+            break
+        f = t.split(" ")
+        if len(f) != 6 or f[0] != "entry":
+            return "bad entry line: " + t
+        name = f[1]
+        n, gprs, shared, local = (int(x) for x in f[2:])
+        if (len(name) >= NAME_MAX or n == 0 or n > ENTRY_MAX_BYTES or
+                gprs > 255 or shared > 1 << 30 or local > 1 << 30):
+            return "entry out of range: " + t
+        if len(out) - pos < n + 1 or out[pos + n:pos + n + 1] != b"\n":
+            return "shorter than the entry says"
+        if len(entries) >= MAX_ENTRIES:
+            return "too many kernels"
+        entries.append((name, out[pos:pos + n], gprs, shared, local))
+        pos += n + 1
+    if pos != len(out):
+        return "bytes after the end line"
+    return entries
+
+
+def _v_object(doc, schema, path):
+    if not isinstance(doc, dict):
+        return path + " is not an object"
+    for r in schema.get("required", []):
+        if r not in doc:
+            return "%s lacks %s" % (path, r)
+    props = schema.get("properties", {})
+    for k, v in doc.items():
+        if k in props:
+            e = validate(v, props[k], path + "." + k)
+            if e:
+                return e
+        elif schema.get("additionalProperties") is False:
+            return "%s has the unknown %s" % (path, k)
+    return None
+
+
+def _v_array(doc, schema, path):
+    if not isinstance(doc, list):
+        return path + " is not an array"
+    for i, v in enumerate(doc):
+        e = validate(v, schema["items"], "%s[%d]" % (path, i))
+        if e:
+            return e
+    return None
+
+
+def _v_integer(doc, schema, path):
+    if not isinstance(doc, int) or isinstance(doc, bool):
+        return path + " is not an integer"
+    if doc < schema.get("minimum", doc) or doc > schema.get("maximum", doc):
+        return path + " is out of range"
+    return None
+
+
+def _v_string(doc, schema, path):
+    if not isinstance(doc, str) or len(doc) > schema.get("maxLength", len(doc)):
+        return path + " is not a string of the length"
+    return None
+
+
+VALIDATORS = {"object": _v_object, "array": _v_array,
+              "integer": _v_integer, "string": _v_string}
+
+
+def validate(doc, schema, path="$"):
+    """The part of JSON Schema the schema of the helper uses; returns the
+    first violation or None."""
+    if "const" in schema and doc != schema["const"]:
+        return "%s is not %r" % (path, schema["const"])
+    fn = VALIDATORS.get(schema.get("type"))
+    return fn(doc, schema, path) if fn else None
+
+
+def read(name):
+    with open(os.path.join(data, name), "rb") as f:
+        return f.read()
+
+
+HEADER = ".version 9.0\n.target sm_70\n.address_size 64\n"
+ENTRY = ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n\t.reg .b32 %r<2>;\n"
+GOOD = HEADER + ENTRY + "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n\tst.global.u32 [%rd1], %r1;\n\tret;\n}\n"
+
+# ---- the corpus, end to end -------------------------------------------------
+corpus = [
+    ("vector_add.ptx", {"_Z4vaddPKfS0_Pfi": (28, 0, 0)}),
+    ("saxpy.ptx", {"_Z5saxpyPfS_fi": (24, 0, 0)}),
+    ("reduce_part.ptx", {"_Z12reduce_partPKfPfi": (20, 0, 0)}),
+    ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
+    ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
+]
+for f, kernels in corpus:
+    rc, out, err = run(["--sm", "120"], read(f))
+    check(rc == 0 and err == "", "%s compiles for sm_120" % f, "rc=%d %s" % (rc, err))
+    entries = parse_frame(out)
+    check(isinstance(entries, list), "%s answer is a frame libcuda reads" % f, entries)
+    if not isinstance(entries, list):
+        continue
+    check([e[0] for e in entries] == list(kernels), "%s names its kernels" % f,
+          [e[0] for e in entries])
+    for name, code, gprs, shared, local in entries:
+        pb, sh, lo = kernels[name]
+        check(len(code) % 16 == 0 and len(code) >= 16 and gprs > 0,
+              "%s/%s has code and registers" % (f, name), (len(code), gprs))
+        check(shared == sh, "%s/%s shared bytes are %d" % (f, name, sh), shared)
+        check(local >= lo, "%s/%s local bytes cover %d" % (f, name, lo), local)
+    rc, js, err = run(["--sm", "120", "--json"], read(f))
+    doc = json.loads(js) if rc == 0 else {}
+    check(doc.get("schema_version") == 1 and doc.get("sm") == 120,
+          "%s --json has the schema version and the sm" % f, js[:80])
+    schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
+    check(validate(doc, schema) is None, "%s --json follows its schema" % f,
+          validate(doc, schema))
+    k = {x["name"]: x for x in doc.get("kernels", [])}
+    check(all(k[n]["param_bytes"] == kernels[n][0] and
+              k[n]["code_bytes"] == len(c) and k[n]["gprs"] == g
+              for n, c, g, _, _ in entries) if k else False,
+          "%s --json agrees with the frame" % f)
+
+# ---- the golden framed answer -----------------------------------------------
+golden = os.path.join(data, "golden", "vector_add.sm120.nvptximg")
+rc, out, err = run(["--sm", "120"], read("vector_add.ptx"))
+if os.environ.get("NVPTX_COMPILE_TEST_UPDATE"):
+    os.makedirs(os.path.dirname(golden), exist_ok=True)
+    with open(golden, "wb") as f:
+        f.write(out)
+try:
+    want = open(golden, "rb").read()
+except OSError:
+    want = None
+check(want is not None and out == want, "vector_add sm_120 is the golden answer",
+      "missing" if want is None else "differs from %s" % golden)
+check(run(["--sm", "120"], read("vector_add.ptx"))[1] == out,
+      "the compiler is deterministic")
+
+# ---- every SM it knows ------------------------------------------------------
+for sm in (70, 75, 80, 86, 89, 90, 100, 120):
+    rc, out, err = run(["--sm", str(sm)], GOOD)
+    entries = parse_frame(out) if rc == 0 else err
+    check(isinstance(entries, list) and entries[0][0] == "k",
+          "a kernel compiles for sm_%d" % sm, err)
+
+# ---- the PTX target against the device ---------------------------------------
+check(run(["--sm", "86"], read("vector_add.ptx"))[0] == 1,
+      "refusal: PTX for sm_120 on an sm_86 device")
+rc, out, err = run(["--sm", "86"], read("vector_add.ptx"))
+check("targets sm_120" in err and "sm_86" in err and out == b"",
+      "refusal: the diagnostic names both", err)
+check(run(["--sm", "121"], HEADER.replace("sm_70", "sm_120a") + ENTRY + "\tret;\n}\n")[0] == 1,
+      "refusal: sm_120a runs only on sm 12.0")
+check(run(["--sm", "120"], HEADER.replace("sm_70", "sm_120a") + ENTRY + "\tret;\n}\n")[0] == 0,
+      "sm_120a runs on sm 12.0")
+check(run(["--sm", "121"], HEADER.replace("sm_70", "sm_120f") + ENTRY + "\tret;\n}\n")[0] == 0,
+      "sm_120f runs on sm 12.1")
+
+# ---- the refusals -------------------------------------------------------------
+def refused(name, args, text, want_rc, want_err):
+    rc, out, err = run(args, text)
+    check(rc == want_rc and out == b"" and want_err in err, "refusal: " + name,
+          "rc=%d out=%d err=%r" % (rc, len(out), err))
+
+refused("bad PTX", ["--sm", "120"], ".version 9.0\n.target sm_120\n.visible .entry k( {\n",
+        1, "nvptx-compile: ")
+rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tmov.u32 %r1, 1\n\tret;\n}\n")
+check(rc == 1 and err.split(": ", 1)[1].count(":") >= 2, "refusal: bad PTX names line and column", err)
+refused("empty input", ["--sm", "120"], "", 1, "nvptx-compile: ")
+refused("unsupported op", ["--sm", "120"],
+        HEADER + ".visible .entry k()\n{\n\tbar.sync 0;\n\tret;\n}\n", 1,
+        "the instruction bar is not supported yet")
+refused("unknown SM", ["--sm", "99"], GOOD, 1, "the SM 99 is not known")
+refused("unknown SM names the ones it knows", ["--sm", "99"], GOOD, 1, " 120 ")
+
+# The limit of the input: the size itself is taken, one byte more is not.
+LIMIT = 64 * 1024 * 1024
+pad = LIMIT - len(GOOD) - 3
+big = GOOD.encode() + b"//" + b"x" * pad + b"\n"
+check(len(big) == LIMIT and run(["--sm", "120"], big)[0] == 0,
+      "an input of the limit itself is taken")
+refused("an input one byte over the limit", ["--sm", "120"], big + b"x", 1,
+        "larger than")
+refused("SM zero", ["--sm", "0"], GOOD, 1, "the SM 0 is not known")
+refused("no kernel", ["--sm", "120"], HEADER + ".func f()\n{\n\tret;\n}\n", 1,
+        "the module has no kernel")
+refused("oversized params", ["--sm", "120"],
+        HEADER + ".visible .entry k(.param .align 1 .b8 p[40000])\n{\n\tret;\n}\n", 1,
+        "weigh 40000 bytes")
+refused("a store to a parameter", ["--sm", "120"],
+        HEADER + ".visible .entry k(.param .u32 p)\n{\n\t.reg .b32 %r<2>;\n"
+        "\tmov.u32 %r1, 1;\n\tst.param.u32 [p], %r1;\n\tret;\n}\n", 1,
+        "a store to the parameter space")
+refused("a block over 1024 threads", ["--sm", "120"],
+        HEADER + ".visible .entry k() .reqntid 2048, 1, 1;\n{\n\tret;\n}\n", 1,
+        "the limit is 1024")
+refused("a kernel name too long for libcuda", ["--sm", "120"],
+        HEADER + ".visible .entry " + "k" * 300 + "()\n{\n\tret;\n}\n", 1,
+        "is longer than 255 bytes")
+refused("too much shared memory", ["--sm", "120"],
+        HEADER + ".visible .entry k()\n{\n\t.shared .align 4 .b8 s[70000];\n\tret;\n}\n", 1,
+        "bytes of shared memory")
+refused("no --sm", [], GOOD, 2, "usage:")
+refused("--sm without a value", ["--sm"], GOOD, 2, "usage:")
+refused("--sm that is not a number", ["--sm", "abc"], GOOD, 2, "is not an SM number")
+refused("an unknown option", ["--sm", "120", "--bogus"], GOOD, 2, "usage:")
+
+rc, out, err = run(["--help"])
+check(rc == 0 and b"usage: nvptx-compile" in out, "--help prints the usage")
+
+# A param limit that fits is taken.
+rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k(.param .align 1 .b8 p[32764])\n{\n\tret;\n}\n")
+check(rc == 0 and isinstance(parse_frame(out), list), "parameters at the limit compile", err)
+
+# A module of several kernels answers every one, in order.
+two = HEADER + "".join(
+    ".visible .entry k%d(.param .u64 p)\n{\n\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<2>;\n"
+    "\tld.param.u64 %%rd1, [p];\n\tmov.u32 %%r1, %%tid.x;\n\tst.global.u32 [%%rd1], %%r1;\n\tret;\n}\n" % i
+    for i in range(3))
+rc, out, err = run(["--sm", "120"], two)
+entries = parse_frame(out)
+check(isinstance(entries, list) and [e[0] for e in entries] == ["k0", "k1", "k2"],
+      "a module of three kernels answers three", err)
+
+schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
+good_doc = json.loads(run(["--sm", "120", "--json"], read("vector_add.ptx"))[1])
+check(validate(good_doc, schema) is None, "the schema takes a real document")
+good_doc["schema_version"] = 2
+check(validate(good_doc, schema) is not None,
+      "the schema check refuses a wrong schema_version")
+
+print("%d checks passed, %d failed" % (ok, bad))
+sys.exit(0 if bad == 0 else 1)

@@ -20,6 +20,7 @@ libnvptx_nir = static_library(
   'nvptx_nir',
   files(
     'ptx_nir.c',
+    'ptx_nir_lower.c',
   ),
   link_with : libnvptx,
   dependencies : [idep_nir, idep_mesautil],
@@ -54,4 +55,32 @@ test(
   nvptx_nir_test,
   suite : ['nvptx'],
   workdir : meson.current_source_dir() / 'tests' / 'data',
+)
+
+# CloudBSD fork: the PTX compiler of native CUDA, the helper libcuda starts.
+nvptx_compile = executable(
+  'nvptx-compile',
+  files('nvptx_compile.c'),
+  link_with : libnvptx_nir,
+  dependencies : [idep_nak, idep_nir, idep_nvidia_headers, idep_mesautil],
+  include_directories : [include_directories('.'), inc_src],
+  install : true,
+  install_dir : get_option('libexecdir') / 'cuda-native',
+)
+
+test(
+  'nvptx_compile',
+  prog_python,
+  args : [
+    files('tests/nvptx_compile_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
+  suite : ['nvptx'],
+)
+
+install_man('nvptx-compile.1')
+install_data(
+  'nvptx-compile.schema.json',
+  install_dir : get_option('datadir') / 'cuda-native',
 )

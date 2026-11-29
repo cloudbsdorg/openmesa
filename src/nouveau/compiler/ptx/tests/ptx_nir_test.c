@@ -1220,6 +1220,270 @@ test_workgroup_zero(void)
    ralloc_free(ctx);
 }
 
+
+/*
+ * The lowering for NAK.  The NIR of a kernel that ptx_nir_lower has
+ * lowered is structured, holds no variable of a register and no
+ * dereference, and is valid.
+ */
+static const char *
+lowered_defect(nir_shader *shader)
+{
+   const char *defect = NULL;
+
+   nir_foreach_function_impl(impl, shader) {
+      if (!impl->structured)
+         return "the function is not structured";
+
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_deref)
+               return "a dereference is left";
+            if (instr->type == nir_instr_type_intrinsic) {
+               nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+
+               if (intr->intrinsic == nir_intrinsic_load_workgroup_size ||
+                   intr->intrinsic == nir_intrinsic_load_num_workgroups)
+                  return "a launch system value is left";
+            }
+         }
+      }
+   }
+
+   nir_foreach_variable_in_shader(var, shader)
+      defect = "a variable of a state space is left";
+
+   return defect;
+}
+
+/* The lowered NIR of the kernel of a module of text; NULL when refused. */
+static nir_shader *
+lower_text(void *ctx, const char *text, const char *entry,
+           struct ptx_diag *diag)
+{
+   struct ptx_module *m;
+
+   memset(diag, 0, sizeof(*diag));
+   m = ptx_parse(ctx, text, strlen(text), diag);
+   if (!m)
+      return NULL;
+
+   return ptx_to_nak_nir(ctx, m, entry, NULL, diag);
+}
+
+static void
+test_lowering_corpus(void)
+{
+   static const struct {
+      const char *file;
+      const char *entry;
+   } files[] = {
+      { "vector_add.ptx", "_Z4vaddPKfS0_Pfi" },
+      { "saxpy.ptx", "_Z5saxpyPfS_fi" },
+      { "reduce_part.ptx", "_Z12reduce_partPKfPfi" },
+      { "loop_sum.ptx", "loop_sum" },
+      { "shared_local.ptx", "shared_local" },
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(files); i++) {
+      void *ctx = ralloc_context(NULL);
+      struct ptx_diag diag;
+      struct ptx_module *m = parse_file(ctx, files[i].file, &diag);
+      nir_shader *shader;
+      char name[160];
+
+      snprintf(name, sizeof(name), "lower: %s lowers", files[i].file);
+      shader = m ? ptx_to_nak_nir(ctx, m, files[i].entry, NULL, &diag) : NULL;
+      check(shader != NULL, name, "%s", diag.msg);
+      if (shader) {
+         const char *defect = lowered_defect(shader);
+
+         snprintf(name, sizeof(name), "lower: %s is structured SSA for NAK",
+                  files[i].file);
+         check(defect == NULL, name, "%s", defect ? defect : "");
+      }
+      ralloc_free(ctx);
+   }
+}
+
+static void
+test_lowering_loop(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m = parse_file(ctx, "loop_sum.ptx", &diag);
+   nir_shader *shader = m ? ptx_to_nak_nir(ctx, m, "loop_sum", NULL, &diag) : NULL;
+   unsigned loops = 0, phis = 0;
+
+   if (shader) {
+      nir_foreach_function_impl(impl, shader) {
+         nir_foreach_block(block, impl) {
+            if (nir_block_cf_tree_next(block) &&
+                block->cf_node.parent->type == nir_cf_node_loop &&
+                block == nir_loop_first_block(
+                            nir_cf_node_as_loop(block->cf_node.parent)))
+               loops++;
+            nir_foreach_phi(phi, block)
+               phis++;
+         }
+      }
+   }
+   check(loops == 1, "lower: the backward branch is one loop", "got %u", loops);
+   check(phis >= 2, "lower: the loop carries its registers in phis", "got %u",
+         phis);
+   ralloc_free(ctx);
+}
+
+static void
+test_lowering_memory(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m = parse_file(ctx, "shared_local.ptx", &diag);
+   nir_shader *shader = m ? ptx_to_nak_nir(ctx, m, "shared_local", NULL, &diag) : NULL;
+
+   check(shader != NULL, "lower: the memory kernel lowers", "%s", diag.msg);
+   if (shader) {
+      check(shader->info.shared_size == 256, "lower: the shared size is 256",
+            "got %u", shader->info.shared_size);
+      check(shader->scratch_size == 16, "lower: the scratch size is 16",
+            "got %u", shader->scratch_size);
+      check(count_intrinsic(shader, nir_intrinsic_load_shared) == 1 &&
+               count_intrinsic(shader, nir_intrinsic_store_shared) == 1 &&
+               count_intrinsic(shader, nir_intrinsic_load_scratch) == 1 &&
+               count_intrinsic(shader, nir_intrinsic_store_scratch) == 1 &&
+               count_intrinsic(shader, nir_intrinsic_store_global) == 1 &&
+               count_intrinsic(shader, nir_intrinsic_ldc_nv) == 1,
+            "lower: every space has its own operation", "");
+   }
+   ralloc_free(ctx);
+}
+
+/* A kernel with a fixed block reads %ntid as a constant. */
+static void
+test_lowering_launch_values(void)
+{
+   static const char fixed[] =
+      ".version 9.0\n.target sm_120\n.address_size 64\n"
+      ".visible .entry k(.param .u64 p) .reqntid 64, 2, 1;\n{\n"
+      "\t.reg .b32 %r<3>;\n\t.reg .b64 %rd<2>;\n"
+      "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %ntid.y;\n"
+      "\tmov.u32 %r2, %nctaid.x;\n\tadd.u32 %r1, %r1, %r2;\n"
+      "\tst.global.u32 [%rd1], %r1;\n\tret;\n}\n";
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   nir_shader *shader = lower_text(ctx, fixed, "k", &diag);
+
+   check(shader != NULL, "lower: a fixed block lowers", "%s", diag.msg);
+   if (shader) {
+      /* The parameter and the grid (three values) come from the buffer; the
+       * block is a constant.
+       */
+      check(count_intrinsic(shader, nir_intrinsic_ldc_nv) == 4,
+            "lower: a fixed block is a constant", "got %u reads",
+            count_intrinsic(shader, nir_intrinsic_ldc_nv));
+   }
+
+   /* A block that is set at launch is read from the buffer as well. */
+   shader = lower_text(ctx, ".version 9.0\n.target sm_120\n.address_size 64\n"
+                       ".visible .entry k(.param .u64 p)\n{\n"
+                       "\t.reg .b32 %r<3>;\n\t.reg .b64 %rd<2>;\n"
+                       "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %ntid.y;\n"
+                       "\tmov.u32 %r2, %nctaid.x;\n\tadd.u32 %r1, %r1, %r2;\n"
+                       "\tst.global.u32 [%rd1], %r1;\n\tret;\n}\n",
+                       "k", &diag);
+   check(shader != NULL && count_intrinsic(shader, nir_intrinsic_ldc_nv) == 7,
+         "lower: a block set at launch is read from the buffer",
+         "got %u reads", shader ? count_intrinsic(shader, nir_intrinsic_ldc_nv) : 0);
+   ralloc_free(ctx);
+}
+
+static void
+check_lower_error(const char *name, const char *body, const char *entry,
+                  const char *msg)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   char *text = ralloc_asprintf(ctx, "%s%s", test_header, body);
+   nir_shader *shader = lower_text(ctx, text, entry, &diag);
+
+   check(shader == NULL && strstr(diag.msg, msg) != NULL, name,
+         "expected '%s', got '%s'", msg, shader ? "a shader" : diag.msg);
+   ralloc_free(ctx);
+}
+
+static void
+test_lowering_errors(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m;
+   nir_shader *shader;
+
+   check_lower_error("lower error: a store to a parameter",
+                     ".visible .entry k(.param .u32 p)\n{\n\t.reg .b32 %r<2>;\n"
+                     "\tmov.u32 %r1, 1;\n\tst.param.u32 [p], %r1;\n\tret;\n}\n",
+                     "k",
+                     "a store to the parameter space is not supported yet");
+
+   check_lower_error("lower error: parameters beyond the buffer",
+                     ".visible .entry k(.param .align 1 .b8 p[40000])\n{\n"
+                     "\tret;\n}\n",
+                     "k", "the parameters of the kernel k weigh 40000 bytes");
+
+   check_lower_error("lower error: parameters at the limit are taken",
+                     ".visible .entry k(.param .align 1 .b8 p[32765])\n{\n"
+                     "\tret;\n}\n",
+                     "k", "weigh 32765 bytes: the limit is 32764");
+
+   check_lower_error("lower error: a kernel that is not in the module",
+                     ".visible .entry k()\n{\n\tret;\n}\n", "nothing",
+                     "the module has no kernel named nothing");
+
+   check_lower_error("lower error: a builder error comes through",
+                     ".visible .entry k()\n{\n\tbar.sync 0;\n\tret;\n}\n", "k",
+                     "the instruction bar is not supported yet");
+
+   /* A shader of two kernels is not what the lowering takes. */
+   m = ptx_parse(ctx,
+                 ".version 9.0\n.target sm_120\n.address_size 64\n"
+                 ".visible .entry a()\n{\n\tret;\n}\n"
+                 ".visible .entry b()\n{\n\tret;\n}\n",
+                 strlen(".version 9.0\n.target sm_120\n.address_size 64\n"
+                        ".visible .entry a()\n{\n\tret;\n}\n"
+                        ".visible .entry b()\n{\n\tret;\n}\n"),
+                 &diag);
+   shader = m ? ptx_to_nir(ctx, m, &diag) : NULL;
+   check(shader != NULL && !ptx_nir_lower(shader, &diag) &&
+            strstr(diag.msg, "the shader holds 2 kernels") != NULL,
+         "lower error: two kernels", "got '%s'", diag.msg);
+   check(shader != NULL && !ptx_nir_lower(shader, NULL),
+         "lower error: two kernels without a diagnostic", "");
+
+   /* One kernel of two builds alone, and with its own sizes. */
+   shader = lower_text(ctx,
+                       ".version 9.0\n.target sm_120\n.address_size 64\n"
+                       ".visible .entry a()\n{\n\t.shared .b8 x[64];\n\tret;\n}\n"
+                       ".visible .entry b()\n{\n\t.shared .b8 y[128];\n\tret;\n}\n",
+                       "b", &diag);
+   check(shader != NULL && shader->info.shared_size == 128,
+         "lower: one kernel of two has its own shared size", "got %u",
+         shader ? shader->info.shared_size : 0);
+
+   /* Code after a jump nothing enters does not break the structure. */
+   shader = lower_text(ctx,
+                       ".version 9.0\n.target sm_120\n.address_size 64\n"
+                       ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+                       "\tbra $L1;\n\tmov.u32 %r1, 1;\n$L1:\n\tret;\n"
+                       "\tmov.u32 %r1, 2;\n}\n",
+                       "k", &diag);
+   check(shader != NULL && lowered_defect(shader) == NULL,
+         "lower: unreachable code is dropped", "%s", diag.msg);
+
+   ralloc_free(ctx);
+}
+
 /* The corpus writer reports a file it cannot write. */
 static void
 test_write_file_failure(void)
@@ -1239,23 +1503,34 @@ main(void)
     */
    glsl_type_singleton_init_or_ref();
 
-   test_corpus();
-   test_errors();
-   test_null_module();
-   test_sreg_components();
-   test_properties();
-   test_options_outlive_build();
-   test_nested_scopes();
-   test_guards();
-   test_arith_semantics();
-   test_arith_errors();
-   test_sreg_defects();
-   test_layouts();
-   test_scopes();
-   test_workgroup_size();
-   test_workgroup_disagreement();
-   test_workgroup_zero();
-   test_write_file_failure();
+   static void (*const tests[])(void) = {
+      test_corpus,
+      test_errors,
+      test_null_module,
+      test_sreg_components,
+      test_properties,
+      test_options_outlive_build,
+      test_nested_scopes,
+      test_guards,
+      test_arith_semantics,
+      test_arith_errors,
+      test_sreg_defects,
+      test_layouts,
+      test_scopes,
+      test_workgroup_size,
+      test_workgroup_disagreement,
+      test_workgroup_zero,
+      test_lowering_corpus,
+      test_lowering_loop,
+      test_lowering_memory,
+      test_lowering_launch_values,
+      test_lowering_errors,
+      test_write_file_failure,
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(tests); i++)
+      tests[i]();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
 
