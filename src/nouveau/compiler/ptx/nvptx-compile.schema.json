@@ -5,7 +5,7 @@
   "required": ["schema_version", "sm", "abi", "kernels"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "sm": { "type": "integer", "minimum": 50 },
     "abi": {
       "type": "object",
@@ -23,7 +23,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "code_bytes", "gprs", "shared_bytes", "local_bytes", "param_bytes", "params"],
+        "required": ["name", "code_bytes", "gprs", "shared_bytes", "local_bytes", "param_bytes", "dynamic_shared", "params"],
         "additionalProperties": false,
         "properties": {
           "name": { "type": "string", "maxLength": 255 },
@@ -32,6 +32,16 @@
           "shared_bytes": { "type": "integer", "minimum": 0 },
           "local_bytes": { "type": "integer", "minimum": 0 },
           "param_bytes": { "type": "integer", "minimum": 0, "maximum": 32764 },
+          "dynamic_shared": {
+            "type": "object",
+            "required": ["used", "offset", "align"],
+            "additionalProperties": false,
+            "properties": {
+              "used": { "type": "boolean" },
+              "offset": { "type": "integer", "minimum": 0, "maximum": 65535 },
+              "align": { "type": "integer", "minimum": 1 }
+            }
+          },
           "params": {
             "type": "array",
             "items": {

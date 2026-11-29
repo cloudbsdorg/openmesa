@@ -47,15 +47,18 @@ is the name of the kernel in the PTX.
 .Va gprs
 is the number of registers of one thread.
 .Va shared_bytes
-is the static shared memory of one block, and
+is the static shared memory of one block, padded up to the alignment of the
+.Li extern .shared
+arrays of the kernel, which start at that offset: a launch adds its dynamic
+shared bytes.
 .Va local_bytes
-the local memory of one thread, spills included.
+is the local memory of one thread, spills included.
 .Pp
 With
 .Fl Fl json
 the answer is one JSON object with
 .Va schema_version
-(1),
+(2),
 .Va sm ,
 .Va abi
 and
@@ -66,7 +69,11 @@ Each kernel has
 .Va gprs ,
 .Va shared_bytes ,
 .Va local_bytes ,
-.Va param_bytes
+.Va param_bytes ,
+.Va dynamic_shared
+(whether the kernel has
+.Li extern .shared
+arrays, where they start and their alignment)
 and
 .Va params ,
 the list of the offset and the size of each parameter.

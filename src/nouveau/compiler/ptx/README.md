@@ -129,8 +129,45 @@ The builder turns the tree of a module into NIR.  The model:
 
 ## What slice 2 does not cover yet
 
-- the calls, the barriers, the shuffles, the vector types and the rest of
-  the ISA: each is refused with a message that names it.
+- the vector types, the warp-level instructions other than `shfl.sync`, and
+  the rest of the ISA: each is refused with a message that names it.
+- refused on purpose, with the reason in the message: `bar.arrive` and
+  `bar.red` (NAK has one barrier that arrives and waits together), a barrier
+  number other than 0, a thread count of `bar.sync` that is not the
+  `.reqntid` size, `bar.warp.sync`, a fence or an acquire/release atomic at
+  `.sys` scope (NIR has no system scope), calls through a register, calls of
+  a function with no body, and recursion.
+
+## Slice 4: barriers, calls, atomics, division, dynamic shared memory
+
+- `bar.sync` and `barrier.sync` (barrier 0) are a NIR workgroup barrier that
+  orders shared and global memory; `membar.{cta,gl}` and
+  `fence.{sc,acq_rel}.{cta,gpu}` are NIR memory barriers of that scope.
+- `atom` and `red` (global and shared; add, min, max, and, or, xor, exch, cas;
+  32 and 64 bits; `add.f32`) become NIR atomics; `.acquire`, `.release` and
+  `.acq_rel` add a fence after, before or around.  `shfl.sync.{up,down,bfly,idx}.b32`
+  follows the ISA (clamp, segment mask, out-of-range lanes keep their value);
+  the member mask is assumed to name the running threads.  `and`, `or`,
+  `xor`, `not`, `shl` and `shr` follow the ISA, including counts of the width
+  or more.
+- `.func` calls are inlined where they stand.  The `.param` objects of the
+  call live in local memory; the parameters of the function are those
+  objects.  A function nothing calls takes no room, and the shared and local
+  objects of a called function sit beside the kernel's.  Recursion is
+  refused before the build, with the names.
+- `div.rn.f32` is IEEE division, correctly rounded for every input
+  (`ptx_nir_div.c`, from fused multiply-adds, branch free; `.ftz` flushes
+  denormals).  `div.approx.f32` and `div.full.f32` use the reciprocal as the
+  ISA allows; `div.f32` with no form is refused.  The test checks the result
+  against the division of the host for every class of input and for a
+  reciprocal that is exact and off by up to three ulps.
+- dynamic shared memory: `.extern .shared` arrays all start at the end of the
+  static shared memory, which the compiler pads to their alignment; the launch
+  adds its dynamic bytes to `shared_bytes`.  `--json` reports
+  `dynamic_shared` (`used`, `offset`, `align`).
+- `ptx_launch.h` is the one exported header: the layout of constant buffer 0
+  and `ptx_param_layout`, the one function that lays the `.param` list out
+  (the builder and `nvptx-compile` both use it).
 
 ## Slice 3: NAK and `nvptx-compile`
 
@@ -163,8 +200,7 @@ NAK knows SM 12.0 (Blackwell, the RTX 5060 Ti): the encoder, the latencies
 and the legalization all have it, so nothing is missing for 120.  The code
 has not run on a device yet.  A block whose size is set at launch is compiled
 for `.maxntid`, or 1024 threads, so the register limit lets every legal launch
-run.  `div.f32` becomes a multiply by the reciprocal in NAK, which is not the
-IEEE division the ISA names for `div.rn`.
+run.
 
 ## The API
 
@@ -195,7 +231,9 @@ libcuda does, compares the golden answer for vector_add
 (`tests/data/golden/vector_add.sm120.nvptximg`; written when
 `NVPTX_COMPILE_TEST_UPDATE=1`) and drives every refusal.
 
-The test programs are `tests/ptx_parse_test.c` and `tests/ptx_nir_test.c`;
+The test programs are `tests/ptx_parse_test.c`, `tests/ptx_nir_test.c`,
+`tests/ptx_features_test.c` (barriers, atomics, shuffles, shifts, calls,
+dynamic shared memory, division) and `tests/ptx_layout_test.c`;
 their data is the PTX that our own clang 23 produced, in `tests/data/`.
 
 The NIR test builds the kernels of the corpus, checks that the NIR is valid

@@ -229,18 +229,13 @@ check_error_at(const char *name, const char *body, const char *msg,
 static void
 test_errors(void)
 {
-   check_error("error: a barrier",
-               ".visible .entry k()\n{\n\tbar.sync 0;\n\tret;\n}\n",
-               "the instruction bar is not supported yet");
+   check_error("error: a vote",
+               ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n",
+               "the instruction vote is not supported yet");
 
-   check_error("error: a call",
-               ".visible .entry k()\n{\n\tcall.uni f;\n\tret;\n}\n",
-               "the instruction call is not supported yet");
-
-   check_error("error: a shuffle",
-               ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
-               "\tshfl.sync.down.b32 %r1, %r0, 1, 31, -1;\n\tret;\n}\n",
-               "the instruction shfl is not supported yet");
+   check_error("error: a call of a function that is not there",
+               ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n",
+               "the function f is not defined in the module");
 
    check_error("error: a register that is not declared",
                ".visible .entry k()\n{\n\tmov.u32 %r1, %r2;\n\tret;\n}\n",
@@ -751,7 +746,8 @@ static const struct sem_case sem_cases[] = {
    { "rem.u32 %r1, %r2, %r3;", nir_op_umod, 1, nir_op_imod, 0 },
    { "div.s32 %r1, %r2, %r3;", nir_op_idiv, 1, nir_op_udiv, 0 },
    { "div.u32 %r1, %r2, %r3;", nir_op_udiv, 1, nir_op_idiv, 0 },
-   { "div.rn.f32 %f1, %f2, %f3;", nir_op_fdiv, 1, nir_op_idiv, 0 },
+   { "div.approx.f32 %f1, %f2, %f3;", nir_op_fdiv, 1, nir_op_idiv, 0 },
+   { "div.full.f32 %f1, %f2, %f3;", nir_op_fdiv, 1, nir_op_idiv, 0 },
    { "mul.hi.s32 %r1, %r2, %r3;", nir_op_imul_high, 1, nir_op_imul, 0 },
    { "mul.hi.u32 %r1, %r2, %r3;", nir_op_umul_high, 1, nir_op_imul, 0 },
    { "mul.hi.u64 %rd1, %rd2, %rd3;", nir_op_umul_high, 1, nir_op_imul, 0 },
@@ -1025,10 +1021,11 @@ test_layouts(void)
       ".visible .entry a()\n{\n\t.shared .b128 x[2];\n\tret;\n}\n",
       "the type of the object x is not supported yet");
 
-   check_error("error: an array with no size",
-      ".extern .shared .align 16 .b8 smem[];\n"
+   check_error("error: an array with no size that is not extern",
+      ".shared .align 16 .b8 smem[];\n"
       ".visible .entry a()\n{\n\tret;\n}\n",
-      "the object smem has no size of its own, which is not supported yet");
+      "the object smem has no size: an array without a size is the dynamic "
+      "shared memory, which is declared .extern .shared");
 
    check_error("error: a parameter of a type that is not built",
       ".visible .entry a(.param .b128 p)\n{\n\tret;\n}\n",
@@ -1268,7 +1265,7 @@ lower_text(void *ctx, const char *text, const char *entry,
    if (!m)
       return NULL;
 
-   return ptx_to_nak_nir(ctx, m, entry, NULL, diag);
+   return ptx_to_nak_nir(ctx, m, entry, NULL, NULL, diag);
 }
 
 static void
@@ -1283,6 +1280,8 @@ test_lowering_corpus(void)
       { "reduce_part.ptx", "_Z12reduce_partPKfPfi" },
       { "loop_sum.ptx", "loop_sum" },
       { "shared_local.ptx", "shared_local" },
+      { "reduce_sum.ptx", "_Z10reduce_sumPKfPfi" },
+      { "reduce_sum.ptx", "_Z14reduce_max_i32PKiPii" },
    };
    unsigned i;
 
@@ -1294,7 +1293,7 @@ test_lowering_corpus(void)
       char name[160];
 
       snprintf(name, sizeof(name), "lower: %s lowers", files[i].file);
-      shader = m ? ptx_to_nak_nir(ctx, m, files[i].entry, NULL, &diag) : NULL;
+      shader = m ? ptx_to_nak_nir(ctx, m, files[i].entry, NULL, NULL, &diag) : NULL;
       check(shader != NULL, name, "%s", diag.msg);
       if (shader) {
          const char *defect = lowered_defect(shader);
@@ -1313,7 +1312,7 @@ test_lowering_loop(void)
    void *ctx = ralloc_context(NULL);
    struct ptx_diag diag;
    struct ptx_module *m = parse_file(ctx, "loop_sum.ptx", &diag);
-   nir_shader *shader = m ? ptx_to_nak_nir(ctx, m, "loop_sum", NULL, &diag) : NULL;
+   nir_shader *shader = m ? ptx_to_nak_nir(ctx, m, "loop_sum", NULL, NULL, &diag) : NULL;
    unsigned loops = 0, phis = 0;
 
    if (shader) {
@@ -1341,7 +1340,7 @@ test_lowering_memory(void)
    void *ctx = ralloc_context(NULL);
    struct ptx_diag diag;
    struct ptx_module *m = parse_file(ctx, "shared_local.ptx", &diag);
-   nir_shader *shader = m ? ptx_to_nak_nir(ctx, m, "shared_local", NULL, &diag) : NULL;
+   nir_shader *shader = m ? ptx_to_nak_nir(ctx, m, "shared_local", NULL, NULL, &diag) : NULL;
 
    check(shader != NULL, "lower: the memory kernel lowers", "%s", diag.msg);
    if (shader) {
@@ -1442,8 +1441,8 @@ test_lowering_errors(void)
                      "the module has no kernel named nothing");
 
    check_lower_error("lower error: a builder error comes through",
-                     ".visible .entry k()\n{\n\tbar.sync 0;\n\tret;\n}\n", "k",
-                     "the instruction bar is not supported yet");
+                     ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n", "k",
+                     "the instruction vote is not supported yet");
 
    /* A shader of two kernels is not what the lowering takes. */
    m = ptx_parse(ctx,
