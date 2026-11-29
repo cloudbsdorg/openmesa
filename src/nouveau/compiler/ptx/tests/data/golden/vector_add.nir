@@ -1,0 +1,186 @@
+shader: MESA_SHADER_COMPUTE
+workgroup_size: 0, 0, 0
+max_subgroup_size: 128
+min_subgroup_size: 1
+decl_var ssbo INTERP_MODE_NONE none uint8_t[28] param (0, 0, 0)
+decl_var  INTERP_MODE_NONE none uint8_t[1] local
+decl_var shared INTERP_MODE_NONE none uint8_t[1] shared
+decl_var global INTERP_MODE_NONE none uint8_t[] global
+decl_function _Z4vaddPKfS0_Pfi () (entrypoint)
+
+impl _Z4vaddPKfS0_Pfi {
+    decl_var  INTERP_MODE_NONE none uint %p0
+    decl_var  INTERP_MODE_NONE none uint %p1
+    decl_var  INTERP_MODE_NONE none uint %r0
+    decl_var  INTERP_MODE_NONE none uint %r1
+    decl_var  INTERP_MODE_NONE none uint %r2
+    decl_var  INTERP_MODE_NONE none uint %r3
+    decl_var  INTERP_MODE_NONE none uint %r4
+    decl_var  INTERP_MODE_NONE none uint %r5
+    decl_var  INTERP_MODE_NONE none uint %r6
+    decl_var  INTERP_MODE_NONE none uint %r7
+    decl_var  INTERP_MODE_NONE none uint %r8
+    decl_var  INTERP_MODE_NONE none uint64_t %rd0
+    decl_var  INTERP_MODE_NONE none uint64_t %rd1
+    decl_var  INTERP_MODE_NONE none uint64_t %rd2
+    decl_var  INTERP_MODE_NONE none uint64_t %rd3
+    decl_var  INTERP_MODE_NONE none uint64_t %rd4
+    decl_var  INTERP_MODE_NONE none uint64_t %rd5
+    decl_var  INTERP_MODE_NONE none uint64_t %rd6
+    decl_var  INTERP_MODE_NONE none uint64_t %rd7
+    decl_var  INTERP_MODE_NONE none uint64_t %rd8
+    decl_var  INTERP_MODE_NONE none uint64_t %rd9
+    decl_var  INTERP_MODE_NONE none uint64_t %rd10
+    block b0:    // preds:
+    64      %0 = load_const (0x0000000000000000)
+    32      %1 = deref_var &param (ssbo uint8_t[28])
+    32      %2 = u2u32 %0 (0x0)
+    32      %3 = deref_array &(*%1)[%2] (ssbo uint8_t)  // &param[%2]
+    32      %4 = deref_cast (uint64_t *)%3 (ssbo uint64_t)  (ptr_stride=0, align_mul=0, align_offset=0)
+    64      %5 = @load_deref (%4) (access=none)
+    32      %6 = deref_var &%rd4 (function_temp uint64_t)
+                 @store_deref (%6, %5) (wrmask=x, access=none)
+    64      %7 = load_const (0x0000000000000010 = 16)
+    32      %8 = deref_var &param (ssbo uint8_t[28])
+    32      %9 = u2u32 %7 (0x10)
+    32     %10 = deref_array &(*%8)[%9] (ssbo uint8_t)  // &param[%9]
+    32     %11 = deref_cast (uint64_t *)%10 (ssbo uint64_t)  (ptr_stride=0, align_mul=0, align_offset=0)
+    64     %12 = @load_deref (%11) (access=none)
+    32     %13 = deref_var &%rd5 (function_temp uint64_t)
+                 @store_deref (%13, %12) (wrmask=x, access=none)
+    32     %14 = deref_var &%rd5 (function_temp uint64_t)
+    64     %15 = @load_deref (%14) (access=none)
+    32     %16 = deref_var &%rd6 (function_temp uint64_t)
+                 @store_deref (%16, %15) (wrmask=x, access=none)
+    64     %17 = load_const (0x0000000000000008)
+    32     %18 = deref_var &param (ssbo uint8_t[28])
+    32     %19 = u2u32 %17 (0x8)
+    32     %20 = deref_array &(*%18)[%19] (ssbo uint8_t)  // &param[%19]
+    32     %21 = deref_cast (uint64_t *)%20 (ssbo uint64_t)  (ptr_stride=0, align_mul=0, align_offset=0)
+    64     %22 = @load_deref (%21) (access=none)
+    32     %23 = deref_var &%rd7 (function_temp uint64_t)
+                 @store_deref (%23, %22) (wrmask=x, access=none)
+    32     %24 = deref_var &%rd7 (function_temp uint64_t)
+    64     %25 = @load_deref (%24) (access=none)
+    32     %26 = deref_var &%rd8 (function_temp uint64_t)
+                 @store_deref (%26, %25) (wrmask=x, access=none)
+    32     %27 = deref_var &%rd4 (function_temp uint64_t)
+    64     %28 = @load_deref (%27) (access=none)
+    32     %29 = deref_var &%rd9 (function_temp uint64_t)
+                 @store_deref (%29, %28) (wrmask=x, access=none)
+    64     %30 = load_const (0x0000000000000018 = 24)
+    32     %31 = deref_var &param (ssbo uint8_t[28])
+    32     %32 = u2u32 %30 (0x18)
+    32     %33 = deref_array &(*%31)[%32] (ssbo uint8_t)  // &param[%32]
+    32     %34 = deref_cast (uint *)%33 (ssbo uint)  (ptr_stride=0, align_mul=0, align_offset=0)
+    32     %35 = @load_deref (%34) (access=none)
+    32     %36 = deref_var &%r1 (function_temp uint)
+                 @store_deref (%36, %35) (wrmask=x, access=none)
+    32x3   %37 = @load_workgroup_id
+    32     %38 = mov %37.x
+    32     %39 = deref_var &%r2 (function_temp uint)
+                 @store_deref (%39, %38) (wrmask=x, access=none)
+    32x3   %40 = @load_workgroup_size
+    32     %41 = mov %40.x
+    32     %42 = deref_var &%r3 (function_temp uint)
+                 @store_deref (%42, %41) (wrmask=x, access=none)
+    32x3   %43 = @load_local_invocation_id
+    32     %44 = mov %43.x
+    32     %45 = deref_var &%r4 (function_temp uint)
+                 @store_deref (%45, %44) (wrmask=x, access=none)
+    32     %46 = deref_var &%r2 (function_temp uint)
+    32     %47 = @load_deref (%46) (access=none)
+    32     %48 = deref_var &%r3 (function_temp uint)
+    32     %49 = @load_deref (%48) (access=none)
+    32     %50 = deref_var &%r4 (function_temp uint)
+    32     %51 = @load_deref (%50) (access=none)
+    32     %52 = imul %47, %49
+    32     %53 = iadd %52, %51
+    32     %54 = deref_var &%r5 (function_temp uint)
+                 @store_deref (%54, %53) (wrmask=x, access=none)
+    32     %55 = deref_var &%r5 (function_temp uint)
+    32     %56 = @load_deref (%55) (access=none)
+    32     %57 = deref_var &%r1 (function_temp uint)
+    32     %58 = @load_deref (%57) (access=none)
+    1      %59 = ige %56, %58
+    32     %60 = b2i32 %59
+    32     %61 = deref_var &%p1 (function_temp uint)
+                 @store_deref (%61, %60) (wrmask=x, access=none)
+    32     %62 = deref_var &%p1 (function_temp uint)
+    32     %63 = @load_deref (%62) (access=none)
+    32     %64 = load_const (0x00000000)
+    1      %65 = ine %63, %64 (0x0)
+                 goto b2 if %65 else b1
+                 // succs: b1 b2
+    block b1:    // preds: b0
+    32     %66 = deref_var &%r5 (function_temp uint)
+    32     %67 = @load_deref (%66) (access=none)
+    32     %68 = load_const (0x00000004)
+    64     %69 = i2i64 %67
+    64     %70 = i2i64 %68 (0x4)
+    64     %71 = imul %69, %70
+    32     %72 = deref_var &%rd10 (function_temp uint64_t)
+                 @store_deref (%72, %71) (wrmask=x, access=none)
+    32     %73 = deref_var &%rd6 (function_temp uint64_t)
+    64     %74 = @load_deref (%73) (access=none)
+    32     %75 = deref_var &%rd10 (function_temp uint64_t)
+    64     %76 = @load_deref (%75) (access=none)
+    64     %77 = iadd %74, %76
+    32     %78 = deref_var &%rd1 (function_temp uint64_t)
+                 @store_deref (%78, %77) (wrmask=x, access=none)
+    32     %79 = deref_var &%rd8 (function_temp uint64_t)
+    64     %80 = @load_deref (%79) (access=none)
+    32     %81 = deref_var &%rd10 (function_temp uint64_t)
+    64     %82 = @load_deref (%81) (access=none)
+    64     %83 = iadd %80, %82
+    32     %84 = deref_var &%rd2 (function_temp uint64_t)
+                 @store_deref (%84, %83) (wrmask=x, access=none)
+    32     %85 = deref_var &%rd9 (function_temp uint64_t)
+    64     %86 = @load_deref (%85) (access=none)
+    32     %87 = deref_var &%rd10 (function_temp uint64_t)
+    64     %88 = @load_deref (%87) (access=none)
+    64     %89 = iadd %86, %88
+    32     %90 = deref_var &%rd3 (function_temp uint64_t)
+                 @store_deref (%90, %89) (wrmask=x, access=none)
+    32     %91 = deref_var &%rd3 (function_temp uint64_t)
+    64     %92 = @load_deref (%91) (access=none)
+    32     %93 = deref_var &global (global uint8_t[])
+    32     %94 = u2u32 %92
+    32     %95 = deref_array &(*%93)[%94] (global uint8_t)  // &global[%94]
+    32     %96 = deref_cast (uint *)%95 (global uint)  (ptr_stride=0, align_mul=0, align_offset=0)
+    32     %97 = @load_deref (%96) (access=none)
+    32     %98 = deref_var &%r6 (function_temp uint)
+                 @store_deref (%98, %97) (wrmask=x, access=none)
+    32     %99 = deref_var &%rd2 (function_temp uint64_t)
+    64    %100 = @load_deref (%99) (access=none)
+    32    %101 = deref_var &global (global uint8_t[])
+    32    %102 = u2u32 %100
+    32    %103 = deref_array &(*%101)[%102] (global uint8_t)  // &global[%102]
+    32    %104 = deref_cast (uint *)%103 (global uint)  (ptr_stride=0, align_mul=0, align_offset=0)
+    32    %105 = @load_deref (%104) (access=none)
+    32    %106 = deref_var &%r7 (function_temp uint)
+                 @store_deref (%106, %105) (wrmask=x, access=none)
+    32    %107 = deref_var &%r6 (function_temp uint)
+    32    %108 = @load_deref (%107) (access=none)
+    32    %109 = deref_var &%r7 (function_temp uint)
+    32    %110 = @load_deref (%109) (access=none)
+    32    %111 = fadd %108, %110
+    32    %112 = deref_var &%r8 (function_temp uint)
+                 @store_deref (%112, %111) (wrmask=x, access=none)
+    32    %113 = deref_var &%rd1 (function_temp uint64_t)
+    64    %114 = @load_deref (%113) (access=none)
+    32    %115 = deref_var &%r8 (function_temp uint)
+    32    %116 = @load_deref (%115) (access=none)
+    32    %117 = deref_var &global (global uint8_t[])
+    32    %118 = u2u32 %114
+    32    %119 = deref_array &(*%117)[%118] (global uint8_t)  // &global[%118]
+    32    %120 = deref_cast (uint *)%119 (global uint)  (ptr_stride=0, align_mul=0, align_offset=0)
+                 @store_deref (%120, %116) (wrmask=x, access=none)
+                 goto b2
+                 // succs: b2
+    block b2:// preds: b0 b1
+    return
+    // succs: b3
+    block b3:
+}
+

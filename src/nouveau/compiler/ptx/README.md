@@ -12,9 +12,15 @@ our native CUDA pipeline:
 CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 ```
 
-The NIR and the NAK side are later slices of #2426.  Slice 1, this one, is
-the parser: it reads a module, reports the first error with its line and
-column, and prints the tree back as canonical PTX text.
+The NIR and the NAK side are later slices of #2426.  Slice 1 is the
+parser: it reads a module, reports the first error with its line and
+column, and prints the tree back as canonical PTX text.  Slice 2, this one,
+is the NIR builder: it turns the tree into NIR.
+
+```
+CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
+                                    slice 1        slice 2
+```
 
 ## What slice 1 covers
 
@@ -77,7 +83,40 @@ compiler holds, so that no real module is refused.
 ## What slice 1 does not cover
 
 - initializers (`.shared .b8 buf[4] = {0}` is refused on purpose);
-- NIR and NAK: later slices of #2426.
+- NAK: a later slice of #2426.
+
+## What slice 2 covers
+
+The builder turns the tree of a module into NIR.  The model:
+
+- PTX has one flat address space: an address is a 64-bit integer.  NIR has
+  none: a pointer names a memory space.  The builder therefore gives every
+  state space of the module one NIR variable, a byte-addressed array, and an
+  address is a byte offset into the variable of its space.  The spaces are
+  the parameter space (the arguments of the kernels and the parameters of the
+  functions), the global space, the shared space and the local space;
+- the registers of a function are NIR variables of the mode
+  `nir_var_function_temp`.  They hold the value of the register until the
+  next instruction writes to it;
+- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `div`, `rem`, `setp`,
+  `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
+  (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
+  The result of an operation has the width of the register it goes into;
+- the errors: an instruction that is not supported yet, a register that is
+  not declared, a state space that is not named, an address that is not an
+  address, a comparison that is not supported, each with the line of the
+  instruction.
+
+## What slice 2 does not cover yet
+
+- the SSA form: the registers are still variables of the function, not SSA
+  values.  The pass that turns them into SSA values (`nir_lower_vars_to_ssa`)
+  needs a structured function, and the builder builds an unstructured one
+  for now;
+- the structured control flow: the branches of a body are lowered as they
+  are, so the control flow graph of a function is unstructured;
+- the calls, the barriers, the shuffles, the vector types and the rest of
+  the ISA: each is refused with a message that names it.
 
 ## The API
 
@@ -85,12 +124,17 @@ compiler holds, so that no real module is refused.
 struct ptx_module *ptx_parse(void *mem_ctx, const char *text, size_t len,
                               struct ptx_diag *diag);
 void ptx_print(FILE *f, const struct ptx_module *m);
+struct nir_shader *ptx_to_nir(void *mem_ctx, const struct ptx_module *module,
+                              struct ptx_diag *diag);
 ```
 
 `ptx_parse` returns NULL and fills `diag` on the first error, and clears
 `diag` when the module is good; `diag` may be NULL.  Everything it allocates
 is `ralloc`ed under `mem_ctx`.  `ptx_print` writes canonical PTX text that
-`ptx_parse` reads back into an equal module.
+`ptx_parse` reads back into an equal module.  `ptx_to_nir` returns the NIR of
+the module and fills `diag` the same way; the NIR of a module is not SSA yet,
+so the caller keeps the types of GLSL alive (`glsl_type_singleton_init_or_ref`)
+while it holds it.
 
 ## The test
 
@@ -98,5 +142,15 @@ is `ralloc`ed under `mem_ctx`.  `ptx_print` writes canonical PTX text that
 meson test -C cloudbsd-build/mesa --suite nvptx --print-errorlogs
 ```
 
-The test program is `tests/ptx_parse_test.c`; its data is the PTX that our
-own clang 23 produced, in `tests/data/`.
+The test programs are `tests/ptx_parse_test.c` and `tests/ptx_nir_test.c`;
+their data is the PTX that our own clang 23 produced, in `tests/data/`.
+
+The NIR test builds the kernels of the corpus, checks that the NIR is valid
+and compares it with the reference file that goes with the kernel, in
+`tests/data/golden/`.  The reference files are written when the environment
+holds `PTX_NIR_TEST_UPDATE=1`; without it, a kernel whose reference file is
+missing or different fails the test.
+
+The two programs share what they have in common, the counts of the checks,
+the reading of the files and the parsing of a file: that is
+`tests/ptx_test_util.h`.
