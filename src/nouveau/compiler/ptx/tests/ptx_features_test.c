@@ -574,6 +574,14 @@ test_shfl(void)
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
            "\tshfl.sync.b32 %r2, %r1, 1, 31, -1;\n\tret;\n}\n", "k",
            "needs .sync and a mode");
+   refused("shfl without .b32 is refused",
+           ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+           "\tshfl.sync.down %r2, %r1, 1, 31, -1;\n\tret;\n}\n", "k",
+           "needs .sync and a mode");
+   refused("shfl with two modes is refused",
+           ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+           "\tshfl.sync.up.down.b32 %r2, %r1, 1, 31, -1;\n\tret;\n}\n", "k",
+           "the modifier down of the instruction shfl is not supported");
    refused("shfl without .sync is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
            "\tshfl.down.b32 %r2, %r1, 1, 31, -1;\n\tret;\n}\n", "k",
@@ -700,6 +708,32 @@ test_logic(void)
          ralloc_free(ctx);
       }
       check(wrong == 0, "and, or, xor and not compute their values", "%u wrong",
+            wrong);
+   }
+
+   {
+      /* not.pred is 1 for 0 and 0 for 1, so a guard on it still decides. */
+      unsigned k, wrong = 0;
+
+      for (k = 0; k < 2; k++) {
+         void *ctx = ralloc_context(NULL);
+         struct ptx_diag diag;
+         char *body = ralloc_asprintf(
+            ctx, ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<2>;\n"
+                 "\t.reg .b32 %%r<2>;\n\t.reg .pred %%p<3>;\n"
+                 "\tld.param.u64 %%rd1, [p];\n\tmov.u32 %%r1, %u;\n"
+                 "\tsetp.ne.u32 %%p1, %%r1, 0;\n\tnot.pred %%p2, %%p1;\n"
+                 "\tst.global.u32 [%%rd1], %%p2;\n\tret;\n}\n", k);
+         nir_shader *s = lower_full(ctx, body, "k", NULL, &diag);
+         nir_intrinsic_instr *st =
+            s ? find_intr(s, nir_intrinsic_store_global, 0) : NULL;
+         struct ev e = { 0 };
+
+         if (!st || ev_def(&e, st->src[0].ssa) != (k ? 0u : 1u) || e.bad)
+            wrong++;
+         ralloc_free(ctx);
+      }
+      check(wrong == 0, "not.pred gives 1 for 0 and 0 for 1", "%u wrong",
             wrong);
    }
 

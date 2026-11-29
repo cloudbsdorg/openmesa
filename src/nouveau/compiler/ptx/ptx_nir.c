@@ -1064,7 +1064,10 @@ lower_bitwise(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!x || (!is_not && !y))
       return false;
 
-   if (is_not) {
+   if (is_not && insn->nmodifiers && has_modifier(insn, "pred")) {
+      /* A predicate holds 0 or 1: its complement is 1 or 0, not all ones. */
+      r = nir_b2i32(b, nir_ieq_imm(b, x, 0));
+   } else if (is_not) {
       r = nir_inot(b, x);
    } else if (!strcmp(op, "and")) {
       r = nir_iand(b, x, y);
@@ -1603,6 +1606,11 @@ lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
+   /*
+    * NIR has no sequentially consistent semantic: .sc is built as acq_rel.
+    * NAK makes both the one MEMBAR of the scope (OpMemBar has no other
+    * form), which is the fence the hardware gives for membar and fence.sc.
+    */
    emit_barrier(ctx, SCOPE_NONE, scope, NIR_MEMORY_ACQ_REL,
                 PTX_NIR_SYNC_MODES);
    return true;
@@ -1633,7 +1641,7 @@ lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_builder *bld = &ctx->b;
    nir_def *a, *delta, *c, *lane, *clamp, *seg, *maxl, *minl, *j, *ok;
    unsigned mode = ARRAY_SIZE(modes), i, k;
-   bool sync = false;
+   bool sync = false, have_b32 = false;
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];
@@ -1642,10 +1650,12 @@ lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
          sync = true;
          continue;
       }
-      if (!strcmp(m, "b32"))
+      if (!strcmp(m, "b32")) {
+         have_b32 = true;
          continue;
+      }
       for (k = 0; k < ARRAY_SIZE(modes); k++) {
-         if (!strcmp(m, modes[k]))
+         if (!strcmp(m, modes[k]) && mode == ARRAY_SIZE(modes))
             mode = k;
       }
       if (mode == ARRAY_SIZE(modes) || strcmp(m, modes[mode])) {
@@ -1655,7 +1665,7 @@ lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       }
    }
 
-   if (!sync || mode == ARRAY_SIZE(modes)) {
+   if (!sync || !have_b32 || mode == ARRAY_SIZE(modes)) {
       fail(ctx, insn->line, "the instruction shfl needs .sync and a mode "
                             "(.up, .down, .bfly or .idx) and the type .b32");
       return false;
@@ -2407,7 +2417,12 @@ lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       if (ctx->layouts[i].func == callee)
          layout = &ctx->layouts[i];
    }
-   if (!layout || ctx->call_depth >= PTX_NIR_MAX_CALL_DEPTH) {
+   if (!layout) {
+      fail(ctx, insn->line, "internal error: the function %s has no layout",
+           call.callee);
+      return false;
+   }
+   if (ctx->call_depth >= PTX_NIR_MAX_CALL_DEPTH) {
       fail(ctx, insn->line, "the call of %s is nested too deep: the limit is "
                             "%u calls", call.callee, PTX_NIR_MAX_CALL_DEPTH);
       return false;
