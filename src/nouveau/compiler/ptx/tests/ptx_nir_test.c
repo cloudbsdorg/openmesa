@@ -67,6 +67,8 @@ build_text(void *ctx, const char *text, struct ptx_diag *diag)
    return ptx_to_nir(ctx, m, diag);
 }
 
+static const char *shader_defect(nir_shader *shader);
+
 /* The kernel of the corpus and the file of its reference. */
 struct corpus_entry {
    const char *ptx;
@@ -138,37 +140,36 @@ test_corpus(void)
          check(entries == 1, name, "got %u entry points", entries);
       }
 
-      /* The NIR must be valid.  This aborts the program when it is not. */
+      /*
+       * The NIR must be valid.  nir_validate_shader aborts the program when
+       * it is not, but it compiles away under NDEBUG, so the test also
+       * checks what it can on its own.
+       */
       snprintf(name, sizeof(name), "the NIR of the kernel %s is valid",
                entry->name);
       nir_validate_shader(shader, entry->name);
-      check(true, name, "");
+      {
+         const char *defect = shader_defect(shader);
+
+         check(defect == NULL, name, "%s", defect ? defect : "");
+      }
 
       text = print_shader(shader, &len);
       golden = read_file(entry->golden, &golden_len);
 
       snprintf(name, sizeof(name), "the NIR of the kernel %s is the reference",
                entry->name);
-      if (!golden) {
-         if (getenv("PTX_NIR_TEST_UPDATE")) {
-            write_file(entry->golden, text, len);
-            check(false, name, "the reference file %s was written",
-                  entry->golden);
-         } else {
-            check(false, name, "the reference file %s is missing",
-                  entry->golden);
-         }
-      } else if (len != golden_len || memcmp(text, golden, len) != 0) {
-         if (getenv("PTX_NIR_TEST_UPDATE")) {
-            write_file(entry->golden, text, len);
-            check(false, name, "the reference file %s was written",
-                  entry->golden);
-         } else {
-            check(false, name, "the NIR differs from the reference file %s",
-                  entry->golden);
-         }
-      } else {
+      if (golden && len == golden_len && memcmp(text, golden, len) == 0) {
          check(true, name, "");
+      } else if (getenv("PTX_NIR_TEST_UPDATE")) {
+         /* The update mode writes the file: that is what it is for. */
+         check(write_file(entry->golden, text, len), name,
+               "the reference file %s cannot be written", entry->golden);
+      } else if (!golden) {
+         check(false, name, "the reference file %s is missing", entry->golden);
+      } else {
+         check(false, name, "the NIR differs from the reference file %s",
+               entry->golden);
       }
 
       free(golden);
@@ -236,8 +237,13 @@ test_errors(void)
 
    check_error("error: a vector operand",
                ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
-               "\tmov.v2.b32 {%r1, %r2}, {%r1, %r2};\n\tret;\n}\n",
+               "\tmov.v2.b32 %r1, {%r1, %r2};\n\tret;\n}\n",
                "the operand of the instruction is not supported yet");
+
+   check_error("error: a vector destination",
+               ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+               "\tmov.v2.b32 {%r1, %r2}, {%r1, %r2};\n\tret;\n}\n",
+               "the first operand of the instruction mov is not a register");
 
    check_error("error: a 32-bit address space",
                ".version 9.0\n.target sm_120\n.address_size 32\n"
@@ -267,7 +273,7 @@ test_errors(void)
    check_error("error: setp with a comparison that is unknown",
                ".visible .entry k()\n{\n\t.reg .b32 %r<3>;\n\t.reg .pred %p<2>;\n"
                "\tsetp.zz.u32 %p1, %r1, %r2;\n\tret;\n}\n",
-               "the comparison zz is not supported yet");
+               "the comparison zz does not exist");
 
    check_error("error: setp that names only a type",
                ".visible .entry k()\n{\n\t.reg .b32 %r<3>;\n\t.reg .pred %p<2>;\n"
@@ -357,9 +363,677 @@ test_properties(void)
    ralloc_free(ctx);
 }
 
+/* The NIR of a module made of the header and a body; NULL when refused. */
+static struct nir_shader *
+build_body(void *ctx, const char *body, struct ptx_diag *diag)
+{
+   char *text = ralloc_asprintf(ctx, "%s%s", test_header, body);
+
+   memset(diag, 0, sizeof(*diag));
+   return build_text(ctx, text, diag);
+}
+
+/* How many ALU instructions of the operation does the shader hold? */
+static unsigned
+count_alu(nir_shader *shader, nir_op op)
+{
+   unsigned n = 0;
+
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_alu &&
+                nir_instr_as_alu(instr)->op == op)
+               n++;
+         }
+      }
+   }
+
+   return n;
+}
+
+/* How many intrinsics of the kind does the shader hold? */
+static unsigned
+count_intrinsic(nir_shader *shader, nir_intrinsic_op op)
+{
+   unsigned n = 0;
+
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == op)
+               n++;
+         }
+      }
+   }
+
+   return n;
+}
+
+/* The block of the first ALU instruction of the operation, or NULL. */
+static nir_block *
+block_of_alu(nir_shader *shader, nir_op op)
+{
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_alu &&
+                nir_instr_as_alu(instr)->op == op)
+               return block;
+         }
+      }
+   }
+
+   return NULL;
+}
+
+/* The block of the first intrinsic of the kind, or NULL. */
+static nir_block *
+block_of_intrinsic(nir_shader *shader, nir_intrinsic_op op)
+{
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == op)
+               return block;
+         }
+      }
+   }
+
+   return NULL;
+}
+
+/* Is the block reached only through a conditional jump? */
+static bool
+is_conditional(nir_block *block)
+{
+   bool all = block != nir_start_block(nir_cf_node_get_function(&block->cf_node));
+   unsigned n = 0;
+
+   util_dynarray_foreach(&block->predecessors, nir_block *, entry) {
+      const nir_block *pred = *entry;
+
+      n++;
+      if (!pred->successors[0] || !pred->successors[1])
+         all = false;
+   }
+
+   return all && n > 0;
+}
+
+/*
+ * What nir_validate_shader checks but compiles away under NDEBUG, and what
+ * it does not check at all: a swizzle inside its source, a jump at the end
+ * of every block and an index as wide as the address it is made from.
+ * Returns NULL when the shader is sane, the first thing that is not else.
+ */
+static const char *
+shader_defect(nir_shader *shader)
+{
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         if (!nir_block_ends_in_jump(block))
+            return "a block does not end with a jump";
+
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_deref) {
+               nir_deref_instr *d = nir_instr_as_deref(instr);
+
+               if (d->deref_type == nir_deref_type_array &&
+                   d->arr.index.ssa->bit_size != 64)
+                  return "an index is narrower than an address";
+            }
+            if (instr->type != nir_instr_type_alu)
+               continue;
+
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+
+            for (unsigned s = 0; s < nir_op_infos[alu->op].num_inputs; s++) {
+               unsigned n = alu->src[s].src.ssa->num_components;
+
+               for (unsigned c = 0; c < alu->def.num_components; c++) {
+                  if (alu->src[s].swizzle[c] >= n)
+                     return "a swizzle reads a channel that is not there";
+               }
+            }
+         }
+      }
+   }
+
+   return NULL;
+}
+
+/* Build a body that must be accepted and sane, and hand back the shader. */
+static nir_shader *
+build_sane(void *ctx, const char *name, const char *body)
+{
+   struct ptx_diag diag;
+   nir_shader *shader = build_body(ctx, body, &diag);
+   const char *defect;
+
+   check(shader != NULL, name, "%s at %u:%u", diag.msg, diag.line, diag.col);
+   if (!shader)
+      return NULL;
+
+   defect = shader_defect(shader);
+   check(defect == NULL, name, "%s", defect ? defect : "");
+   return shader;
+}
+
+/* The shader keeps the pointer to its options: they must outlive the call. */
+static nir_shader *
+build_for_options(void *ctx, struct ptx_diag *diag)
+{
+   return build_body(ctx, ".visible .entry k()\n{\n\tret;\n}\n", diag);
+}
+
+static void
+test_options_outlive_build(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   nir_shader *shader = build_for_options(ctx, &diag);
+   char here;
+   uintptr_t opts, frame = (uintptr_t)&here;
+
+   check(shader != NULL, "options: the shader builds", "%s", diag.msg);
+   if (shader) {
+      opts = (uintptr_t)shader->options;
+      check(opts != 0 && (opts + (1u << 20) < frame || opts > frame + (1u << 20)),
+            "options: the options of the shader are not on the stack", "");
+   }
+
+   ralloc_free(ctx);
+}
+
+/*
+ * A scope inside the body: the flat list must hold the statements of it.
+ * The count is large so that a list sized by the top-level statements only
+ * (one, here) runs far past its end and takes the program down with it.
+ */
+#define NESTED_STMTS 60000
+
+static void
+test_nested_scopes(void)
+{
+   void *ctx = ralloc_context(NULL);
+   char *body = ralloc_strdup(ctx, ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n");
+   nir_shader *shader;
+   unsigned i;
+
+   ralloc_strcat(&body, "\t{\n\t\t{\n");
+   for (i = 0; i < NESTED_STMTS; i++)
+      ralloc_strcat(&body, "\t\t\tmov.u32 %r1, 7;\n");
+   ralloc_strcat(&body, "\t\t}\n\t}\n\tret;\n}\n");
+
+   shader = build_sane(ctx, "nested scopes: many statements build", body);
+   if (shader) {
+      check(count_intrinsic(shader, nir_intrinsic_store_deref) == NESTED_STMTS,
+            "nested scopes: every statement is lowered", "got %u",
+            count_intrinsic(shader, nir_intrinsic_store_deref));
+   }
+
+   ralloc_free(ctx);
+}
+
+/* The start of the kernels of the guard tests: %p1 holds "tid.x is 0". */
+static const char guard_head[] =
+   ".visible .entry k(.param .u64 p)\n{\n"
+   "\t.reg .pred %p<3>;\n\t.reg .b32 %r<4>;\n\t.reg .b64 %rd<3>;\n"
+   "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+   "\tsetp.eq.u32 %p1, %r1, 0;\n";
+
+/* A kernel of the guard tests with one more instruction. */
+static nir_shader *
+build_guard(void *ctx, const char *name, const char *ins)
+{
+   return build_sane(ctx, name,
+                     ralloc_asprintf(ctx, "%s\t%s\n\tret;\n}\n", guard_head, ins));
+}
+
+/* Count the stores to the global space and how many are conditional. */
+static void
+count_global_stores(nir_shader *shader, unsigned *stores, unsigned *cond)
+{
+   *stores = *cond = 0;
+
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            nir_intrinsic_instr *intr;
+            nir_variable *var;
+
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic != nir_intrinsic_store_deref)
+               continue;
+
+            var = nir_deref_instr_get_variable(nir_src_as_deref(intr->src[0]));
+            if (!var || strcmp(var->name, "global"))
+               continue;
+
+            (*stores)++;
+            if (is_conditional(block))
+               (*cond)++;
+         }
+      }
+   }
+}
+
+/* How many blocks of the shader end with a return? */
+static unsigned
+count_return_blocks(nir_shader *shader)
+{
+   unsigned returns = 0;
+
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_instr *last = nir_block_last_instr(block);
+
+         if (last && last->type == nir_instr_type_jump &&
+             nir_instr_as_jump(last)->type == nir_jump_return)
+            returns++;
+      }
+   }
+
+   return returns;
+}
+
+static void
+test_guarded_store_and_add(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *shader;
+   unsigned stores, cond;
+   nir_block *b;
+
+   shader = build_guard(ctx, "guard: a guarded st builds",
+                        "@%p1 st.global.u32 [%rd1], %r1;");
+   if (shader) {
+      count_global_stores(shader, &stores, &cond);
+      check(stores == 1 && cond == 1,
+            "guard: the guarded st runs only when the predicate holds",
+            "%u global stores, %u conditional", stores, cond);
+   }
+
+   shader = build_guard(ctx, "guard: a negated guarded add builds",
+                        "@!%p1 add.u32 %r2, %r1, %r1;");
+   if (shader) {
+      b = block_of_alu(shader, nir_op_iadd);
+      check(b && is_conditional(b), "guard: the guarded add is conditional", "");
+   }
+
+   ralloc_free(ctx);
+}
+
+static void
+test_guarded_jumps(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   nir_shader *shader;
+   unsigned two = 0;
+
+   shader = build_guard(ctx, "guard: a guarded ret builds",
+                        "@%p1 ret;\n\tmov.u32 %r2, 5;");
+   if (shader) {
+      check(count_return_blocks(shader) >= 2,
+            "guard: the guarded ret leaves a path that continues", "%u",
+            count_return_blocks(shader));
+   }
+
+   /* a guarded bra then a declaration then a label keeps its fall-through */
+   shader = build_body(ctx,
+      ".visible .entry k()\n{\n\t.reg .pred %p<2>;\n\t.reg .b32 %r<3>;\n"
+      "\tsetp.eq.u32 %p1, %r1, 0;\n\t@%p1 bra $L1;\n\t.reg .b32 %q<2>;\n"
+      "$L1:\n\tmov.u32 %r1, 1;\n\tret;\n}\n", &diag);
+   check(shader != NULL, "guard: bra, a declaration and a label build",
+         "%s", diag.msg);
+   if (shader) {
+      const char *defect = shader_defect(shader);
+
+      check(defect == NULL, "guard: bra, a declaration and a label are sane",
+            "%s", defect ? defect : "");
+
+      /* both exits of the guard are reachable: no block is lost */
+      nir_foreach_function_impl(impl, shader) {
+         nir_foreach_block_unstructured(block, impl) {
+            if (block->successors[0] && block->successors[1])
+               two++;
+         }
+      }
+      check(two == 1, "guard: the guarded bra has two exits", "%u", two);
+   }
+
+   ralloc_free(ctx);
+}
+
+static void
+test_guards(void)
+{
+   test_guarded_store_and_add();
+   test_guarded_jumps();
+
+   /* the guard names a register: it must exist */
+   check_error("error: a guard on a register that is not declared",
+               ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+               "\t@%p9 mov.u32 %r1, 1;\n\tret;\n}\n",
+               "the register %p9 is not declared");
+}
+
+/* A kernel of one instruction. */
+static char *
+one_insn(void *ctx, const char *head, const char *ins)
+{
+   return ralloc_asprintf(ctx, "%s\t%s\n\tret;\n}\n", head, ins);
+}
+
+/*
+ * An instruction and what it must build: the operation that must appear n
+ * times and one that must not appear (other_n counts how many do).
+ */
+struct sem_case {
+   const char *ins;
+   nir_op op;
+   unsigned n;
+   nir_op other;
+   unsigned other_n;
+};
+
+static const struct sem_case sem_cases[] = {
+   { "rem.s32 %r1, %r2, %r3;", nir_op_irem, 1, nir_op_imod, 0 },
+   { "rem.u32 %r1, %r2, %r3;", nir_op_umod, 1, nir_op_imod, 0 },
+   { "div.s32 %r1, %r2, %r3;", nir_op_idiv, 1, nir_op_udiv, 0 },
+   { "div.u32 %r1, %r2, %r3;", nir_op_udiv, 1, nir_op_idiv, 0 },
+   { "div.rn.f32 %f1, %f2, %f3;", nir_op_fdiv, 1, nir_op_idiv, 0 },
+   { "mul.hi.s32 %r1, %r2, %r3;", nir_op_imul_high, 1, nir_op_imul, 0 },
+   { "mul.hi.u32 %r1, %r2, %r3;", nir_op_umul_high, 1, nir_op_imul, 0 },
+   { "mul.hi.u64 %rd1, %rd2, %rd3;", nir_op_umul_high, 1, nir_op_imul, 0 },
+   { "mul.lo.s32 %r1, %r2, %r3;", nir_op_imul, 1, nir_op_imul_high, 0 },
+   { "mad.hi.s32 %r1, %r2, %r3, %r4;", nir_op_imul_high, 1, nir_op_iadd, 1 },
+   { "cvt.rn.f32.s32 %f1, %r1;", nir_op_i2f32, 1, nir_op_u2f32, 0 },
+   { "cvt.u64.u32 %rd1, %r1;", nir_op_u2u64, 1, nir_op_i2i64, 0 },
+   { "cvt.s64.s32 %rd1, %r1;", nir_op_i2i64, 1, nir_op_u2u64, 0 },
+   { "cvt.rzi.s32.f32 %r1, %f1;", nir_op_f2i32, 1, nir_op_f2u32, 0 },
+   { "setp.lt.f32 %p1, %f1, %f2;", nir_op_flt, 1, nir_op_ilt, 0 },
+   { "cvta.to.global.u64 %rd1, %rd2;", nir_op_u2u64, 0, nir_op_i2i64, 0 },
+};
+
+/* The integer operations follow the PTX ISA. */
+static void
+test_arith_semantics(void)
+{
+   static const char head[] =
+      ".visible .entry k()\n{\n\t.reg .b32 %r<5>;\n\t.reg .b64 %rd<5>;\n"
+      "\t.reg .f32 %f<4>;\n\t.reg .pred %p<2>;\n";
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(sem_cases); i++) {
+      const struct sem_case *c = &sem_cases[i];
+      void *ctx = ralloc_context(NULL);
+      nir_shader *s = build_sane(ctx, c->ins, one_insn(ctx, head, c->ins));
+
+      if (s) {
+         check(count_alu(s, c->op) == c->n &&
+               count_alu(s, c->other) == c->other_n,
+               c->ins, "%s x%u, %s x%u", nir_op_infos[c->op].name,
+               count_alu(s, c->op), nir_op_infos[c->other].name,
+               count_alu(s, c->other));
+      }
+
+      ralloc_free(ctx);
+   }
+}
+
+/* An instruction the builder refuses and the message that says why. */
+struct err_case {
+   const char *ins;
+   const char *msg;
+};
+
+#define ERR_HEAD ".visible .entry k()\n{\n\t.reg .b32 %r<5>;\n\t.reg .b64 %rd<5>;\n" \
+                 "\t.reg .f32 %f<4>;\n\t.reg .pred %p<2>;\n"
+
+static const struct err_case err_cases[] = {
+   { "rem.f32 %f1, %f2, %f3;", "the instruction rem has no form for floats" },
+   { "mul.lo.f32 %f1, %f2, %f3;", "the instruction mul with .lo needs an integer type" },
+   { "cvt.rzi.f32.f32 %f1, %f2;", "the modifier rzi of the instruction cvt is not supported yet for a float result" },
+   { "mul.hi.f32 %f1, %f2, %f3;", "the instruction mul with .hi needs an integer type" },
+   { "add.hi.s32 %r1, %r2, %r3;", "the instruction add has no .hi form" },
+   { "mul.hi.wide.s32 %rd1, %r2, %r3;", "the instruction mul names both .hi and .wide" },
+   { "add.sat.s32 %r1, %r2, %r3;", "the modifier sat of the instruction add is not supported yet" },
+   { "add.rz.f32 %f1, %f2, %f3;", "the modifier rz of the instruction add is not supported yet" },
+   { "cvt.sat.s32.s64 %r1, %rd1;", "the modifier sat of the instruction cvt is not supported yet" },
+   { "cvt %r1, %r2;", "the instruction cvt does not name the type of its result" },
+   { "add.s32 %r1, %r2;", "the instruction add takes 3 operands, not 2" },
+   { "mad.lo.s32 %r1, %r2, %r3;", "the instruction mad takes 4 operands, not 3" },
+   { "add.s32;", "the instruction add takes 3 operands, not 0" },
+   { "mov.u32 %r1;", "the instruction mov takes 2 operands, not 1" },
+   { "cvt.s32.s64 %r1;", "the instruction cvt takes 2 operands, not 1" },
+   { "cvta.to.global.u64 %rd1;", "the instruction cvta takes 2 operands, not 1" },
+   { "setp.eq.u32 %p1, %r1;", "the instruction setp takes 3 operands, not 2" },
+   { "ld.global.u32 %r1;", "the instruction ld takes 2 operands, not 1" },
+   { "bra $L1, $L1;", "the instruction bra takes 1 operands, not 2" },
+   { "mov.u32 %tid.x, %r1;", "the first operand of the instruction mov is not a register" },
+   { "add.s32 5, %r2, %r3;", "the first operand of the instruction add is not a register" },
+   { "ld.u32 %r1, [%rd1];", "the instruction ld does not name the state space it reads" },
+   { "st.u32 [%rd1], %r1;", "the instruction st does not name the state space it writes" },
+   { "ld.global.u32 %r1, %rd1;", "the instruction ld does not read an address" },
+   { "st.global.u32 %rd1, %r1;", "the instruction st does not write an address" },
+   { "setp.lo.f32 %p1, %f1, %f2;", "the comparison lo does not exist for floats" },
+   { "setp.equ.f32 %p1, %f1, %f2;", "the comparison equ is not supported yet" },
+};
+
+/* Operations and modifiers the builder cannot honour are refused. */
+static void
+test_arith_errors(void)
+{
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(err_cases); i++) {
+      void *ctx = ralloc_context(NULL);
+
+      check_error(err_cases[i].ins,
+                  ralloc_asprintf(ctx, "%s\t%s\n\tret;\n}\n", ERR_HEAD,
+                                  err_cases[i].ins),
+                  err_cases[i].msg);
+      ralloc_free(ctx);
+   }
+
+   check_error("error: a type that the builder does not build",
+               ".visible .entry k()\n{\n\t.reg .b128 %q<2>;\n\tret;\n}\n",
+               "the type of the register %q is not supported yet");
+}
+
+/* The special registers: exact names, and %tid.w is the unused zero. */
+static void
+test_sreg_defects(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   s = build_sane(ctx, "%tid.w stays inside the vector",
+      ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+      "\tmov.u32 %r1, %tid.w;\n\tret;\n}\n");
+   if (s) {
+      check(count_intrinsic(s, nir_intrinsic_load_local_invocation_id) == 0,
+            "%tid.w reads no system value", "");
+   }
+
+   check_error("error: a special register with a suffix",
+               ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+               "\tmov.u32 %r1, %tid.xx;\n\tret;\n}\n",
+               "the register %tid.xx is not declared");
+   check_error("error: a special register with a longer name",
+               ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+               "\tmov.u32 %r1, %tidfoo.x;\n\tret;\n}\n",
+               "the register %tidfoo.x is not declared");
+   ralloc_free(ctx);
+}
+
+/* Layouts: each function has its own parameters and objects. */
+static void
+test_layouts(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   nir_shader *s;
+
+   s = build_sane(ctx, "two kernels build",
+      ".visible .entry a(.param .u64 pa, .param .u32 pa2)\n{\n"
+      "\t.shared .align 4 .b8 buf[64];\n\t.reg .b64 %rd<3>;\n"
+      "\tld.param.u64 %rd1, [pa2];\n\tret;\n}\n"
+      ".visible .entry b(.param .u64 pb)\n{\n"
+      "\t.shared .align 4 .b8 buf[32];\n\t.reg .b64 %rd<3>;\n"
+      "\tld.param.u64 %rd1, [pb];\n\tret;\n}\n");
+   if (s) {
+      nir_variable *v;
+      unsigned plen = 0, slen = 0;
+
+      nir_foreach_variable_in_shader(v2, s) {
+         v = v2;
+         if (!strcmp(v->name, "param"))
+            plen = glsl_get_length(v->type);
+         if (!strcmp(v->name, "shared"))
+            slen = glsl_get_length(v->type);
+      }
+      check(plen == 12, "the parameters of each kernel start at zero",
+            "the parameter space holds %u bytes", plen);
+      check(slen == 64, "the shared objects of each kernel start at the same base",
+            "the shared space holds %u bytes", slen);
+   }
+
+   check_error("error: an object of another kernel",
+      ".visible .entry a()\n{\n\t.shared .b8 only_a[8];\n\tret;\n}\n"
+      ".visible .entry b()\n{\n\t.reg .b64 %rd<2>;\n"
+      "\tmov.b64 %rd1, only_a;\n\tret;\n}\n",
+      "the symbol only_a is not declared");
+
+   check_error("error: a parameter of another kernel",
+      ".visible .entry a(.param .u64 pa)\n{\n\tret;\n}\n"
+      ".visible .entry b()\n{\n\t.reg .b64 %rd<2>;\n"
+      "\tld.param.u64 %rd1, [pa];\n\tret;\n}\n",
+      "the symbol pa is not declared");
+
+   check_error("error: an object declared twice",
+      ".visible .entry a()\n{\n\t.shared .b8 x[8];\n\t.shared .b8 x[8];\n\tret;\n}\n",
+      "the object x is declared twice");
+
+   check_error("error: a label defined twice",
+      ".visible .entry a()\n{\n$L1:\n\tret;\n$L1:\n\tret;\n}\n",
+      "the label $L1 is defined twice");
+
+   check_error("error: a space too large for an array",
+      ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
+      "the shared space of 24000000000 bytes is too large");
+
+   check_error("error: a type that is not built for an object",
+      ".visible .entry a()\n{\n\t.shared .b128 x[2];\n\tret;\n}\n",
+      "the type of the object x is not supported yet");
+
+   check_error("error: an array with no size",
+      ".extern .shared .align 16 .b8 smem[];\n"
+      ".visible .entry a()\n{\n\tret;\n}\n",
+      "the object smem has no size of its own, which is not supported yet");
+
+   check_error("error: a parameter of a type that is not built",
+      ".visible .entry a(.param .b128 p)\n{\n\tret;\n}\n",
+      "the type of the parameter p is not supported yet");
+
+   /* a parameter array takes its whole size */
+   s = build_body(ctx,
+      ".visible .entry a(.param .align 8 .b8 buf[24], .param .u32 n)\n{\n\tret;\n}\n",
+      &diag);
+   check(s != NULL, "an array parameter builds", "%s", diag.msg);
+   if (s) {
+      unsigned plen = 0;
+
+      nir_foreach_variable_in_shader(v, s) {
+         if (!strcmp(v->name, "param"))
+            plen = glsl_get_length(v->type);
+      }
+      check(plen == 28, "an array parameter takes count times size",
+            "the parameter space holds %u bytes", plen);
+   }
+
+   ralloc_free(ctx);
+}
+
+/* A kernel without .maxntid has a variable work group size. */
+static void
+test_workgroup_size(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   s = build_sane(ctx, "a kernel without maxntid builds",
+                  ".visible .entry k()\n{\n\tret;\n}\n");
+   if (s) {
+      check(s->info.workgroup_size_variable,
+            "no maxntid: the work group size is variable", "");
+   }
+
+   s = build_sane(ctx, "a kernel with maxntid builds",
+                  ".visible .entry k() .maxntid 8, 4, 2;\n{\n\tret;\n}\n");
+   if (s) {
+      check(!s->info.workgroup_size_variable &&
+            s->info.workgroup_size[0] == 8 && s->info.workgroup_size[1] == 4 &&
+            s->info.workgroup_size[2] == 2,
+            "maxntid: the work group size is fixed", "");
+   }
+
+   ralloc_free(ctx);
+}
+
+/* The entry points of a module must agree on the work group size. */
+static void
+test_workgroup_disagreement(void)
+{
+   static const char *const cases[][2] = {
+      { ".visible .entry a() .maxntid 8, 4, 2;\n{\n\tret;\n}\n"
+        ".visible .entry b() .maxntid 4, 4, 2;\n{\n\tret;\n}\n",
+        "the kernels of the module name different work group sizes" },
+      { ".visible .entry a() .maxntid 8, 4, 2;\n{\n\tret;\n}\n"
+        ".visible .entry b()\n{\n\tret;\n}\n",
+        "some kernels of the module name a work group size and others do not" },
+      { ".visible .entry a() .maxntid 65536, 1, 1;\n{\n\tret;\n}\n",
+        "the work group size 65536 of the kernel a does not fit in 16 bits" },
+   };
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+      check_error(cases[i][1], cases[i][0], cases[i][1]);
+
+   s = build_sane(ctx, "two kernels with the same maxntid build",
+                  ".visible .entry a() .maxntid 8, 4, 2;\n{\n\tret;\n}\n"
+                  ".visible .entry b() .maxntid 8, 4, 2;\n{\n\tret;\n}\n");
+   if (s) {
+      check(!s->info.workgroup_size_variable && s->info.workgroup_size[0] == 8,
+            "kernels that agree give the work group size", "");
+   }
+
+   ralloc_free(ctx);
+}
+
+/* The corpus writer reports a file it cannot write. */
+static void
+test_write_file_failure(void)
+{
+   check(!write_file("no-such-directory/x.nir", "x", 1),
+         "write_file reports a path that cannot be opened", "");
+}
+
 int
 main(void)
 {
+   /* A crash must not eat the lines of the checks that ran before it. */
+   setvbuf(stdout, NULL, _IOLBF, 0);
+
    /* The types of the variables of the shader live in the cache of the
     * types of GLSL, so the cache is held while the program runs.
     */
@@ -370,6 +1044,16 @@ main(void)
    test_null_module();
    test_sreg_components();
    test_properties();
+   test_options_outlive_build();
+   test_nested_scopes();
+   test_guards();
+   test_arith_semantics();
+   test_arith_errors();
+   test_sreg_defects();
+   test_layouts();
+   test_workgroup_size();
+   test_workgroup_disagreement();
+   test_write_file_failure();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
 

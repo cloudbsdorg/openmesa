@@ -58,6 +58,7 @@ enum ptx_type {
    PTX_TYPE_BF16X2,
    PTX_TYPE_F32,
    PTX_TYPE_F64,
+   PTX_TYPE_LAST = PTX_TYPE_F64, /* the last type: loops run up to it */
 };
 
 /* The name of a type, without the leading dot ("b32"). */
