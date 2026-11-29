@@ -110,16 +110,21 @@ The builder turns the tree of a module into NIR.  The model:
   so;
 - the special registers `%tid`, `%ctaid`, `%ntid` and `%nctaid` with the
   components x, y and z (`%tid.w` is the zero the ISA gives it);
-- the work group of the shader is the `.maxntid` of its kernels: they must
-  all name the same one, or none of them does and the size is set at launch;
-  a component above 65535 is refused;
-- the name of an object is unique within a function, scopes included;
+- the work group of the shader follows the PTX ISA: `.reqntid` is the exact
+  size and makes it fixed; `.maxntid` is only an upper bound, so the size
+  stays variable and the bound is kept in `info.cs.workgroup_size_hint`.  A
+  kernel that names both must not ask for more than the bound.  The kernels
+  of a module must agree, or none of them names a size.  A component outside
+  1 to 65535 is refused, with the line and the name of the kernel;
+- the name of an object is unique within its scope; blocks side by side may
+  declare the same name, and an inner block may shadow an outer one;
 - the errors: an instruction that is not supported yet, a register that is
   not declared, a state space that is not named, an address that is not an
   address, a comparison that is not supported or does not exist, a modifier
   the builder cannot honour (`.sat`, a rounding mode other than the default
   round to nearest, `.cc`), a wrong operand count, a duplicate label or
-  object, a state space that is too large, each with the line of the
+  object, a special register or component that does not exist, a state
+  space that is too large (with the limit), each with the line of the
   instruction.
 
 ## What slice 2 does not cover yet

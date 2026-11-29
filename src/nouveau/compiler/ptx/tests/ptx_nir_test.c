@@ -202,6 +202,26 @@ check_error(const char *name, const char *body, const char *msg)
    ralloc_free(ctx);
 }
 
+/* Check that a module of text is refused with the message at the line. */
+static void
+check_error_at(const char *name, const char *body, const char *msg,
+               unsigned line)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   char *text = ralloc_asprintf(ctx, "%s%s", test_header, body);
+   struct nir_shader *shader;
+
+   memset(&diag, 0, sizeof(diag));
+   shader = build_text(ctx, text, &diag);
+
+   check(shader == NULL && strcmp(diag.msg, msg) == 0 && diag.line == line,
+         name, "expected '%s' at line %u, got '%s' at line %u", msg, line,
+         shader ? "a shader" : diag.msg, diag.line);
+
+   ralloc_free(ctx);
+}
+
 /*
  * The constructs that the builder does not take yet are refused with a
  * message that names them.
@@ -258,17 +278,17 @@ test_errors(void)
    check_error("error: a fourth component of the work group index",
                ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
                "\tmov.u32 %r1, %ctaid.w;\n\tret;\n}\n",
-               "the special register %ctaid.w is not supported yet");
+               "the special register %ctaid.w does not exist");
 
    check_error("error: a fourth component of the work group size",
                ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
                "\tmov.u32 %r1, %ntid.w;\n\tret;\n}\n",
-               "the special register %ntid.w is not supported yet");
+               "the special register %ntid.w does not exist");
 
    check_error("error: a fourth component of the grid size",
                ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
                "\tmov.u32 %r1, %nctaid.w;\n\tret;\n}\n",
-               "the special register %nctaid.w is not supported yet");
+               "the special register %nctaid.w does not exist");
 
    check_error("error: setp with a comparison that is unknown",
                ".visible .entry k()\n{\n\t.reg .b32 %r<3>;\n\t.reg .pred %p<2>;\n"
@@ -335,7 +355,7 @@ test_properties(void)
       ".version 9.0\n"
       ".target sm_120\n"
       ".address_size 64\n"
-      ".visible .entry k(.param .u32 n) .maxntid 64, 2, 1;\n"
+      ".visible .entry k(.param .u32 n) .reqntid 64, 2, 1;\n"
       "{\n"
       "\t.reg .b32 %r<2>;\n"
       "\tld.param.b32 %r1, [n];\n"
@@ -420,23 +440,6 @@ block_of_alu(nir_shader *shader, nir_op op)
          nir_foreach_instr(instr, block) {
             if (instr->type == nir_instr_type_alu &&
                 nir_instr_as_alu(instr)->op == op)
-               return block;
-         }
-      }
-   }
-
-   return NULL;
-}
-
-/* The block of the first intrinsic of the kind, or NULL. */
-static nir_block *
-block_of_intrinsic(nir_shader *shader, nir_intrinsic_op op)
-{
-   nir_foreach_function_impl(impl, shader) {
-      nir_foreach_block_unstructured(block, impl) {
-         nir_foreach_instr(instr, block) {
-            if (instr->type == nir_instr_type_intrinsic &&
-                nir_instr_as_intrinsic(instr)->intrinsic == op)
                return block;
          }
       }
@@ -816,7 +819,7 @@ static const struct err_case err_cases[] = {
    { "cvta.to.global.u64 %rd1;", "the instruction cvta takes 2 operands, not 1" },
    { "setp.eq.u32 %p1, %r1;", "the instruction setp takes 3 operands, not 2" },
    { "ld.global.u32 %r1;", "the instruction ld takes 2 operands, not 1" },
-   { "bra $L1, $L1;", "the instruction bra takes 1 operands, not 2" },
+   { "bra $L1, $L1;", "the instruction bra takes 1 operand, not 2" },
    { "mov.u32 %tid.x, %r1;", "the first operand of the instruction mov is not a register" },
    { "add.s32 5, %r2, %r3;", "the first operand of the instruction add is not a register" },
    { "ld.u32 %r1, [%rd1];", "the instruction ld does not name the state space it reads" },
@@ -874,6 +877,76 @@ test_sreg_defects(void)
    ralloc_free(ctx);
 }
 
+/* Objects live in the scope that declares them. */
+static void
+test_scopes(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   /* Blocks side by side may declare the same name; one does not see the
+    * other's.
+    */
+   s = build_sane(ctx, "the same object name in sibling scopes builds",
+      ".visible .entry a()\n{\n\t.reg .b64 %rd<3>;\n"
+      "\t{\n\t\t.shared .b8 x[8];\n\t\tmov.b64 %rd1, x;\n\t}\n"
+      "\t{\n\t\t.shared .b8 x[8];\n\t\tmov.b64 %rd2, x;\n\t}\n\tret;\n}\n");
+   if (s) {
+      unsigned slen = 0;
+
+      nir_foreach_variable_in_shader(v, s) {
+         if (!strcmp(v->name, "shared"))
+            slen = glsl_get_length(v->type);
+      }
+      check(slen == 16, "sibling scopes each take room for their object",
+            "the shared space holds %u bytes", slen);
+   }
+
+   s = build_sane(ctx, "an inner scope may shadow an outer object",
+      ".visible .entry a()\n{\n\t.reg .b64 %rd<3>;\n"
+      "\t.shared .b8 x[8];\n"
+      "\t{\n\t\t.shared .b8 x[8];\n\t\tmov.b64 %rd1, x;\n\t}\n"
+      "\tmov.b64 %rd2, x;\n\tret;\n}\n");
+   if (s) {
+      uint64_t seen[4];
+      unsigned n = 0;
+
+      /* The outer x is at 0 and the inner one at 8: the first mov names
+       * the inner object, the second the outer one.
+       */
+      nir_foreach_function_impl(impl, s) {
+         nir_foreach_block_unstructured(block, impl) {
+            nir_foreach_instr(instr, block) {
+               nir_load_const_instr *lc;
+
+               if (instr->type != nir_instr_type_load_const)
+                  continue;
+               lc = nir_instr_as_load_const(instr);
+               if (lc->def.bit_size == 64 && n < ARRAY_SIZE(seen))
+                  seen[n++] = lc->value[0].u64;
+            }
+         }
+      }
+      check(n == 2 && seen[0] == 8 && seen[1] == 0,
+            "a name finds the innermost object that declares it",
+            "got %u addresses, the first %llu", n,
+            n ? (unsigned long long)seen[0] : 0ull);
+   }
+
+   check_error("error: an object does not outlive its scope",
+      ".visible .entry a()\n{\n\t.reg .b64 %rd<2>;\n"
+      "\t{\n\t\t.shared .b8 x[8];\n\t}\n"
+      "\tmov.b64 %rd1, x;\n\tret;\n}\n",
+      "the symbol x is not declared");
+
+   check_error("error: an object declared twice in a nested scope",
+      ".visible .entry a()\n{\n"
+      "\t{\n\t\t.shared .b8 x[8];\n\t\t.shared .b8 x[8];\n\t}\n\tret;\n}\n",
+      "the object x is declared twice");
+
+   ralloc_free(ctx);
+}
+
 /* Layouts: each function has its own parameters and objects. */
 static void
 test_layouts(void)
@@ -928,7 +1001,25 @@ test_layouts(void)
 
    check_error("error: a space too large for an array",
       ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
-      "the shared space of 24000000000 bytes is too large");
+      "the shared space of 24000000000 bytes is too large for the kernel a: "
+      "the limit is 4294967295 bytes");
+
+   check_error_at("error: a space too large carries the line of the kernel",
+      ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
+      "the shared space of 24000000000 bytes is too large for the kernel a: "
+      "the limit is 4294967295 bytes", 4);
+
+   check_error_at("error: a module space too large carries the line of the object",
+      ".shared .b64 big[3000000000];\n"
+      ".visible .entry a()\n{\n\tret;\n}\n",
+      "the shared space of 24000000000 bytes is too large for the module: "
+      "the limit is 4294967295 bytes", 4);
+
+   check_error("error: a local space too large for a function",
+      ".func f()\n{\n\t.local .b64 big[3000000000];\n\tret;\n}\n"
+      ".visible .entry a()\n{\n\tret;\n}\n",
+      "the local space of 24000000000 bytes is too large for the function f: "
+      "the limit is 4294967295 bytes");
 
    check_error("error: a type that is not built for an object",
       ".visible .entry a()\n{\n\t.shared .b128 x[2];\n\tret;\n}\n",
@@ -962,27 +1053,60 @@ test_layouts(void)
    ralloc_free(ctx);
 }
 
-/* A kernel without .maxntid has a variable work group size. */
+/*
+ * .reqntid is the exact work group size.  .maxntid is only a bound: the size
+ * stays variable and the bound is kept in the shader info.
+ */
 static void
 test_workgroup_size(void)
 {
    void *ctx = ralloc_context(NULL);
    nir_shader *s;
 
-   s = build_sane(ctx, "a kernel without maxntid builds",
+   s = build_sane(ctx, "a kernel without ntid builds",
                   ".visible .entry k()\n{\n\tret;\n}\n");
    if (s) {
-      check(s->info.workgroup_size_variable,
-            "no maxntid: the work group size is variable", "");
+      check(s->info.workgroup_size_variable &&
+            s->info.cs.workgroup_size_hint[0] == 0,
+            "no ntid: the work group size is variable and unbounded", "");
+   }
+
+   s = build_sane(ctx, "a kernel with reqntid builds",
+                  ".visible .entry k() .reqntid 8, 4, 2;\n{\n\tret;\n}\n");
+   if (s) {
+      check(!s->info.workgroup_size_variable &&
+            s->info.workgroup_size[0] == 8 && s->info.workgroup_size[1] == 4 &&
+            s->info.workgroup_size[2] == 2,
+            "reqntid: the work group size is fixed", "");
+   }
+
+   s = build_sane(ctx, "a kernel with fewer reqntid components builds",
+                  ".visible .entry k() .reqntid 8;\n{\n\tret;\n}\n");
+   if (s) {
+      check(!s->info.workgroup_size_variable &&
+            s->info.workgroup_size[0] == 8 && s->info.workgroup_size[1] == 1 &&
+            s->info.workgroup_size[2] == 1,
+            "reqntid 8: the missing components are 1", "");
    }
 
    s = build_sane(ctx, "a kernel with maxntid builds",
                   ".visible .entry k() .maxntid 8, 4, 2;\n{\n\tret;\n}\n");
    if (s) {
+      check(s->info.workgroup_size_variable,
+            "maxntid: the work group size is still variable", "");
+      check(s->info.cs.workgroup_size_hint[0] == 8 &&
+            s->info.cs.workgroup_size_hint[1] == 4 &&
+            s->info.cs.workgroup_size_hint[2] == 2,
+            "maxntid: the bound is recorded", "");
+   }
+
+   s = build_sane(ctx, "reqntid within maxntid builds",
+                  ".visible .entry k() .maxntid 8, 4, 2; .reqntid 4, 4, 2;\n"
+                  "{\n\tret;\n}\n");
+   if (s) {
       check(!s->info.workgroup_size_variable &&
-            s->info.workgroup_size[0] == 8 && s->info.workgroup_size[1] == 4 &&
-            s->info.workgroup_size[2] == 2,
-            "maxntid: the work group size is fixed", "");
+            s->info.workgroup_size[0] == 4,
+            "both: reqntid gives the size", "");
    }
 
    ralloc_free(ctx);
@@ -992,29 +1116,105 @@ test_workgroup_size(void)
 static void
 test_workgroup_disagreement(void)
 {
-   static const char *const cases[][2] = {
+   static const struct {
+      const char *text, *msg;
+      unsigned line;
+   } cases[] = {
+      { ".visible .entry a() .reqntid 8, 4, 2;\n{\n\tret;\n}\n"
+        ".visible .entry b() .reqntid 4, 4, 2;\n{\n\tret;\n}\n",
+        "the kernel b names the work group size 4, 4, 2 and the kernel a "
+        "names 8, 4, 2", 8 },
       { ".visible .entry a() .maxntid 8, 4, 2;\n{\n\tret;\n}\n"
         ".visible .entry b() .maxntid 4, 4, 2;\n{\n\tret;\n}\n",
-        "the kernels of the module name different work group sizes" },
+        "the kernel b names the work group size 4, 4, 2 and the kernel a "
+        "names 8, 4, 2", 8 },
       { ".visible .entry a() .maxntid 8, 4, 2;\n{\n\tret;\n}\n"
+        ".visible .entry b() .reqntid 8, 4, 2;\n{\n\tret;\n}\n",
+        "the kernel b gives its work group size with .reqntid and the kernel "
+        "a with .maxntid: use the same directive in both", 8 },
+      { ".visible .entry a() .reqntid 8, 4, 2;\n{\n\tret;\n}\n"
         ".visible .entry b()\n{\n\tret;\n}\n",
-        "some kernels of the module name a work group size and others do not" },
+        "the kernel b names no work group size but the kernel a does: add "
+        ".reqntid or .maxntid to b, or remove it from a", 8 },
+      { ".visible .entry a()\n{\n\tret;\n}\n"
+        ".visible .entry b() .maxntid 8, 4, 2;\n{\n\tret;\n}\n",
+        "the kernel a names no work group size but the kernel b does: add "
+        ".reqntid or .maxntid to a, or remove it from b", 8 },
       { ".visible .entry a() .maxntid 65536, 1, 1;\n{\n\tret;\n}\n",
-        "the work group size 65536 of the kernel a does not fit in 16 bits" },
+        "the .maxntid size 65536 of the kernel a is not between 1 and 65535", 4 },
+      { ".visible .entry a() .reqntid 1, 65536, 1;\n{\n\tret;\n}\n",
+        "the .reqntid size 65536 of the kernel a is not between 1 and 65535", 4 },
+      { ".visible .entry a() .maxntid 8, 4, 2; .reqntid 16, 4, 2;\n"
+        "{\n\tret;\n}\n",
+        "the .reqntid component x (16) of the kernel a is larger than its "
+        ".maxntid (8; a component that is not given is 1)", 4 },
+      { ".visible .entry a() .maxntid 8; .reqntid 8, 2, 1;\n"
+        "{\n\tret;\n}\n",
+        "the .reqntid component y (2) of the kernel a is larger than its "
+        ".maxntid (1; a component that is not given is 1)", 4 },
    };
    void *ctx = ralloc_context(NULL);
    nir_shader *s;
    unsigned i;
 
    for (i = 0; i < ARRAY_SIZE(cases); i++)
-      check_error(cases[i][1], cases[i][0], cases[i][1]);
+      check_error_at(cases[i].msg, cases[i].text, cases[i].msg, cases[i].line);
+
+   s = build_sane(ctx, "two kernels with the same reqntid build",
+                  ".visible .entry a() .reqntid 8, 4, 2;\n{\n\tret;\n}\n"
+                  ".visible .entry b() .reqntid 8, 4, 2;\n{\n\tret;\n}\n");
+   if (s) {
+      check(!s->info.workgroup_size_variable && s->info.workgroup_size[0] == 8,
+            "kernels that agree give the work group size", "");
+   }
 
    s = build_sane(ctx, "two kernels with the same maxntid build",
                   ".visible .entry a() .maxntid 8, 4, 2;\n{\n\tret;\n}\n"
                   ".visible .entry b() .maxntid 8, 4, 2;\n{\n\tret;\n}\n");
    if (s) {
-      check(!s->info.workgroup_size_variable && s->info.workgroup_size[0] == 8,
-            "kernels that agree give the work group size", "");
+      check(s->info.workgroup_size_variable &&
+            s->info.cs.workgroup_size_hint[0] == 8,
+            "kernels that agree on a bound give the bound", "");
+   }
+
+   ralloc_free(ctx);
+}
+
+/*
+ * A size of zero cannot come from the parser, which refuses it; the builder
+ * refuses it too, for a tree built by other means.
+ */
+static void
+test_workgroup_zero(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   char *text = ralloc_asprintf(ctx, "%s%s", test_header,
+      ".visible .entry a() .maxntid 8, 4, 2; .reqntid 8, 4, 2;\n"
+      "{\n\tret;\n}\n");
+   struct ptx_module *m = ptx_parse(ctx, text, strlen(text), &diag);
+   nir_shader *s;
+
+   check(m != NULL, "the module of the zero size test parses", "%s", diag.msg);
+   if (m) {
+      m->funcs[0].maxntid[1] = 0;
+      memset(&diag, 0, sizeof(diag));
+      s = ptx_to_nir(ctx, m, &diag);
+      check(!s && diag.line == 4 &&
+            !strcmp(diag.msg, "the .maxntid size 0 of the kernel a is not "
+                              "between 1 and 65535"),
+            "a maxntid of zero is refused", "got '%s' at line %u", diag.msg,
+            diag.line);
+
+      m->funcs[0].maxntid[1] = 4;
+      m->funcs[0].reqntid[2] = 0;
+      memset(&diag, 0, sizeof(diag));
+      s = ptx_to_nir(ctx, m, &diag);
+      check(!s && diag.line == 4 &&
+            !strcmp(diag.msg, "the .reqntid size 0 of the kernel a is not "
+                              "between 1 and 65535"),
+            "a reqntid of zero is refused", "got '%s' at line %u", diag.msg,
+            diag.line);
    }
 
    ralloc_free(ctx);
@@ -1051,8 +1251,10 @@ main(void)
    test_arith_errors();
    test_sreg_defects();
    test_layouts();
+   test_scopes();
    test_workgroup_size();
    test_workgroup_disagreement();
+   test_workgroup_zero();
    test_write_file_failure();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
