@@ -320,6 +320,10 @@ check(validate(doc, schema) is None and
       doc["kernels"][0]["dynamic_shared"] == {"used": True, "offset": 32, "align": 16}
       and doc["kernels"][0]["shared_bytes"] == 32,
       "dynamic shared: --json gives where the array starts", doc)
+big = HEADER + ".visible .entry k()\n{\n\t.shared .align 4 .b8 s[60000];\n\tret;\n}\n"
+doc = json.loads(run(["--sm", "120", "--json"], big)[1])
+check(validate(doc, schema) is None and doc["kernels"][0]["dynamic_shared"]["offset"] == 60000,
+      "a large static shared memory still follows the schema", doc)
 doc = json.loads(run(["--sm", "120", "--json"], GOOD)[1])
 check(doc["kernels"][0]["dynamic_shared"] == {"used": False, "offset": 0, "align": 1},
       "no dynamic shared memory: --json says so", doc)
