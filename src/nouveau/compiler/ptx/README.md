@@ -6,11 +6,7 @@ comes from upstream Mesa.
 ## What it is
 
 `libnvptx` reads a PTX module into a syntax tree.  It is the first part of
-our native CUDA pipeline:
-
-```
-CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
-```
+our native CUDA pipeline.
 
 The NIR and the NAK side are later slices of #2426.  Slice 1 is the
 parser: it reads a module, reports the first error with its line and
@@ -92,19 +88,38 @@ The builder turns the tree of a module into NIR.  The model:
 - PTX has one flat address space: an address is a 64-bit integer.  NIR has
   none: a pointer names a memory space.  The builder therefore gives every
   state space of the module one NIR variable, a byte-addressed array, and an
-  address is a byte offset into the variable of its space.  The spaces are
-  the parameter space (the arguments of the kernels and the parameters of the
-  functions), the global space, the shared space and the local space;
+  address is a byte offset into the variable of its space.  The offset keeps
+  all 64 bits.  The spaces are the parameter space (the arguments of the
+  kernels and the parameters of the functions), the global space, the shared
+  space and the local space;
+- the parameters and the objects a function declares belong to that
+  function: its parameters start at offset zero of the parameter space and
+  another function may use the same names.  Each space is as large as the
+  largest function needs, because a launch runs one kernel;
 - the registers of a function are NIR variables of the mode
   `nir_var_function_temp`.  They hold the value of the register until the
   next instruction writes to it;
 - the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `div`, `rem`, `setp`,
   `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
   (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
-  The result of an operation has the width of the register it goes into;
+  The result of an operation has the width of the register it goes into.
+  `mul.hi` and `mad.hi` keep the high half of the product, `div` and `rem`
+  of integers truncate toward zero, and a float has no `rem`;
+- a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
+  instruction runs in a block that is entered only when the predicate says
+  so;
+- the special registers `%tid`, `%ctaid`, `%ntid` and `%nctaid` with the
+  components x, y and z (`%tid.w` is the zero the ISA gives it);
+- the work group of the shader is the `.maxntid` of its kernels: they must
+  all name the same one, or none of them does and the size is set at launch;
+  a component above 65535 is refused;
+- the name of an object is unique within a function, scopes included;
 - the errors: an instruction that is not supported yet, a register that is
   not declared, a state space that is not named, an address that is not an
-  address, a comparison that is not supported, each with the line of the
+  address, a comparison that is not supported or does not exist, a modifier
+  the builder cannot honour (`.sat`, a rounding mode other than the default
+  round to nearest, `.cc`), a wrong operand count, a duplicate label or
+  object, a state space that is too large, each with the line of the
   instruction.
 
 ## What slice 2 does not cover yet
