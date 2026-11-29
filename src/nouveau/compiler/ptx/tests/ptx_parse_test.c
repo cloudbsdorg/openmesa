@@ -12,6 +12,7 @@
  */
 
 #include "ptx.h"
+#include "ptx_test_util.h"
 
 #include <locale.h>
 #include <setjmp.h>
@@ -28,91 +29,10 @@
 #include "util/memstream.h"
 #include "util/ralloc.h"
 
-static unsigned ok_count;
-static unsigned bad_count;
-
-static void
-check(bool cond, const char *name, const char *fmt, ...)
-{
-   va_list ap;
-
-   if (cond) {
-      ok_count++;
-      printf("ok - %s\n", name);
-      return;
-   }
-
-   bad_count++;
-   printf("not ok - %s: ", name);
-   va_start(ap, fmt);
-   vprintf(fmt, ap);
-   va_end(ap);
-   printf("\n");
-}
-
-static char *
-read_file(const char *path, size_t *len_out)
-{
-   FILE *f = fopen(path, "rb");
-   char *buf;
-   long size;
-
-   if (!f)
-      return NULL;
-
-   if (fseek(f, 0, SEEK_END) != 0) {
-      fclose(f);
-      return NULL;
-   }
-   size = ftell(f);
-   if (size < 0) {
-      fclose(f);
-      return NULL;
-   }
-   rewind(f);
-
-   buf = malloc((size_t)size + 1);
-   if (!buf) {
-      fclose(f);
-      return NULL;
-   }
-
-   if (fread(buf, 1, (size_t)size, f) != (size_t)size) {
-      free(buf);
-      fclose(f);
-      return NULL;
-   }
-   buf[size] = '\0';
-   fclose(f);
-
-   *len_out = (size_t)size;
-   return buf;
-}
-
 static struct ptx_module *
 parse_text(void *ctx, const char *text, size_t len, struct ptx_diag *diag)
 {
    return ptx_parse(ctx, text, len, diag);
-}
-
-static struct ptx_module *
-parse_file(void *ctx, const char *path, struct ptx_diag *diag)
-{
-   struct ptx_module *m;
-   char *text;
-   size_t len = 0;
-
-   text = read_file(path, &len);
-   if (!text) {
-      snprintf(diag->msg, sizeof(diag->msg), "cannot read %s", path);
-      diag->line = 1;
-      diag->col = 1;
-      return NULL;
-   }
-
-   m = parse_text(ctx, text, len, diag);
-   free(text);
-   return m;
 }
 
 /* Print a module into a memory stream and hand back its text. */
