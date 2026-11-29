@@ -355,9 +355,9 @@ struct nir_shader *
 ptx_to_nak_nir(void *mem_ctx, const struct ptx_module *module,
                const char *entry,
                const struct nir_shader_compiler_options *options,
-               struct ptx_diag *diag)
+               struct ptx_nir_out *out, struct ptx_diag *diag)
 {
-   struct ptx_nir_params params = { entry, options };
+   struct ptx_nir_params params = { entry, options, out };
    struct nir_shader *shader = ptx_to_nir_ex(mem_ctx, module, &params, diag);
 
    if (!shader)

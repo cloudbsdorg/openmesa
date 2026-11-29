@@ -6,6 +6,7 @@
 libnvptx = static_library(
   'nvptx',
   files(
+    'ptx_layout.c',
     'ptx_lex.c',
     'ptx_parse.c',
     'ptx_print.c',
@@ -20,6 +21,7 @@ libnvptx_nir = static_library(
   'nvptx_nir',
   files(
     'ptx_nir.c',
+    'ptx_nir_div.c',
     'ptx_nir_lower.c',
   ),
   link_with : libnvptx,
@@ -41,6 +43,35 @@ nvptx_nir_test = executable(
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
   include_directories : include_directories('.'),
+)
+
+nvptx_features_test = executable(
+  'ptx_features_test',
+  files('tests/ptx_features_test.c'),
+  link_with : libnvptx_nir,
+  dependencies : [idep_nir, idep_mesautil],
+  include_directories : include_directories('.'),
+)
+
+nvptx_layout_test = executable(
+  'ptx_layout_test',
+  files('tests/ptx_layout_test.c'),
+  link_with : libnvptx,
+  dependencies : [idep_mesautil],
+  include_directories : include_directories('.'),
+)
+
+test(
+  'nvptx_features',
+  nvptx_features_test,
+  suite : ['nvptx'],
+  workdir : meson.current_source_dir() / 'tests' / 'data',
+)
+
+test(
+  'nvptx_layout',
+  nvptx_layout_test,
+  suite : ['nvptx'],
 )
 
 test(
@@ -80,6 +111,7 @@ test(
 )
 
 install_man('nvptx-compile.1')
+install_headers('ptx_launch.h', subdir : 'cuda-native')
 install_data(
   'nvptx-compile.schema.json',
   install_dir : get_option('datadir') / 'cuda-native',

@@ -123,8 +123,13 @@ def _v_string(doc, schema, path):
     return None
 
 
+def _v_boolean(doc, schema, path):
+    return None if isinstance(doc, bool) else path + " is not a boolean"
+
+
 VALIDATORS = {"object": _v_object, "array": _v_array,
-              "integer": _v_integer, "string": _v_string}
+              "integer": _v_integer, "string": _v_string,
+              "boolean": _v_boolean}
 
 
 def validate(doc, schema, path="$"):
@@ -152,6 +157,8 @@ corpus = [
     ("reduce_part.ptx", {"_Z12reduce_partPKfPfi": (20, 0, 0)}),
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
+    ("reduce_sum.ptx", {"_Z10reduce_sumPKfPfi": (20, 1024, 0),
+                        "_Z14reduce_max_i32PKiPii": (20, 0, 0)}),
 ]
 for f, kernels in corpus:
     rc, out, err = run(["--sm", "120"], read(f))
@@ -170,7 +177,7 @@ for f, kernels in corpus:
         check(local >= lo, "%s/%s local bytes cover %d" % (f, name, lo), local)
     rc, js, err = run(["--sm", "120", "--json"], read(f))
     doc = json.loads(js) if rc == 0 else {}
-    check(doc.get("schema_version") == 1 and doc.get("sm") == 120,
+    check(doc.get("schema_version") == 2 and doc.get("sm") == 120,
           "%s --json has the schema version and the sm" % f, js[:80])
     schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
     check(validate(doc, schema) is None, "%s --json follows its schema" % f,
@@ -198,8 +205,9 @@ check(run(["--sm", "120"], read("vector_add.ptx"))[1] == out,
       "the compiler is deterministic")
 
 # ---- every SM it knows ------------------------------------------------------
-for sm in (70, 75, 80, 86, 89, 90, 100, 120):
-    rc, out, err = run(["--sm", str(sm)], GOOD)
+for sm in (50, 52, 53, 60, 61, 62, 70, 72, 75, 80, 86, 87, 89, 90, 100, 101,
+           103, 110, 120, 121):
+    rc, out, err = run(["--sm", str(sm)], GOOD.replace("sm_70", "sm_%d" % min(sm, 70)))
     entries = parse_frame(out) if rc == 0 else err
     check(isinstance(entries, list) and entries[0][0] == "k",
           "a kernel compiles for sm_%d" % sm, err)
@@ -229,8 +237,18 @@ rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tmov.u32 
 check(rc == 1 and err.split(": ", 1)[1].count(":") >= 2, "refusal: bad PTX names line and column", err)
 refused("empty input", ["--sm", "120"], "", 1, "nvptx-compile: ")
 refused("unsupported op", ["--sm", "120"],
-        HEADER + ".visible .entry k()\n{\n\tbar.sync 0;\n\tret;\n}\n", 1,
-        "the instruction bar is not supported yet")
+        HEADER + ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n", 1,
+        "the instruction vote is not supported yet")
+refused("bar.arrive", ["--sm", "120"],
+        HEADER + ".visible .entry k()\n{\n\tbar.arrive 0, 64;\n\tret;\n}\n", 1,
+        "bar.arrive is not supported")
+refused("recursion", ["--sm", "120"],
+        HEADER + ".func f()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
+        ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", 1,
+        "recursion is not supported")
+refused("a fence at the system scope", ["--sm", "120"],
+        HEADER + ".visible .entry k()\n{\n\tmembar.sys;\n\tret;\n}\n", 1,
+        "NIR has no system scope")
 refused("unknown SM", ["--sm", "99"], GOOD, 1, "the SM 99 is not known")
 refused("unknown SM names the ones it knows", ["--sm", "99"], GOOD, 1, " 120 ")
 
@@ -283,10 +301,51 @@ entries = parse_frame(out)
 check(isinstance(entries, list) and [e[0] for e in entries] == ["k0", "k1", "k2"],
       "a module of three kernels answers three", err)
 
+# ---- dynamic shared memory: the contract of libcuda ------------------------
+DYN = (HEADER + ".extern .shared .align 16 .b8 smem[];\n"
+       ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<3>;\n"
+       "\t.reg .b32 %r<3>;\n\t.shared .align 4 .b8 st[20];\n"
+       "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+       "\tmov.u64 %rd2, smem;\n\tst.shared.u32 [%rd2+4], %r1;\n"
+       "\tbar.sync 0;\n\tld.shared.u32 %r2, [%rd2+4];\n"
+       "\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], DYN)
+entries = parse_frame(out)
+check(rc == 0 and isinstance(entries, list) and entries[0][3] == 32,
+      "dynamic shared: shared_bytes is the static memory padded to the array", err)
+rc, js, err = run(["--sm", "120", "--json"], DYN)
+doc = json.loads(js)
+schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
+check(validate(doc, schema) is None and
+      doc["kernels"][0]["dynamic_shared"] == {"used": True, "offset": 32, "align": 16}
+      and doc["kernels"][0]["shared_bytes"] == 32,
+      "dynamic shared: --json gives where the array starts", doc)
+doc = json.loads(run(["--sm", "120", "--json"], GOOD)[1])
+check(doc["kernels"][0]["dynamic_shared"] == {"used": False, "offset": 0, "align": 1},
+      "no dynamic shared memory: --json says so", doc)
+bad_doc = json.loads(run(["--sm", "120", "--json"], DYN)[1])
+bad_doc["kernels"][0]["dynamic_shared"]["used"] = "yes"
+check(validate(bad_doc, schema) is not None, "the schema refuses a used that is not a boolean")
+del bad_doc["kernels"][0]["dynamic_shared"]
+check(validate(bad_doc, schema) is not None, "the schema requires dynamic_shared")
+
+# ---- the parameter layout the helper reports is the one of the builder -------
+MIX = (HEADER + ".visible .entry k(.param .u8 a, .param .u64 b, .param .u32 c,"
+       " .param .align 16 .b8 d[24], .param .u16 e)\n{\n\tret;\n}\n")
+rc, js, err = run(["--sm", "120", "--json"], MIX)
+doc = json.loads(js)
+check([p["offset"] for p in doc["kernels"][0]["params"]] == [0, 8, 16, 32, 56] and
+      [p["size"] for p in doc["kernels"][0]["params"]] == [1, 8, 4, 24, 2] and
+      doc["kernels"][0]["param_bytes"] == 58,
+      "mixed alignments: the helper reports the offsets of ptx_param_layout", js)
+refused("a parameter without bytes", ["--sm", "120"],
+        HEADER + ".visible .entry k(.param .pred p)\n{\n\tret;\n}\n", 1,
+        "the parameter p has no layout: its type has no bytes")
+
 schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
 good_doc = json.loads(run(["--sm", "120", "--json"], read("vector_add.ptx"))[1])
 check(validate(good_doc, schema) is None, "the schema takes a real document")
-good_doc["schema_version"] = 2
+good_doc["schema_version"] = 3
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
 

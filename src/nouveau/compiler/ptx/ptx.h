@@ -112,6 +112,7 @@ enum ptx_operand_kind {
    PTX_OPERAND_ADDRESS,
    PTX_OPERAND_VECTOR,
    PTX_OPERAND_SINK,
+   PTX_OPERAND_LIST, /* "(a, b)": the return values or the arguments of a call */
 };
 
 /* The largest number of operands one instruction may have. */
@@ -119,6 +120,13 @@ enum ptx_operand_kind {
 
 /* The largest number of elements a vector operand may have. */
 #define PTX_MAX_VECTOR 4
+
+/*
+ * The largest number of elements a list operand may have: the arguments of a
+ * call (PTX_OPERAND_LIST).  Every element counts in the operand budget of
+ * the module.
+ */
+#define PTX_MAX_CALL_ARGS 64
 
 /*
  * One operand of an instruction.

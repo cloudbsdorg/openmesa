@@ -28,7 +28,7 @@
 #define NVPTX_INPUT_MAX (64UL * 1024 * 1024)
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
-#define NVPTX_JSON_SCHEMA_VERSION 1
+#define NVPTX_JSON_SCHEMA_VERSION 2
 
 /* The SMs the compiler is asked for: NAK knows them all. */
 static const struct {
@@ -54,6 +54,7 @@ struct kernel {
    const char *name;
    struct nak_shader_bin *bin;
    unsigned gprs, shared, local, param_bytes;
+   struct ptx_nir_out dyn; /* the dynamic shared memory of the kernel */
    struct {
       uint64_t offset, size;
    } *params;
@@ -199,9 +200,12 @@ write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk)
       json_string(f, k[i].name);
       fprintf(f,
               ",\"code_bytes\":%u,\"gprs\":%u,\"shared_bytes\":%u,"
-              "\"local_bytes\":%u,\"param_bytes\":%u,\"params\":[",
+              "\"local_bytes\":%u,\"param_bytes\":%u,"
+              "\"dynamic_shared\":{\"used\":%s,\"offset\":%u,\"align\":%u},"
+              "\"params\":[",
               k[i].bin->code_size, k[i].gprs, k[i].shared, k[i].local,
-              k[i].param_bytes);
+              k[i].param_bytes, k[i].dyn.dynamic_shared ? "true" : "false",
+              k[i].dyn.dynamic_shared_offset, k[i].dyn.dynamic_shared_align);
       for (j = 0; j < k[i].nparams; j++)
          fprintf(f, "%s{\"offset\":%llu,\"size\":%llu}", j ? "," : "",
                  (unsigned long long)k[i].params[j].offset,
@@ -227,31 +231,31 @@ write_image(FILE *f, const struct kernel *k, unsigned nk)
 }
 
 /*
- * The parameters of a kernel, laid out as libcuda lays them out: each at its
- * alignment, in order.  They match the offsets of the NIR builder.
+ * The parameters of a kernel, laid out by ptx_param_layout: the function the
+ * NIR builder lays them out with, so the offsets reported here are the
+ * offsets the code reads.
  */
-static void
-layout_params(void *ctx, const struct ptx_func *fn, struct kernel *k)
+static bool
+report_params(void *ctx, const struct ptx_func *fn, struct kernel *k,
+              char *err, unsigned err_size)
 {
+   struct ptx_param_slot *slots =
+      ralloc_array(ctx, struct ptx_param_slot, fn->nparams ? fn->nparams : 1);
+   uint64_t total;
    unsigned i;
-   uint64_t off = 0;
+
+   if (!ptx_param_layout(fn->params, fn->nparams, slots, &total, err,
+                         err_size))
+      return false;
 
    k->params = ralloc_array_size(ctx, 16, fn->nparams ? fn->nparams : 1);
    k->nparams = fn->nparams;
    for (i = 0; i < fn->nparams; i++) {
-      const struct ptx_decl *d = &fn->params[i];
-      uint64_t elem = ptx_type_bits(d->type) / 8;
-      uint64_t size = (d->count ? d->count : 1) * elem;
-      uint64_t align = d->align > elem ? d->align : elem;
-
-      if (align == 0)
-         align = 1;
-      off = (off + align - 1) / align * align;
-      k->params[i].offset = off;
-      k->params[i].size = size;
-      off += size;
+      k->params[i].offset = slots[i].offset;
+      k->params[i].size = slots[i].size;
    }
-   k->param_bytes = (unsigned)off;
+   k->param_bytes = (unsigned)total;
+   return true;
 }
 
 static int
@@ -310,6 +314,8 @@ compile_kernel(void *ctx, const struct ptx_module *m,
    struct ptx_diag diag;
    nir_shader *nir;
    void *kctx;
+   char why[160];
+   struct ptx_nir_out out;
    int rc = 0;
 
    if (strlen(fn->name) > NVPTX_NAME_MAX)
@@ -317,7 +323,8 @@ compile_kernel(void *ctx, const struct ptx_module *m,
                     fn->name, NVPTX_NAME_MAX);
 
    kctx = ralloc_context(ctx);
-   nir = ptx_to_nak_nir(kctx, m, fn->name, nak_nir_options(nak), &diag);
+   nir = ptx_to_nak_nir(kctx, m, fn->name, nak_nir_options(nak), &out,
+                        &diag);
    if (!nir) {
       if (diag.line)
          rc = refuse("%u:%u: %s", diag.line, diag.col, diag.msg);
@@ -330,7 +337,11 @@ compile_kernel(void *ctx, const struct ptx_module *m,
       unsigned shared = nir->info.shared_size;
 
       k->name = fn->name;
-      layout_params(ctx, fn, k);
+      k->dyn = out;
+      if (!report_params(ctx, fn, k, why, sizeof(why))) {
+         ralloc_free(kctx);
+         return refuse("%s", why);
+      }
       k->shared = shared;
 
       nak_preprocess_nir(nir, nak);

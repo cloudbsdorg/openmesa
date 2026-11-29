@@ -93,6 +93,7 @@ struct ptx_parser {
    struct ptx_token ahead;
    bool has_ahead;
    bool failed; /* the lexer failed: no token comes any more */
+   bool in_call; /* the instruction being read is a call: it takes lists */
    struct ptx_diag diag;
    /* The number of elements the lists of the module copied when they
     * grew.
@@ -935,6 +936,55 @@ ptx_parse_vector(struct ptx_parser *p, struct ptx_operand *op)
 }
 
 /*
+ * Read the list of a call: "(a, b)" or "()".  The elements are the .param
+ * objects of the arguments, or the return values; each counts as an operand
+ * of the module.
+ */
+static bool
+ptx_parse_list(struct ptx_parser *p, struct ptx_operand *op)
+{
+   struct ptx_operand elems[PTX_MAX_CALL_ARGS];
+
+   op->kind = PTX_OPERAND_LIST;
+   ptx_next(p); /* the '(' */
+
+   if (!ptx_is_punct(p, ")")) {
+      /* Time: O(n) Space: O(1) */
+      for (;;) {
+         if (op->nelems == PTX_MAX_CALL_ARGS)
+            return ptx_error(p, &p->tok, "too many arguments in a call: the "
+                             "limit is %u", PTX_MAX_CALL_ARGS);
+
+         if (!ptx_parse_operand(p, &elems[op->nelems], true) ||
+             !ptx_count_operand(p))
+            return false;
+         op->nelems++;
+
+         if (ptx_is_punct(p, ",")) {
+            if (!ptx_next(p))
+               return false;
+            continue;
+         }
+         break;
+      }
+   }
+
+   if (!ptx_is_punct(p, ")"))
+      return ptx_error(p, &p->tok, "expected ')'");
+   if (!ptx_next(p))
+      return false;
+
+   if (op->nelems) {
+      op->elems = ralloc_array(p->ctx, struct ptx_operand, op->nelems);
+      if (!op->elems)
+         return ptx_oom(p);
+      memcpy(op->elems, elems, op->nelems * sizeof(*elems));
+   }
+
+   return true;
+}
+
+/*
  * Fill an integer operand with the value of a token.
  *
  * The magnitude of a literal is an unsigned number and the sign is applied
@@ -983,6 +1033,7 @@ ptx_set_int_operand(struct ptx_parser *p, struct ptx_operand *op,
 }
 
 /* Read one operand of an instruction. */
+/* #lizard forgives -- one case for each token that starts an operand */
 static bool
 ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
 {
@@ -1029,6 +1080,12 @@ ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
       }
       if (!strcmp(t->text, "["))
          return ptx_parse_address(p, op);
+      if (!strcmp(t->text, "(") && p->in_call) {
+         /* A list may not hold a list, as a vector may not hold a vector. */
+         if (in_vector)
+            return ptx_error(p, t, "a list element may not be a list");
+         return ptx_parse_list(p, op);
+      }
       if (!strcmp(t->text, "{")) {
          /*
           * A vector element may not be a vector: the PTX ISA has no
@@ -1080,6 +1137,7 @@ ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
    insn->opcode = ralloc_strdup(p->ctx, p->tok.text);
    if (!insn->opcode)
       return ptx_oom(p);
+   p->in_call = !strcmp(insn->opcode, "call");
    ptx_next(p);
 
    /* Time: O(n) Space: O(1) */

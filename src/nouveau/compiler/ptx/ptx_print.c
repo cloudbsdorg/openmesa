@@ -36,6 +36,7 @@ print_indent(FILE *f, unsigned indent)
 }
 
 /* Write one operand of an instruction. */
+/* #lizard forgives -- one case for each kind of operand */
 static void
 print_operand(FILE *f, const struct ptx_operand *op)
 {
@@ -101,6 +102,16 @@ print_operand(FILE *f, const struct ptx_operand *op)
 
    case PTX_OPERAND_SINK:
       fputs("_", f);
+      break;
+
+   case PTX_OPERAND_LIST:
+      fputc('(', f);
+      for (i = 0; i < op->nelems; i++) {
+         if (i)
+            fputs(", ", f);
+         print_operand(f, &op->elems[i]);
+      }
+      fputc(')', f);
       break;
    }
 }

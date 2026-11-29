@@ -16,7 +16,9 @@
 #include <stddef.h>
 
 #include "nir.h"
+#include "nir_builder.h"
 #include "ptx.h"
+#include "ptx_launch.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,34 +56,47 @@ ptx_to_nir(void *mem_ctx, const struct ptx_module *module,
  * the shader of the back end that is to take it (nak_nir_options for NAK),
  * or NULL for the options of the builder.  The shader keeps the pointer.
  */
+struct ptx_nir_out;
+
 struct ptx_nir_params {
    const char *entry;
    const struct nir_shader_compiler_options *options;
+   struct ptx_nir_out *out; /* what the build tells the caller, or NULL */
+};
+
+/*
+ * What the build tells the caller about the kernel it built.  The static
+ * shared memory of the kernel (shader->info.shared_size) is padded up to the
+ * alignment of the "extern .shared" arrays of the module, which start right
+ * after it: a launch adds its dynamic shared bytes to shared_size and the
+ * arrays have them (ptx_launch.h).
+ */
+struct ptx_nir_out {
+   bool dynamic_shared;            /* the kernel has "extern .shared" arrays */
+   unsigned dynamic_shared_offset; /* where they start (= shared_size) */
+   unsigned dynamic_shared_align;  /* their alignment, 1 when there are none */
 };
 
 struct nir_shader *
 ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
               const struct ptx_nir_params *params, struct ptx_diag *diag);
 
+/* The ABI of the constant buffer of a launch is in ptx_launch.h. */
+
 /*
- * The ABI of the constant buffer of a launch.  The kernel reads what the
- * launch gives it from the constant buffer PTX_CBUF_INDEX:
- *
- *   PTX_CBUF_NCTAID   %nctaid.x, .y and .z, three 32-bit values
- *   PTX_CBUF_NTID     %ntid.x, .y and .z, three 32-bit values; read only by
- *                     a kernel that does not name its block with .reqntid
- *   PTX_CBUF_PARAMS   the parameters of the kernel, laid out as the .param
- *                     list of the kernel says (each at its alignment, from
- *                     offset zero)
- *
- * The buffer holds PTX_CBUF_PARAMS plus the bytes of the parameters, up to
- * PTX_CBUF_MAX_PARAM_BYTES of them.
+ * div.rn.f32 as NIR: the IEEE quotient of a and d (32-bit values), correctly
+ * rounded to nearest even for every input, from fused multiply-adds and one
+ * reciprocal.  The result is the bits of the quotient.  rcp makes the
+ * reciprocal of a value in [1, 2) (the hardware approximation: any result
+ * within a few ulps of 1/x gives the same quotient); NULL takes nir_frcp.
+ * The builder uses it for div.rn.f32, and the test runs it with a reciprocal
+ * that is exact, high and low.
  */
-#define PTX_CBUF_INDEX 0
-#define PTX_CBUF_NCTAID 0x00
-#define PTX_CBUF_NTID 0x0c
-#define PTX_CBUF_PARAMS 0x20
-#define PTX_CBUF_MAX_PARAM_BYTES 32764
+typedef nir_def *(*ptx_rcp_fn)(nir_builder *b, nir_def *x, void *data);
+
+nir_def *
+ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
+                   void *data);
 
 /*
  * Lower the NIR of the builder so that NAK can take it: the memory spaces
@@ -98,12 +113,13 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
  */
 bool ptx_nir_lower(struct nir_shader *shader, struct ptx_diag *diag);
 
-/* Build one kernel of a module and lower it: ptx_to_nir_ex, ptx_nir_lower. */
+/* Build one kernel of a module and lower it: ptx_to_nir_ex, ptx_nir_lower.
+ * out may be NULL. */
 struct nir_shader *
 ptx_to_nak_nir(void *mem_ctx, const struct ptx_module *module,
                const char *entry,
                const struct nir_shader_compiler_options *options,
-               struct ptx_diag *diag);
+               struct ptx_nir_out *out, struct ptx_diag *diag);
 
 #ifdef __cplusplus
 }
