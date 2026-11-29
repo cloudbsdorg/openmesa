@@ -99,12 +99,21 @@ builder tests run.
 ## Building
 
 `make help` lists the targets. `make build` builds NVK with the `nvrm`
-backend against a libnvrm tree. `make test` runs the device probe and
-`vulkaninfo --summary` on libnvrm's fake backend, so no GPU is needed. See
+backend against a libnvrm tree. `make test` runs the backend's unit tests,
+the device probe, `vulkaninfo --summary` and a compute dispatch on libnvrm's
+fake backend, so no GPU is needed. See
 `cloudbsd/README.md`.
 
 ## Status of the nvrm backend
 
-**Stub.** It enumerates GPUs through libnvrm and reports their Vulkan
-properties. `vkCreateDevice` returns `VK_ERROR_FEATURE_NOT_PRESENT` until
-libnvrm has memory (S2, #2419), channels (S3, #2437) and sync (S4, #2438).
+**It creates a device and runs compute.** The backend enumerates GPUs through
+libnvrm, makes a libnvrm client per device, and implements memory, VA ranges,
+binds, one GPFIFO channel per context, execution and CPU-side syncs. On
+libnvrm's fake backend `vulkaninfo --summary` succeeds and a compute dispatch
+submits and completes; the data check, the first run on a card, is the
+test-boot row `nvk-nvrm-vulkan`. What libnvrm still lacks for the features
+that are off: zcull (libnvrm does not report the pixel squares per aliquot, the
+subregion count or the subregion alignments), tiled allocation (libnvrm names
+three page kinds, not the hardware's PTE kind numbers), placed maps (libnvrm's
+fixed map refuses an occupied range) and the GPU clock (libnvrm has no call
+for it, so the host clock stands in).

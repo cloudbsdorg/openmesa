@@ -21,6 +21,15 @@ if [ "${MK_YES:-0}" = 1 ] || [ "${MK_ASSUME_YES:-0}" = 1 ]; then
 	yes=1
 fi
 
+# install-deps installs LLVM 19 and its SPIR-V translator.  Where LLVM 23 is
+# installed as well, meson would pick that one and fail to find a translator
+# for it, so the LLVM 19 of the packages is named unless the caller named one.
+if [ -z "${LLVM_CONFIG:-}" ] && [ -x /usr/local/bin/llvm-config19 ]; then
+	LLVM_CONFIG=/usr/local/bin/llvm-config19
+	PKG_CONFIG_PATH=/usr/local/llvm19/libdata/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
+	export LLVM_CONFIG PKG_CONFIG_PATH
+fi
+
 # The packages a FreeBSD build needs (pkg names; FreeBSD 16-CURRENT ports).
 PKGS="meson ninja pkgconf python312 py312-mako py312-pyyaml py312-packaging \
 rust rust-bindgen-cli llvm19 libclc-llvm19 spirv-llvm-translator-llvm19 \
@@ -65,6 +74,7 @@ libnvrm_dir() { printf '%s\n' "$work/libnvrm"; }
 mesa_dir() { printf '%s\n' "$work/mesa"; }
 icd_json() { printf '%s\n' "$work/prefix/share/vulkan/icd.d/nvk_nvrm_icd.$(arch_name).json"; }
 probe_bin() { printf '%s\n' "$work/probe/nvk-nvrm-probe"; }
+compute_bin() { printf '%s\n' "$work/probe/nvk-nvrm-compute"; }
 
 do_preflight() {
 	PREFLIGHT_COMMANDS=$TOOLS sh "$top/cloudbsd/preflight.sh" "$@"
@@ -145,6 +155,9 @@ build_probe() {
 	${CC:-cc} -std=c11 -Wall -Wextra -Werror -I/usr/local/include \
 	    -I"$top/src/nouveau/vulkan" -o "$(probe_bin)" \
 	    "$top/cloudbsd/tests/nvk-nvrm-probe.c" -L/usr/local/lib -lvulkan
+	${CC:-cc} -std=c11 -Wall -Wextra -Werror -I/usr/local/include \
+	    -o "$(compute_bin)" "$top/cloudbsd/tests/nvk-nvrm-compute.c" \
+	    -L/usr/local/lib -lvulkan
 }
 
 do_build() {
@@ -152,7 +165,8 @@ do_build() {
 	build_libnvrm
 	build_mesa
 	build_probe
-	printf '%s\n' "build: ok" "  ICD: $(icd_json)" "  probe: $(probe_bin)"
+	printf '%s\n' "build: ok" "  ICD: $(icd_json)" "  probe: $(probe_bin)" \
+	    "  compute probe: $(compute_bin)"
 }
 
 # run_fake <profile> [VAR=value...] <command...>: run with only this ICD and
@@ -338,7 +352,7 @@ upstream_copies_match() {
 
 do_test() {
 	refuse_root
-	[ -x "$(probe_bin)" ] && [ -f "$(icd_json)" ] || die "no build in $work: run make build first (with the same WORK)"
+	[ -x "$(probe_bin)" ] && [ -x "$(compute_bin)" ] && [ -f "$(icd_json)" ] || die "no build in $work: run make build first (with the same WORK)"
 	mkdir -p "$work/tmp" "$work/test"
 	out=$work/test
 
@@ -381,9 +395,20 @@ do_test() {
 	check "make.sh check functions (tests/test-make-checks.sh)" \
 	    sh "$top/cloudbsd/tests/test-make-checks.sh" "$out/make-checks"
 
-	# profile:chipset:PCI device id, from libnvrm's fake backend
-	# (lib/libnvrm/nvrm_fake.c): discrete is GB206-shaped, unified GB10.
-	for row in discrete:NV1B6:11524 unified:NV1BB:11794; do
+	# The unit tests of the nvrm backend (cloudbsd/tests/nvkmd-nvrm-test.c):
+	# every operation and every error path, against the fake backend.
+	check "the unit test was built: libnvrm.a must be in $(libnvrm_dir); run make build first" \
+	    test -x "$(mesa_dir)/src/nouveau/vulkan/nvkmd_nvrm_test"
+	TMPDIR="$work/tmp" meson test -v -C "$(mesa_dir)" --no-rebuild nvkmd_nvrm \
+	    >"$out/nvkmd-nvrm-test.log" 2>&1 && unit_status=0 || unit_status=$?
+	check "nvkmd nvrm backend unit tests pass" test "$unit_status" -eq 0
+	# a test that was not built, or ran nothing, must not pass for lack of output
+	check "nvkmd nvrm backend unit tests ran their checks" \
+	    grep -Eq 'nvkmd_nvrm_test: [1-9][0-9]* checks, 0 failed' "$out/nvkmd-nvrm-test.log"
+
+	# profile:chipset name:PCI device id, from libnvrm's fake backend
+	# (lib/libnvrm/nvrm_fake.c): discrete is GB206-shaped, unified GB20B.
+	for row in discrete:GB206:11524 unified:GB20B:11794; do
 		p=${row%%:*}
 		rest=${row#*:}
 		chip=${rest%%:*}
@@ -392,32 +417,63 @@ do_test() {
 		run_fake "$p" "$(probe_bin)" >"$out/$p.jsonl" 2>"$out/$p.err" || :
 		check "$p: probe lists one NVK device" \
 		    test "$(grep -c '"driverIsMesaNvk":true' "$out/$p.jsonl")" = 1
-		check "$p: device name marks the stub" \
-		    has "$out/$p.jsonl" "\"deviceName\":\"NVIDIA libnvrm stub (NVK $chip)\""
+		check "$p: device name carries the chipset libnvrm reports" \
+		    has "$out/$p.jsonl" "(NVK $chip)\""
 		check "$p: PCI device id from libnvrm" \
 		    has "$out/$p.jsonl" "\"deviceID\":$devid,"
-		check "$p: vkCreateDevice is refused by the stub" \
-		    has "$out/$p.jsonl" '"createDevice":"VK_ERROR_FEATURE_NOT_PRESENT"'
+		check "$p: vkCreateDevice succeeds" \
+		    has "$out/$p.jsonl" '"createDevice":"VK_SUCCESS"'
 		expected_driver=$(sed -n 's/.*"expectedDriverName":"\([^"]*\)".*/\1/p' "$out/$p.jsonl" | head -1)
 		actual_driver=$(sed -n 's/.*"driverName":"\([^"]*\)".*/\1/p' "$out/$p.jsonl" | head -1)
 		check "$p: driver name identifies NVK on libnvrm" \
 		    test -n "$expected_driver" -a "$actual_driver" = "$expected_driver"
-		# The expected text comes from the probe, which takes it from the
-		# backend's own header: one source, no copy here.
-		msg=$(sed -n 's/.*"stubMessage":"\([^"]*\)".*/\1/p' "$out/$p.jsonl" | head -1)
-		check "$p: the stub logged its line" \
-		    test -n "$msg" -a "$(grep -cF -- "$msg" "$out/$p.err")" -ge 1
 
-		# vulkaninfo creates a device before it prints, so on the stub it
-		# must stop at the stub's refusal, not crash or list nothing.
-		run_fake "$p" vulkaninfo --summary >"$out/$p.vulkaninfo" 2>&1 || :
-		check "$p: vulkaninfo --summary reaches the stub" \
-		    has "$out/$p.vulkaninfo" "ERROR_FEATURE_NOT_PRESENT"
+		# vulkaninfo creates a device before it prints, so this also
+		# proves the device, memory, VA and the first submits.
+		run_fake "$p" vulkaninfo --summary >"$out/$p.vulkaninfo" 2>&1 && vi_status=0 || vi_status=$?
+		check "$p: vulkaninfo --summary succeeds" test "$vi_status" -eq 0
+		check "$p: vulkaninfo lists the device" \
+		    has "$out/$p.vulkaninfo" "(NVK $chip)"
 		check "$p: vulkaninfo did not crash" \
 		    lacks "$out/$p.vulkaninfo" "Segmentation fault"
+
+		# The compute dispatch: the fake runs no shaders, so this checks
+		# that NVK compiles the shader, builds the pipeline, submits to
+		# the channel and that the fence completes.  The data check runs
+		# on the card (test-boot row nvk-nvrm-vulkan).
+		run_fake "$p" "$(compute_bin)" --submit-only \
+		    >"$out/$p.compute.jsonl" 2>"$out/$p.compute.err" && cp_status=0 || cp_status=$?
+		check "$p: compute dispatch submits and completes" \
+		    test "$cp_status" -eq 0
+		check "$p: compute probe verdict" \
+		    has "$out/$p.compute.jsonl" '"verdict":"dispatch completed","ok":true'
 		check "$p: program output contains no nouveau names" \
-		    no_nouveau "$out/$p.jsonl" "$out/$p.err" "$out/$p.vulkaninfo"
+		    no_nouveau "$out/$p.jsonl" "$out/$p.err" "$out/$p.vulkaninfo" \
+		    "$out/$p.compute.jsonl" "$out/$p.compute.err"
 	done
+
+	# Where the RM cannot bind the copy engine on a graphics channel (what the
+	# RM backend answers today), the device is made without it, the dispatch
+	# completes, and the log says why.
+	run_fake discrete NVRM_FAKE_FAIL=nocopygraphics "$(compute_bin)" --submit-only \
+	    >"$out/nocopy.compute.jsonl" 2>"$out/nocopy.compute.err" \
+	    && nc_status=0 || nc_status=$?
+	check "no copy engine on the graphics channel: the dispatch completes" \
+	    test "$nc_status" -eq 0
+	check "no copy engine on the graphics channel: the log says why" \
+	    has "$out/nocopy.compute.err" "the copy engine cannot be bound on a graphics channel"
+
+	# A failed step names its reason: the fake refuses the channel, and the
+	# compute probe says which step and why.
+	run_fake discrete NVRM_FAKE_FAIL=chancreate "$(compute_bin)" --submit-only \
+	    >"$out/chancreate.compute.jsonl" 2>"$out/chancreate.compute.err" \
+	    && cc_status=0 || cc_status=$?
+	check "channel creation refused: the compute probe fails" \
+	    test "$cc_status" -eq 1
+	check "channel creation refused: the failing step is named" \
+	    has "$out/chancreate.compute.jsonl" '"step":"vkCreateDevice","result":"VK_ERROR_INITIALIZATION_FAILED"'
+	check "channel creation refused: the driver log has the reason" \
+	    has "$out/chancreate.compute.err" "channel creation"
 
 	printf '%s\n' 'library_path: libvulkan_nouveau.so' >"$out/fixture-leak.txt"
 	check "leak check catches a planted nouveau name" \

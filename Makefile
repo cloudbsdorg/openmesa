@@ -42,8 +42,9 @@ help:
 		"  make configure     nothing to configure (prints the build options)" \
 		"  make build         build libnvrm, then NVK into WORK/prefix" \
 		"                     (see make configure for the options)" \
-		"  make test          vulkaninfo --summary and the device probe" \
-		"                     on libnvrm's fake backend" \
+		"  make test          the backend's unit tests, vulkaninfo --summary," \
+		"                     the probes and a compute dispatch on libnvrm's" \
+		"                     fake backend" \
 		"  make clean         remove the build directory" \
 		"" \
 		"Switches:" \

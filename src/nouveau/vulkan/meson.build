@@ -100,7 +100,13 @@ nvk_files = files(
 nvk_files += files(
   'nvkmd/nvrm/nvkmd_nvrm.h',
   'nvkmd/nvrm/nvkmd_nvrm_msg.h',
+  'nvkmd/nvrm/nvkmd_nvrm_priv.h',
+  'nvkmd/nvrm/nvkmd_nvrm_ctx.c',
+  'nvkmd/nvrm/nvkmd_nvrm_dev.c',
+  'nvkmd/nvrm/nvkmd_nvrm_mem.c',
   'nvkmd/nvrm/nvkmd_nvrm_pdev.c',
+  'nvkmd/nvrm/nvkmd_nvrm_sync.c',
+  'nvkmd/nvrm/nvkmd_nvrm_va.c',
 )
 _nvrm_inc = get_option('nvrm-include-dir')
 _nvrm_lib = get_option('nvrm-lib-dir')
@@ -182,8 +188,12 @@ nvk_deps = [
   idep_vulkan_util_headers,
   idep_vulkan_wsi,
   idep_vulkan_wsi_headers,
-  dep_nvrm,
 ]
+# CloudBSD fork: the unit test of the nvrm backend links libnvrm statically
+# (it uses the fake backend's test controls), so the shared dependency is
+# added after the common list.
+nvk_deps_test = nvk_deps
+nvk_deps += dep_nvrm
 
 nvk_include_directories = [
   fs.relative_to(meson.project_build_root(), meson.current_source_dir()),
@@ -307,6 +317,38 @@ libnvk = static_library(
   c_args : [no_override_init_args, nvk_flags],
   gnu_symbol_visibility : 'hidden',
 )
+
+# CloudBSD fork: unit tests of the nvrm backend against libnvrm's fake backend.
+# They link libnvrm statically for the fake's test controls, so they are built
+# when libnvrm.a is in the library directory (cloudbsd/make.sh builds both).
+_nvrm_static = cc.find_library('nvrm', dirs : [_nvrm_lib], required : false,
+                               static : true)
+if not _nvrm_static.found()
+  message('libnvrm.a is not in ' + _nvrm_lib + ': the nvkmd_nvrm unit test is not built')
+endif
+if _nvrm_static.found()
+  nvkmd_nvrm_test = executable(
+    'nvkmd_nvrm_test',
+    files('../../../cloudbsd/tests/nvkmd-nvrm-test.c'),
+    include_directories : nvk_include_directories,
+    dependencies : [
+      nvk_deps_test,
+      declare_dependency(compile_args : ['-I' + _nvrm_inc,
+                                          '-I' + _nvrm_inc / '..']),
+      _nvrm_static,
+    ],
+    link_with : [libnvk],
+    c_args : [no_override_init_args],
+    gnu_symbol_visibility : 'hidden',
+    install : false,
+  )
+  test(
+    'nvkmd_nvrm',
+    nvkmd_nvrm_test,
+    suite : ['nouveau'],
+    timeout : 120,
+  )
+endif
 
 # CloudBSD fork: nouveau ICD names removed; NVK runs on libnvrm as nvk_nvrm.
 _nvk_lib_name = 'vulkan_nvk_nvrm'
