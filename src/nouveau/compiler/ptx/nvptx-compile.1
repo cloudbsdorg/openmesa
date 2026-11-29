@@ -1,0 +1,108 @@
+.\" Copyright (c) 2026 REVYTECH, Inc.
+.\" SPDX-License-Identifier: MIT
+.Dd November 29, 2026
+.Dt NVPTX-COMPILE 1
+.Os
+.Sh NAME
+.Nm nvptx-compile
+.Nd compile PTX to the machine code of an NVIDIA GPU
+.Sh SYNOPSIS
+.Nm
+.Fl Fl sm Ar N
+.Op Fl Fl json
+.Nm
+.Fl Fl help
+.Sh DESCRIPTION
+.Nm
+reads a PTX module on standard input, compiles every kernel of it for the
+GPU with shader model
+.Ar N
+(major times ten plus minor: 120 is SM 12.0, the Blackwell of the RTX 50
+series) and writes the answer on standard output.
+It is the compiler of native CUDA: libcuda starts it once for each module.
+The PTX goes through libnvptx, the NIR builder and NAK, all in this tree.
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Fl Fl sm Ar N
+The shader model.
+Required.
+.It Fl Fl json
+Write a description of the kernels as JSON instead of the code.
+.It Fl Fl help
+Print the usage and exit.
+.El
+.Sh THE ANSWER
+The answer is a byte stream:
+.Bd -literal -offset indent
+NVPTXIMG 1\en
+entry <name> <code_bytes> <gprs> <shared_bytes> <local_bytes>\en
+<code_bytes bytes of code>\en
+\&... one such block per kernel, in the order of the PTX ...
+end\en
+.Ed
+.Pp
+.Va name
+is the name of the kernel in the PTX.
+.Va gprs
+is the number of registers of one thread.
+.Va shared_bytes
+is the static shared memory of one block, and
+.Va local_bytes
+the local memory of one thread, spills included.
+.Pp
+With
+.Fl Fl json
+the answer is one JSON object with
+.Va schema_version
+(1),
+.Va sm ,
+.Va abi
+and
+.Va kernels .
+Each kernel has
+.Va name ,
+.Va code_bytes ,
+.Va gprs ,
+.Va shared_bytes ,
+.Va local_bytes ,
+.Va param_bytes
+and
+.Va params ,
+the list of the offset and the size of each parameter.
+The schema is
+.Pa nvptx-compile.schema.json .
+.Sh THE CONSTANT BUFFER OF A LAUNCH
+The code reads what a launch gives it from constant buffer 0:
+.Bl -column "offset 0x20" "what" -offset indent
+.It Em offset Ta Em value
+.It 0x00 Ta Li %nctaid.x, .y, .z : three 32-bit values
+.It 0x0c Ta Li %ntid.x, .y, .z : three 32-bit values
+.It 0x20 Ta the parameters of the kernel, laid out as its .param list says
+.El
+.Pp
+The parameters are at most 32764 bytes.
+.Li %ntid
+is read only by a kernel that does not fix its block with
+.Li .reqntid .
+A block whose size is set at launch is compiled for the size
+.Li .maxntid
+allows, or for 1024 threads when the kernel names none, so that every launch
+the kernel permits can run.
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+Success.
+.It 1
+A refusal: the PTX is wrong, uses what is not supported yet, targets a newer
+SM than
+.Ar N ,
+has parameters that do not fit, or NAK could not compile it.
+The first lines of standard error are the diagnostic, with line and column
+when the PTX is at fault.
+Nothing is written on standard output.
+.It 2
+The command line is wrong.
+.El
+.Sh SEE ALSO
+.Pa src/nouveau/compiler/ptx/README.md

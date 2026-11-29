@@ -129,14 +129,42 @@ The builder turns the tree of a module into NIR.  The model:
 
 ## What slice 2 does not cover yet
 
-- the SSA form: the registers are still variables of the function, not SSA
-  values.  The pass that turns them into SSA values (`nir_lower_vars_to_ssa`)
-  needs a structured function, and the builder builds an unstructured one
-  for now;
-- the structured control flow: the branches of a body are lowered as they
-  are, so the control flow graph of a function is unstructured;
 - the calls, the barriers, the shuffles, the vector types and the rest of
   the ISA: each is refused with a message that names it.
+
+## Slice 3: NAK and `nvptx-compile`
+
+`ptx_nir_lower` (`ptx_nir_lower.c`) takes the NIR of the builder, built for
+one kernel (`ptx_to_nir_ex` with `ptx_nir_params.entry`), to what NAK reads:
+
+- the memory: `.global` is an access with the 64-bit address, `.shared` and
+  `.local` take the 32-bit offset (shared and scratch), and `.param` is a read
+  of constant buffer 0 (below);
+- the control flow: `nir_lower_goto_ifs` makes the `bra` graph into ifs and
+  loops, `nir_lower_returns` takes the returns of the middle out;
+- the registers: `nir_lower_vars_to_ssa` makes them SSA values with phis;
+- `%nctaid` and `%ntid` come from constant buffer 0 (`%ntid` is a constant
+  for a kernel with `.reqntid`).
+
+The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c
+and the parameters of the kernel, laid out as its `.param` list says, at 0x20
+(at most 32764 bytes of them).  The launch (libnvrm) fills it.
+
+`nvptx-compile --sm N` is the helper libcuda starts: PTX on standard input,
+the answer of `lib/libcuda/cuda_compiler.c` (`NVPTXIMG 1`) on standard
+output, a refusal as exit status 1 with the diagnostic on standard error.
+`--json` describes the kernels instead (`nvptx-compile.schema.json`).  See
+`nvptx-compile.1`.  It refuses: bad PTX, an instruction or a form that is not
+supported yet, a `.target` newer than the SM, an SM it does not know,
+parameters over 32764 bytes, a block over 1024 threads, shared memory over
+65535 bytes and a kernel name over 255 bytes.
+
+NAK knows SM 12.0 (Blackwell, the RTX 5060 Ti): the encoder, the latencies
+and the legalization all have it, so nothing is missing for 120.  The code
+has not run on a device yet.  A block whose size is set at launch is compiled
+for `.maxntid`, or 1024 threads, so the register limit lets every legal launch
+run.  `div.f32` becomes a multiply by the reciprocal in NAK, which is not the
+IEEE division the ISA names for `div.rn`.
 
 ## The API
 
@@ -161,6 +189,11 @@ while it holds it.
 ```
 meson test -C cloudbsd-build/mesa --suite nvptx --print-errorlogs
 ```
+
+`nvptx_compile` runs the helper on the corpus, reads the answer the way
+libcuda does, compares the golden answer for vector_add
+(`tests/data/golden/vector_add.sm120.nvptximg`; written when
+`NVPTX_COMPILE_TEST_UPDATE=1`) and drives every refusal.
 
 The test programs are `tests/ptx_parse_test.c` and `tests/ptx_nir_test.c`;
 their data is the PTX that our own clang 23 produced, in `tests/data/`.

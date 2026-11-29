@@ -117,6 +117,9 @@ struct ptx_nir_layout {
 struct ptx_nir_ctx {
    void *mem_ctx;
    nir_shader *shader;
+
+   /* The kernel to build alone, or NULL to build every function. */
+   const char *only_entry;
    struct ptx_diag diag;
    bool failed;
 
@@ -1722,7 +1725,7 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
    uint64_t base[PTX_NIR_NSPACES], high[PTX_NIR_NSPACES];
    unsigned i, s;
 
-   ctx->nlayouts = module->nfuncs;
+   ctx->nlayouts = 0;
    ctx->layouts = ralloc_array(ctx->mem_ctx, struct ptx_nir_layout,
                                module->nfuncs ? module->nfuncs : 1);
 
@@ -1739,8 +1742,15 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
    }
 
    for (i = 0; i < module->nfuncs; i++) {
-      struct ptx_nir_layout *layout = &ctx->layouts[i];
+      struct ptx_nir_layout *layout = &ctx->layouts[ctx->nlayouts];
 
+      /* CloudBSD fork: one kernel alone, with its own room in the spaces. */
+      if (ctx->only_entry &&
+          (!module->funcs[i].is_entry ||
+           strcmp(module->funcs[i].name, ctx->only_entry) != 0))
+         continue;
+
+      ctx->nlayouts++;
       layout->func = &module->funcs[i];
       layout->params = _mesa_string_hash_table_create(ctx->mem_ctx);
       layout->scope = scope_create(ctx, ctx->symbols);
@@ -1760,6 +1770,11 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
 
    for (s = 0; s < PTX_NIR_NSPACES; s++)
       ctx->arenas[s].used = high[s];
+
+   if (ctx->only_entry && ctx->nlayouts == 0) {
+      fail(ctx, 0, "the module has no kernel named %s", ctx->only_entry);
+      return false;
+   }
 
    return true;
 }
@@ -1953,11 +1968,23 @@ struct nir_shader *
 ptx_to_nir(void *mem_ctx, const struct ptx_module *module,
            struct ptx_diag *diag)
 {
+   return ptx_to_nir_ex(mem_ctx, module, NULL, diag);
+}
+
+/*
+ * CloudBSD fork: the same build with the choices of a compiler: one kernel
+ * of the module alone, and the options of the shader of the back end.
+ */
+struct nir_shader *
+ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
+              const struct ptx_nir_params *params, struct ptx_diag *diag)
+{
    struct ptx_nir_ctx ctx;
    unsigned i;
 
    memset(&ctx, 0, sizeof(ctx));
    ctx.mem_ctx = mem_ctx;
+   ctx.only_entry = params ? params->entry : NULL;
    ctx.symbols = scope_create(&ctx, NULL);
    ctx.scope_of = _mesa_pointer_hash_table_create(mem_ctx);
 
@@ -1975,7 +2002,9 @@ ptx_to_nir(void *mem_ctx, const struct ptx_module *module,
    if (!layout_module(&ctx, module))
       goto fail;
 
-   ctx.shader = nir_shader_create(mem_ctx, MESA_SHADER_COMPUTE, &ptx_nir_options);
+   ctx.shader = nir_shader_create(mem_ctx, MESA_SHADER_COMPUTE,
+                                  params && params->options ? params->options
+                                                            : &ptx_nir_options);
 
    if (!make_arena(&ctx, PTX_NIR_PARAM, "param", nir_var_mem_ssbo, false) ||
        !make_arena(&ctx, PTX_NIR_GLOBAL, "global", nir_var_mem_global, true) ||
@@ -1983,13 +2012,17 @@ ptx_to_nir(void *mem_ctx, const struct ptx_module *module,
        !make_arena(&ctx, PTX_NIR_LOCAL, "local", nir_var_shader_temp, false))
       goto fail;
 
-   for (i = 0; i < module->nfuncs; i++) {
+   for (i = 0; i < ctx.nlayouts; i++) {
       if (!lower_func(&ctx, &ctx.layouts[i]))
          goto fail;
    }
 
    if (!set_workgroup_size(&ctx))
       goto fail;
+
+   /* CloudBSD fork: the room the kernel takes in the shared and local space. */
+   ctx.shader->info.shared_size = (unsigned)ctx.arenas[PTX_NIR_SHARED].used;
+   ctx.shader->scratch_size = (unsigned)ctx.arenas[PTX_NIR_LOCAL].used;
 
    /* The blocks of the functions are sorted and numbered, so that the NIR
     * can be checked and printed.
