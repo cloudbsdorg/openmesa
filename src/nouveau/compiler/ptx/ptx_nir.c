@@ -54,6 +54,7 @@
 #include "util/u_math.h"
 #include "util/u_string.h"
 
+#include <assert.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -92,6 +93,16 @@ struct ptx_nir_symbol {
 };
 
 /*
+ * A scope of objects: the objects a module or a block of a function
+ * declares.  A name is found in the scope that declares it or in the ones
+ * around it, so two blocks side by side may declare the same name.
+ */
+struct ptx_nir_scope {
+   struct ptx_nir_scope *parent;
+   struct hash_table *symbols; /* the name of an object to where it lives */
+};
+
+/*
  * The parameters and the objects of one function of the module.  They are
  * private to the function: another function may use the same names, and its
  * parameters start at offset zero of the parameter space.
@@ -99,7 +110,7 @@ struct ptx_nir_symbol {
 struct ptx_nir_layout {
    const struct ptx_func *func;
    struct hash_table *params;  /* the name of a parameter to its offset */
-   struct hash_table *symbols; /* the name of an object to where it lives */
+   struct ptx_nir_scope *scope; /* the objects of the body of the function */
 };
 
 /* The state of the build. */
@@ -112,9 +123,14 @@ struct ptx_nir_ctx {
    /* The arenas, one per state space. */
    struct ptx_nir_arena arenas[PTX_NIR_NSPACES];
 
-   /* The objects of the module scope: the name of an object to its place. */
-   struct hash_table *symbols;
+   /* The objects of the module scope. */
+   struct ptx_nir_scope *symbols;
 
+   /* The scope of every block of a function: the statement to its scope. */
+   struct hash_table *scope_of;
+
+   /* The scope of the statement being built. */
+   const struct ptx_nir_scope *scope;
 
    /* The layouts of the functions of the module. */
    struct ptx_nir_layout *layouts;
@@ -340,6 +356,31 @@ find_reg(struct ptx_nir_ctx *ctx, const char *name)
    return hash_find(ctx->regs, name);
 }
 
+/* A new scope inside the parent scope, which is NULL for the module. */
+static struct ptx_nir_scope *
+scope_create(struct ptx_nir_ctx *ctx, struct ptx_nir_scope *parent)
+{
+   struct ptx_nir_scope *scope = ralloc(ctx->mem_ctx, struct ptx_nir_scope);
+
+   scope->parent = parent;
+   scope->symbols = _mesa_string_hash_table_create(ctx->mem_ctx);
+   return scope;
+}
+
+/* The object of the name in the scope or the ones around it, or NULL. */
+static struct ptx_nir_symbol *
+scope_find(const struct ptx_nir_scope *scope, const char *name)
+{
+   for (; scope; scope = scope->parent) {
+      struct ptx_nir_symbol *sym = hash_find(scope->symbols, name);
+
+      if (sym)
+         return sym;
+   }
+
+   return NULL;
+}
+
 /* The offset of a symbol in the space it lives in. */
 static bool
 symbol_offset(struct ptx_nir_ctx *ctx, const char *name, uint64_t *offset)
@@ -355,9 +396,7 @@ symbol_offset(struct ptx_nir_ctx *ctx, const char *name, uint64_t *offset)
       }
    }
 
-   sym = ctx->layout ? hash_find(ctx->layout->symbols, name) : NULL;
-   if (!sym)
-      sym = hash_find(ctx->symbols, name);
+   sym = scope_find(ctx->scope ? ctx->scope : ctx->symbols, name);
    if (sym) {
       *offset = sym->offset;
       return true;
@@ -444,7 +483,7 @@ sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line)
 
       /* One letter after the dot, and it names a component of the register. */
       if (!c || dot[2] || (unsigned)(c - comps) >= sreg->ncomp) {
-         fail(ctx, line, "the special register %s is not supported yet", name);
+         fail(ctx, line, "the special register %s does not exist", name);
          return NULL;
       }
       comp = c - comps;
@@ -620,8 +659,9 @@ check_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
            unsigned noperands, bool has_dest)
 {
    if (insn->noperands != noperands) {
-      fail(ctx, insn->line, "the instruction %s takes %u operands, not %u",
-           insn->opcode, noperands, insn->noperands);
+      fail(ctx, insn->line, "the instruction %s takes %u operand%s, not %u",
+           insn->opcode, noperands, noperands == 1 ? "" : "s",
+           insn->noperands);
       return false;
    }
 
@@ -1326,6 +1366,7 @@ declare_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
  */
 struct ptx_nir_flat {
    const struct ptx_stmt **stmts;
+   const struct ptx_nir_scope **scopes; /* the scope of each statement */
    unsigned nstmts;
 };
 
@@ -1346,7 +1387,8 @@ count_flat(const struct ptx_stmt *stmts, unsigned nstmts)
 }
 
 static void
-flatten_body(const struct ptx_stmt *stmts, unsigned nstmts,
+flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+             unsigned nstmts, const struct ptx_nir_scope *scope,
              struct ptx_nir_flat *flat)
 {
    unsigned i;
@@ -1355,12 +1397,15 @@ flatten_body(const struct ptx_stmt *stmts, unsigned nstmts,
       const struct ptx_stmt *stmt = &stmts[i];
 
       if (stmt->kind == PTX_STMT_SCOPE) {
-         flatten_body(stmt->u.scope.stmts, stmt->u.scope.nstmts, flat);
+         flatten_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
+                      _mesa_hash_table_search(ctx->scope_of, stmt)->data, flat);
          continue;
       }
 
-      if (stmt->kind != PTX_STMT_DECL)
+      if (stmt->kind != PTX_STMT_DECL) {
+         flat->scopes[flat->nstmts] = scope;
          flat->stmts[flat->nstmts++] = stmt;
+      }
    }
 }
 
@@ -1418,6 +1463,7 @@ lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
          ctx->b.cursor = nir_after_block(ctx->block);
       }
 
+      ctx->scope = flat->scopes[i];
       if (!lower_insn(ctx, &stmt->u.insn))
          return false;
 
@@ -1452,6 +1498,7 @@ lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout)
    unsigned n;
 
    ctx->layout = layout;
+   ctx->scope = layout->scope;
    function->is_entrypoint = func->is_entry;
    ctx->impl = nir_function_impl_create(function);
    ctx->impl->structured = false;
@@ -1474,8 +1521,10 @@ lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout)
 
    n = count_flat(func->stmts, func->nstmts);
    flat.stmts = ralloc_array(ctx->mem_ctx, const struct ptx_stmt *, n ? n : 1);
+   flat.scopes = ralloc_array(ctx->mem_ctx, const struct ptx_nir_scope *,
+                              n ? n : 1);
    flat.nstmts = 0;
-   flatten_body(func->stmts, func->nstmts, &flat);
+   flatten_body(ctx, func->stmts, func->nstmts, layout->scope, &flat);
 
    if (!make_labels(ctx, &flat) || !lower_body(ctx, &flat))
       return false;
@@ -1529,12 +1578,12 @@ take_room(struct ptx_nir_arena *arena, uint64_t size, unsigned align)
 
 /*
  * The declaration of an object: it takes room in its space and is known by
- * its name in the table of symbols it is given, the one of the module or the
- * one of the function whose body declares it.
+ * its name in the scope it is given, the one of the module or the one of the
+ * block of a function that declares it.
  */
 static bool
 layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
-            struct hash_table *symbols)
+            struct ptx_nir_scope *scope)
 {
    enum ptx_nir_space space;
    struct ptx_nir_symbol *sym;
@@ -1556,14 +1605,14 @@ layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
    if (!decl_geometry(ctx, decl, line, "object", &size, &align))
       return false;
 
-   if (hash_find(symbols, decl->name)) {
+   if (hash_find(scope->symbols, decl->name)) {
       fail(ctx, line, "the object %s is declared twice", decl->name);
       return false;
    }
 
    sym = ralloc(ctx->mem_ctx, struct ptx_nir_symbol);
    sym->offset = take_room(&ctx->arenas[space], size, align);
-   _mesa_hash_table_insert(symbols, decl->name, sym);
+   _mesa_hash_table_insert(scope->symbols, decl->name, sym);
 
    return true;
 }
@@ -1571,7 +1620,7 @@ layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
 /* The declarations of a body of a function. */
 static bool
 layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
-            unsigned nstmts, struct hash_table *symbols)
+            unsigned nstmts, struct ptx_nir_scope *scope)
 {
    unsigned i;
 
@@ -1580,15 +1629,19 @@ layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
 
       switch (stmt->kind) {
       case PTX_STMT_DECL:
-         if (!layout_decl(ctx, &stmt->u.decl, stmt->line, symbols))
+         if (!layout_decl(ctx, &stmt->u.decl, stmt->line, scope))
             return false;
          break;
 
-      case PTX_STMT_SCOPE:
+      case PTX_STMT_SCOPE: {
+         struct ptx_nir_scope *inner = scope_create(ctx, scope);
+
+         _mesa_hash_table_insert(ctx->scope_of, stmt, inner);
          if (!layout_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
-                          symbols))
+                          inner))
             return false;
          break;
+      }
 
       default:
          break;
@@ -1621,6 +1674,40 @@ layout_params(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout)
    return true;
 }
 
+/* The names of the spaces, for the messages. */
+static const char *const ptx_nir_space_names[PTX_NIR_NSPACES] = {
+   [PTX_NIR_PARAM] = "param",
+   [PTX_NIR_GLOBAL] = "global",
+   [PTX_NIR_SHARED] = "shared",
+   [PTX_NIR_LOCAL] = "local",
+};
+
+/*
+ * A space whose array NIR sizes in 32 bits must fit in them.  The owner is
+ * the function whose objects took the room, or NULL for the module scope.
+ */
+static bool
+check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
+           unsigned line)
+{
+   unsigned s;
+
+   for (s = 0; s < PTX_NIR_NSPACES; s++) {
+      if (s == PTX_NIR_GLOBAL || ctx->arenas[s].used <= UINT32_MAX)
+         continue;
+
+      fail(ctx, line, "the %s space of %llu bytes is too large for %s %s: "
+                      "the limit is %llu bytes", ptx_nir_space_names[s],
+           (unsigned long long)ctx->arenas[s].used,
+           !owner ? "the" : owner->is_entry ? "the kernel" : "the function",
+           owner ? owner->name : "module",
+           (unsigned long long)UINT32_MAX);
+      return false;
+   }
+
+   return true;
+}
+
 /*
  * The layout of the module: where the objects and the parameters live.
  *
@@ -1641,7 +1728,8 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
 
    for (i = 0; i < module->ndecls; i++) {
       if (!layout_decl(ctx, &module->decls[i], module->decls[i].line,
-                       ctx->symbols))
+                       ctx->symbols) ||
+          !check_room(ctx, NULL, module->decls[i].line))
          return false;
    }
 
@@ -1655,14 +1743,15 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
 
       layout->func = &module->funcs[i];
       layout->params = _mesa_string_hash_table_create(ctx->mem_ctx);
-      layout->symbols = _mesa_string_hash_table_create(ctx->mem_ctx);
+      layout->scope = scope_create(ctx, ctx->symbols);
 
       for (s = 0; s < PTX_NIR_NSPACES; s++)
          ctx->arenas[s].used = base[s];
 
       if (!layout_params(ctx, layout) ||
           !layout_body(ctx, module->funcs[i].stmts, module->funcs[i].nstmts,
-                       layout->symbols))
+                       layout->scope) ||
+          !check_room(ctx, layout->func, layout->func->line))
          return false;
 
       for (s = 0; s < PTX_NIR_NSPACES; s++)
@@ -1682,7 +1771,7 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
  * not known when the module is read, so the variable that holds it has the
  * size of a run time array and every access to it uses an index that is only
  * known at run time.  The other spaces are arrays of bytes whose length NIR
- * keeps in 32 bits: a space that needs more is refused.
+ * keeps in 32 bits: layout_module has refused a space that needs more.
  */
 static bool
 make_arena(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
@@ -1696,11 +1785,8 @@ make_arena(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
    if (runtime_size) {
       type = glsl_array_type(glsl_uint8_t_type(), 0, 1);
    } else {
-      if (arena->used > UINT32_MAX) {
-         fail(ctx, 0, "the %s space of %llu bytes is too large", name,
-              (unsigned long long)arena->used);
-         return false;
-      }
+      /* layout_module has refused a space beyond 32 bits already. */
+      assert(arena->used <= UINT32_MAX);
       type = glsl_array_type(glsl_uint8_t_type(),
                              arena->used ? (unsigned)arena->used : 1, 1);
    }
@@ -1709,56 +1795,151 @@ make_arena(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
    return true;
 }
 
+/* How a kernel names its work group size. */
+enum ptx_nir_wg_kind {
+   WG_NONE,  /* neither .reqntid nor .maxntid: the size is set at launch */
+   WG_BOUND, /* .maxntid alone: an upper bound, the size is set at launch */
+   WG_EXACT, /* .reqntid: the size */
+};
+
+/* One kernel's work group size: how it is named and the three components. */
+struct ptx_nir_wg {
+   enum ptx_nir_wg_kind kind;
+   unsigned size[3];
+};
+
+/* The largest component of a work group size: NIR keeps it in 16 bits. */
+#define PTX_NIR_MAX_WG_COMPONENT UINT16_MAX
+
+/* A list of up to three sizes, the missing ones being 1. */
+static bool
+wg_sizes(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
+         const char *directive, const unsigned *values, unsigned n,
+         unsigned out[3])
+{
+   unsigned j;
+
+   for (j = 0; j < 3; j++) {
+      out[j] = j < n ? values[j] : 1;
+      if (out[j] == 0 || out[j] > PTX_NIR_MAX_WG_COMPONENT) {
+         fail(ctx, func->line, "the %s size %u of the kernel %s is not between "
+                               "1 and %u", directive, out[j], func->name,
+              PTX_NIR_MAX_WG_COMPONENT);
+         return false;
+      }
+   }
+
+   return true;
+}
+
 /*
- * The work group of the shader is the size the module asks for.  A shader
- * has one work group size, so the entry points of a module must agree: all
- * of them name the same .maxntid, or none of them does and the size is set
- * at launch.  A size a 16-bit component cannot hold is refused.
+ * The work group size a kernel names.  .reqntid is the exact size of the
+ * work group.  .maxntid is only a bound the size may not go beyond, so a
+ * kernel with it alone has a size set at launch.  A kernel that names both
+ * must not ask for more than the bound.
  */
 static bool
-set_workgroup_size(struct ptx_nir_ctx *ctx)
+kernel_workgroup(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
+                 struct ptx_nir_wg *wg)
 {
-   unsigned size[3] = { 0, 0, 0 };
-   unsigned entries = 0, sized = 0;
-   unsigned i, j;
+   unsigned bound[3], exact[3], j;
 
-   for (i = 0; i < ctx->nlayouts; i++) {
-      const struct ptx_func *func = ctx->layouts[i].func;
-      unsigned mine[3];
+   memset(wg, 0, sizeof(*wg));
 
-      if (!func->is_entry)
-         continue;
-      entries++;
-      if (!func->nmaxntid)
-         continue;
+   if (func->nmaxntid &&
+       !wg_sizes(ctx, func, ".maxntid", func->maxntid, func->nmaxntid, bound))
+      return false;
 
-      for (j = 0; j < 3; j++) {
-         mine[j] = j < func->nmaxntid ? func->maxntid[j] : 1;
-         if (mine[j] == 0 || mine[j] > UINT16_MAX) {
-            fail(ctx, 0, "the work group size %u of the kernel %s does not fit "
-                         "in 16 bits", mine[j], func->name);
+   if (func->nreqntid) {
+      if (!wg_sizes(ctx, func, ".reqntid", func->reqntid, func->nreqntid,
+                    exact))
+         return false;
+
+      for (j = 0; func->nmaxntid && j < 3; j++) {
+         if (exact[j] > bound[j]) {
+            fail(ctx, func->line, "the .reqntid component %c (%u) of the "
+                                  "kernel %s is larger than its .maxntid (%u; "
+                                  "a component that is not given is 1)",
+                 "xyz"[j], exact[j], func->name, bound[j]);
             return false;
          }
       }
 
-      if (sized && memcmp(size, mine, sizeof(size))) {
-         fail(ctx, 0, "the kernels of the module name different work group "
-                      "sizes");
+      wg->kind = WG_EXACT;
+      memcpy(wg->size, exact, sizeof(exact));
+   } else if (func->nmaxntid) {
+      wg->kind = WG_BOUND;
+      memcpy(wg->size, bound, sizeof(bound));
+   }
+
+   return true;
+}
+
+/*
+ * The work group of the shader.  A shader has one work group size, so the
+ * kernels of a module must agree: all of them name the same .reqntid, or the
+ * same .maxntid, or none of them names one.  With .reqntid the size is
+ * fixed.  Otherwise it is set at launch, and a .maxntid is kept as the bound
+ * in the hint the shader info has for the size.
+ */
+static bool
+set_workgroup_size(struct ptx_nir_ctx *ctx)
+{
+   struct ptx_nir_wg wg = { WG_NONE, { 0, 0, 0 } };
+   const struct ptx_func *first = NULL;
+   unsigned i, j;
+
+   for (i = 0; i < ctx->nlayouts; i++) {
+      const struct ptx_func *func = ctx->layouts[i].func;
+      struct ptx_nir_wg mine;
+
+      if (!func->is_entry)
+         continue;
+
+      if (!kernel_workgroup(ctx, func, &mine))
+         return false;
+
+      if (!first) {
+         first = func;
+         wg = mine;
+         continue;
+      }
+
+      if ((mine.kind == WG_NONE) != (wg.kind == WG_NONE)) {
+         const struct ptx_func *none = mine.kind == WG_NONE ? func : first;
+         const struct ptx_func *named = mine.kind == WG_NONE ? first : func;
+
+         fail(ctx, func->line, "the kernel %s names no work group size but "
+                               "the kernel %s does: add .reqntid or .maxntid "
+                               "to %s, or remove it from %s", none->name,
+              named->name, none->name, named->name);
          return false;
       }
-      memcpy(size, mine, sizeof(size));
-      sized++;
+
+      if (mine.kind != wg.kind) {
+         fail(ctx, func->line, "the kernel %s gives its work group size with "
+                               "%s and the kernel %s with %s: use the same "
+                               "directive in both", func->name,
+              mine.kind == WG_EXACT ? ".reqntid" : ".maxntid", first->name,
+              wg.kind == WG_EXACT ? ".reqntid" : ".maxntid");
+         return false;
+      }
+
+      if (memcmp(mine.size, wg.size, sizeof(wg.size))) {
+         fail(ctx, func->line, "the kernel %s names the work group size "
+                               "%u, %u, %u and the kernel %s names %u, %u, %u",
+              func->name, mine.size[0], mine.size[1], mine.size[2],
+              first->name, wg.size[0], wg.size[1], wg.size[2]);
+         return false;
+      }
    }
 
-   if (sized && sized != entries) {
-      fail(ctx, 0, "some kernels of the module name a work group size and "
-                   "others do not");
-      return false;
+   ctx->shader->info.workgroup_size_variable = wg.kind != WG_EXACT;
+   for (j = 0; j < 3; j++) {
+      ctx->shader->info.workgroup_size[j] = wg.kind == WG_EXACT ? wg.size[j] : 0;
+      ctx->shader->info.cs.workgroup_size_hint[j] =
+         wg.kind == WG_BOUND ? wg.size[j] : 0;
    }
-
-   ctx->shader->info.workgroup_size_variable = sized == 0;
-   for (j = 0; j < 3; j++)
-      ctx->shader->info.workgroup_size[j] = size[j];
 
    return true;
 }
@@ -1777,7 +1958,8 @@ ptx_to_nir(void *mem_ctx, const struct ptx_module *module,
 
    memset(&ctx, 0, sizeof(ctx));
    ctx.mem_ctx = mem_ctx;
-   ctx.symbols = _mesa_string_hash_table_create(mem_ctx);
+   ctx.symbols = scope_create(&ctx, NULL);
+   ctx.scope_of = _mesa_pointer_hash_table_create(mem_ctx);
 
    if (!module) {
       fail(&ctx, 0, "there is no module to build");
