@@ -501,6 +501,28 @@ do_test() {
 	check "discrete: no host-visible VRAM memory type" \
 	    lacks "$out/discrete.jsonl" '{"heap":0,"flags":7}'
 
+	# A discrete GPU on a host whose OS layer maps device memory write-combined
+	# as Device-nGnRE (the Ampere Altra: libnvrm reports a 256 MiB BAR and
+	# os_device_wc_active 1).  The BAR is not host-visible, and what NVK maps
+	# is system memory.  Before the fix vkCreateDevice failed here with "the
+	# CPU mapping of this memory is a device mapping" (VK_ERROR_MEMORY_MAP_FAILED).
+	run_fake altra NVRM_FAKE_HOST=arm64 "$(probe_bin)" \
+	    >"$out/altra.jsonl" 2>"$out/altra.err" || :
+	check "altra: probe lists one NVK device" \
+	    test "$(grep -c '"driverIsMesaNvk":true' "$out/altra.jsonl")" = 1
+	check "altra: vkCreateDevice succeeds" \
+	    has "$out/altra.jsonl" '"createDevice":"VK_SUCCESS"'
+	check "altra: no device-mapping refusal" \
+	    lacks "$out/altra.err" "is a device mapping"
+	check "altra: no host-visible device-local memory type" \
+	    lacks "$out/altra.jsonl" '"flags":7}'
+	run_fake altra NVRM_FAKE_HOST=arm64 vulkaninfo --summary \
+	    >"$out/altra.vulkaninfo" 2>&1 && al_status=0 || al_status=$?
+	check "altra: vulkaninfo --summary succeeds" test "$al_status" -eq 0
+	# The compute dispatch on this profile ends as it does on discrete (the
+	# fake engine faults a launch of any program but its own), so it is
+	# not repeated here.
+
 	# UPSTREAM-AGENTS.md is Mesa's AGENTS.md; UPSTREAM-CLAUDE.md and
 	# UPSTREAM-GEMINI.md must stay byte-identical copies of it (FORK-NOTES.md).
 	# The gate does not scan links, so these must stay regular files.

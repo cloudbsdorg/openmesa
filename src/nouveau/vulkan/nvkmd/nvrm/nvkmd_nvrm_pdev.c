@@ -269,12 +269,20 @@ nvkmd_nvrm_fill_classes_bar(const nvrm_device_info *info,
                          util_cache_granularity();
 
    /* Fail closed on the host-visible VRAM heap: report the BAR only with a
-    * positive signal that CPU maps of it allow any access.  On arm64 that is
-    * the OS layer reporting write-combined device maps (capability 6).
-    * Without it, VRAM is device-local and not host-visible (DESIGN.md 6.2).
+    * positive signal that CPU maps of it allow any access.  Capability 6
+    * (os_device_wc_active) is the OS layer's sysctl
+    * hw.nvidia.altra_device_wc_active: 1 means write-combining falls back to
+    * Device-nGnRE (aligned 1, 2, 4 and 8 byte accesses only: the Ampere
+    * Altra), 0 means the BAR is mapped write-combined (Normal non-cacheable
+    * on arm64).  So the BAR is usable only when the value is reported and is
+    * 0.  Without that, VRAM is device-local and not host-visible
+    * (DESIGN.md 6.2).
+    *
+    * CloudBSD fork: an earlier version tested for a nonzero value, which
+    * reported the BAR on exactly the hosts where it is a device mapping.
     */
    const nvrm_u64 *wc = &info->caps[6];
-   if (out->type != NV_DEVICE_TYPE_SOC && NVRM_HAVE(*wc) && wc->value != 0 &&
+   if (out->type != NV_DEVICE_TYPE_SOC && NVRM_HAVE(*wc) && wc->value == 0 &&
        NVRM_HAVE(info->bar1_size))
       out->bar_size_B = info->bar1_size.value;
 }
