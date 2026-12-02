@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "nvptx-compile --json",
+  "type": "object",
+  "required": ["schema_version", "sm", "abi", "kernels"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 2 },
+    "sm": { "type": "integer", "minimum": 50 },
+    "abi": {
+      "type": "object",
+      "required": ["cbuf_index", "nctaid_offset", "ntid_offset", "params_offset", "max_param_bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "cbuf_index": { "type": "integer" },
+        "nctaid_offset": { "type": "integer" },
+        "ntid_offset": { "type": "integer" },
+        "params_offset": { "type": "integer" },
+        "max_param_bytes": { "type": "integer" }
+      }
+    },
+    "kernels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "code_bytes", "gprs", "shared_bytes", "local_bytes", "param_bytes", "dynamic_shared", "params"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "maxLength": 255 },
+          "code_bytes": { "type": "integer", "minimum": 1 },
+          "gprs": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "shared_bytes": { "type": "integer", "minimum": 0 },
+          "local_bytes": { "type": "integer", "minimum": 0 },
+          "param_bytes": { "type": "integer", "minimum": 0, "maximum": 32764 },
+          "dynamic_shared": {
+            "type": "object",
+            "required": ["used", "offset", "align"],
+            "additionalProperties": false,
+            "properties": {
+              "used": { "type": "boolean" },
+              "offset": { "type": "integer", "minimum": 0 },
+              "align": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["offset", "size"],
+              "additionalProperties": false,
+              "properties": {
+                "offset": { "type": "integer", "minimum": 0 },
+                "size": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
