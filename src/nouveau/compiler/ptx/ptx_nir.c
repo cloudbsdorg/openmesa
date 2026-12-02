@@ -746,11 +746,14 @@ static const char *const ptx_nir_unsupported_mods[] = {
 };
 
 static bool
-refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                 bool allow_sat)
 {
    unsigned i;
 
    for (i = 0; i < ARRAY_SIZE(ptx_nir_unsupported_mods); i++) {
+      if (allow_sat && !strcmp(ptx_nir_unsupported_mods[i], "sat"))
+         continue;
       if (has_modifier(insn, ptx_nir_unsupported_mods[i])) {
          fail(ctx, insn->line, "the modifier %s of the instruction %s is not "
                                "supported yet", ptx_nir_unsupported_mods[i],
@@ -819,6 +822,7 @@ static const struct ptx_nir_op ptx_nir_ariths[] = {
    { "sub", nir_op_fsub, nir_op_isub, nir_op_isub, false, false, false },
    { "mul", nir_op_fmul, nir_op_imul, nir_op_imul, false, false, true },
    { "mad", nir_op_ffma, 0, 0, false, true, true },
+   { "fma", nir_op_ffma, 0, 0, false, true, false },
    { "div", nir_op_fdiv, nir_op_idiv, nir_op_udiv, false, false, false },
    { "rem", 0, nir_op_irem, nir_op_umod, false, false, false },
 };
@@ -972,7 +976,96 @@ div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
    return ftz ? flush_denormal(ctx, r) : r;
 }
 
-/* The arithmetic of the module: add, sub, mul, mad, div and rem. */
+/*
+ * The float forms of mad and fma.  fma is a float operation of 32 or 64 bits
+ * and the ISA requires a rounding mode on it.  Only .rn can be built: NIR has
+ * no rounding mode on one operation, so .rz, .rm and .rp are refused by
+ * refuse_modifiers, never rounded to nearest.  .ftz and .sat are the forms
+ * of f32 only.
+ */
+static bool
+check_fma_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+               const struct ptx_nir_ty *ty)
+{
+   bool is_fma = !strcmp(insn->opcode, "fma");
+   static const char *const f32_only[] = { "ftz", "sat" };
+   unsigned i;
+
+   if (is_fma && (!ty->is_float || (ty->bits != 32 && ty->bits != 64))) {
+      fail(ctx, insn->line, "the instruction fma is supported for f32 and "
+                            "f64 only");
+      return false;
+   }
+
+   if (is_fma && !has_modifier(insn, "rn")) {
+      fail(ctx, insn->line, "fma needs a rounding mode: write fma.rn.%s; "
+                            "only .rn is supported",
+           ty->bits == 64 ? "f64" : "f32");
+      return false;
+   }
+
+   for (i = 0; i < ARRAY_SIZE(f32_only); i++) {
+      if (has_modifier(insn, f32_only[i]) &&
+          (!ty->is_float || ty->bits != 32)) {
+         fail(ctx, insn->line, "the modifier %s of the instruction %s needs "
+                               "the type f32", f32_only[i], insn->opcode);
+         return false;
+      }
+   }
+
+   return true;
+}
+
+/*
+ * The value of an arithmetic operation that is not div.  A float mad or fma
+ * with .rn is fused and rounded once, to nearest even: the operation is
+ * exact, so that no pass splits it into a multiply and an add.  .ftz
+ * flushes the denormals of the operands and of the result, and .sat
+ * saturates the result.
+ */
+static nir_def *
+mad_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+           const struct ptx_nir_op *op, const struct ptx_nir_ty *ty,
+           const struct ptx_nir_ty *dst_ty, nir_def *a, nir_def *b,
+           nir_def *c)
+{
+   bool fp_mad = op->is_mad && ty->is_float;
+   bool ftz = fp_mad && ty->bits == 32 && has_modifier(insn, "ftz");
+   uint32_t saved = ctx->b.fp_math_ctrl;
+   nir_def *r;
+
+   if (fp_mad && has_modifier(insn, "rn"))
+      ctx->b.fp_math_ctrl |= nir_fp_exact;
+   if (ftz) {
+      a = flush_denormal(ctx, a);
+      b = flush_denormal(ctx, b);
+      c = flush_denormal(ctx, c);
+   }
+   r = arith_result(ctx, op, dst_ty, has_modifier(insn, "hi"), a, b, c);
+   ctx->b.fp_math_ctrl = saved;
+   if (ftz)
+      r = flush_denormal(ctx, r);
+   if (fp_mad && has_modifier(insn, "sat"))
+      r = nir_fsat(&ctx->b, r);
+
+   return r;
+}
+
+/* The checks of an arithmetic instruction; its type goes to ty. */
+static bool
+check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+            const struct ptx_nir_op *op, struct ptx_nir_ty *ty)
+{
+   bool float_mad = op->is_mad && (has_modifier(insn, "f32") ||
+                                   has_modifier(insn, "f64"));
+
+   return check_form(ctx, insn, op->is_mad ? 4 : 3, true) &&
+          refuse_modifiers(ctx, insn, float_mad) &&
+          ty_of_insn(ctx, insn, ty) && check_arith_form(ctx, insn, op, ty) &&
+          (!op->is_mad || check_fma_form(ctx, insn, ty));
+}
+
+/* The arithmetic of the module: add, sub, mul, mad, fma, div and rem. */
 static bool
 lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
             const struct ptx_nir_op *op)
@@ -983,9 +1076,7 @@ lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    bool wide = has_modifier(insn, "wide");
    nir_def *a, *b, *c = NULL, *r;
 
-   if (!check_form(ctx, insn, op->is_mad ? 4 : 3, true) ||
-       !refuse_modifiers(ctx, insn) || !ty_of_insn(ctx, insn, &ty) ||
-       !check_arith_form(ctx, insn, op, &ty))
+   if (!check_arith(ctx, insn, op, &ty))
       return false;
 
    /*
@@ -1026,7 +1117,7 @@ lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       if (!r)
          return false;
    } else {
-      r = arith_result(ctx, op, &dst_ty, has_modifier(insn, "hi"), a, b, c);
+      r = mad_result(ctx, insn, op, &ty, &dst_ty, a, b, c);
    }
 
    return store_to_reg(ctx, insn->operands[0].name, r, insn->line);
@@ -1226,7 +1317,7 @@ lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *value, *r;
    unsigned i;
 
-   if (!check_form(ctx, insn, 2, true) || !refuse_modifiers(ctx, insn))
+   if (!check_form(ctx, insn, 2, true) || !refuse_modifiers(ctx, insn, false))
       return false;
 
    /* The type modifiers name the destination and then the source. */
