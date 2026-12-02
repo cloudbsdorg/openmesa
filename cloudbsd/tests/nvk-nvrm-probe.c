@@ -8,14 +8,14 @@
  * "vulkaninfo --summary" prints for it (API and driver versions, type,
  * driver id, name and info, vendor and device id, queue families, memory
  * heaps), then try vkCreateDevice with one queue of the first family and
- * print the exact VkResult.  vulkaninfo itself creates a device before it
- * prints anything, so it cannot run on the stub; this probe needs none.  Output is one JSON object per device on stdout (JSON
- * Lines), with the stub message the backend is expected to log, taken from
- * the same header the backend uses.  Exit 0 when every device was probed,
- * 1 when the instance could not be created, 2 when no device was found.
+ * print the exact VkResult.  Output is one JSON object per device on stdout
+ * (JSON Lines), with the driver name the backend is expected to report, taken
+ * from the same header the backend uses.  Exit 0 when every device was
+ * probed, 1 when the instance could not be created, 2 when no device was
+ * found.
  *
  * Used by "make test" (fake libnvrm backend) and by the test-boot row
- * nvk-nvrm-device (real GPU).
+ * nvk-nvrm-vulkan (real GPU).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,14 +82,14 @@ probe_device(VkPhysicalDevice pd, uint32_t index)
 		.queueCreateInfoCount = 1,
 		.pQueueCreateInfos = &qci,
 	};
-	/* The stub's line goes to stderr just before the result. */
+	/* The driver's log lines for a failure go to stderr, before the result. */
 	fflush(stdout);
 	VkDevice dev = VK_NULL_HANDLE;
 	VkResult r = vkCreateDevice(pd, &dci, NULL, &dev);
 	if (r == VK_SUCCESS)
 		vkDestroyDevice(dev, NULL);
 
-	printf("{\"schema\":\"nvk-nvrm-probe/1\",\"index\":%u,"
+	printf("{\"schema\":\"nvk-nvrm-probe/2\",\"index\":%u,"
 	    "\"driverID\":%d,\"driverIsMesaNvk\":%s,\"vendorID\":%u,"
 	    "\"deviceID\":%u,\"deviceName\":", index, (int)drv.driverID,
 	    drv.driverID == VK_DRIVER_ID_MESA_NVK ? "true" : "false",
@@ -132,10 +132,8 @@ probe_device(VkPhysicalDevice pd, uint32_t index)
 		    mp.memoryTypes[t].propertyFlags);
 	printf("]");
 
-	printf(",\"createDevice\":\"%s\",\"stubMessage\":",
+	printf(",\"createDevice\":\"%s\",\"expectedDriverName\":",
 	    result_name(r));
-	json_str(NVK_NVRM_STUB_MSG);
-	printf(",\"expectedDriverName\":");
 	json_str(NVK_NVRM_DRIVER_NAME);
 	printf("}\n");
 }
@@ -155,7 +153,7 @@ main(void)
 	VkInstance inst;
 	VkResult r = vkCreateInstance(&ici, NULL, &inst);
 	if (r != VK_SUCCESS) {
-		printf("{\"schema\":\"nvk-nvrm-probe/1\",\"error\":\"vkCreateInstance\","
+		printf("{\"schema\":\"nvk-nvrm-probe/2\",\"error\":\"vkCreateInstance\","
 		    "\"result\":\"%s\"}\n", result_name(r));
 		return (1);
 	}
@@ -163,7 +161,7 @@ main(void)
 	uint32_t n = 0;
 	r = vkEnumeratePhysicalDevices(inst, &n, NULL);
 	if (r != VK_SUCCESS || n == 0) {
-		printf("{\"schema\":\"nvk-nvrm-probe/1\",\"error\":\"no physical device\","
+		printf("{\"schema\":\"nvk-nvrm-probe/2\",\"error\":\"no physical device\","
 		    "\"result\":\"%s\"}\n", result_name(r));
 		vkDestroyInstance(inst, NULL);
 		return (2);

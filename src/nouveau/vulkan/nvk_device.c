@@ -257,11 +257,18 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
       if (result != VK_SUCCESS)
          goto fail_init;
 
-      vk_device_set_drm_fd(&dev->vk, nvkmd_dev_get_drm_fd(dev->nvkmd));
+      /* CloudBSD fork: libnvrm gives no DRM fd.  Without one there are no
+       * sync files and no DRM syncobjs, so the runtime keeps the syncs of
+       * the nvrm backend and copies no payloads.
+       */
+      const int drm_fd = nvkmd_dev_get_drm_fd(dev->nvkmd);
+      if (drm_fd >= 0) {
+         vk_device_set_drm_fd(&dev->vk, drm_fd);
+         dev->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
+      }
       dev->vk.command_buffer_ops = &nvk_cmd_buffer_ops;
 
       dev->vk.get_timestamp = nvk_device_get_timestamp;
-      dev->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
 
       result = nvk_upload_queue_init(dev, &dev->upload);
       if (result != VK_SUCCESS)
