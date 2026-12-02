@@ -33,8 +33,36 @@ ptx_decl_geometry(const struct ptx_decl *decl, uint64_t *size, unsigned *align,
    }
 
    bytes = (bits + 7) / 8;
+   /* the size must not wrap: a count that does is refused, never truncated */
+   if (decl->count > UINT64_MAX / bytes) {
+      if (why)
+         *why = "its size does not fit in 64 bits";
+      return 0;
+   }
    *size = (uint64_t)(decl->count ? decl->count : 1) * bytes;
+
+   /* the alignment that was written must be a power of two on its own: the
+    * natural alignment of the type must not hide a bad one (.align 3 .b64) */
+   if (decl->align & (decl->align - 1)) {
+      if (why)
+         *why = "its alignment is not a power of two";
+      return 0;
+   }
    *align = decl->align > bytes ? decl->align : bytes;
+
+   /*
+    * CloudBSD fork: the alignment must be a power of two.  The ISA says so,
+    * and the compiler needs it: the room of an object is taken at that
+    * alignment, and the room is rounded up to it.  An alignment that is not
+    * a power of two is refused here, where the size of every declaration is
+    * computed, so that no part of the compiler rounds up to it.
+    */
+   if (*align & (*align - 1)) {
+      if (why)
+         *why = "its alignment is not a power of two";
+      return 0;
+   }
+
    return 1;
 }
 

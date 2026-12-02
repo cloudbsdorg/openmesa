@@ -47,8 +47,13 @@ struct lower_ctx {
    struct ptx_diag diag;
 };
 
+/*
+ * Report the first error of the lowering.  The line is the line of the
+ * statement the error is about; the column is not reported: the builder
+ * reports the line of a statement, not the column of a word in it.
+ */
 static void
-lower_fail(struct lower_ctx *ctx, const char *fmt, ...)
+lower_fail(struct lower_ctx *ctx, unsigned line, const char *fmt, ...)
 {
    va_list ap;
 
@@ -56,12 +61,53 @@ lower_fail(struct lower_ctx *ctx, const char *fmt, ...)
       return;
 
    ctx->failed = true;
-   ctx->diag.line = 0;
-   ctx->diag.col = 0;
+   ctx->diag.line = line;
+   ctx->diag.col = 1;
 
    va_start(ap, fmt);
    vsnprintf(ctx->diag.msg, sizeof(ctx->diag.msg), fmt, ap);
    va_end(ap);
+}
+
+/*
+ * The line of a function of the module, or 0 when the module does not hold
+ * it.  The NIR does not carry the line of the function it came from, so the
+ * lowering asks the module.
+ */
+static unsigned
+line_of_func(const struct ptx_module *module, const char *name)
+{
+   unsigned i;
+
+   if (!module || !name)
+      return 0;
+
+   for (i = 0; i < module->nfuncs; i++)
+      if (!strcmp(module->funcs[i].name, name))
+         return module->funcs[i].line;
+
+   return 0;
+}
+
+/*
+ * The line of the first kernel of the module that is not the one that was
+ * built: the lowering takes one kernel, and the other one is what it names
+ * when the shader holds more than one.
+ */
+static unsigned
+line_of_other_kernel(const struct ptx_module *module, const char *name)
+{
+   unsigned i;
+
+   if (!module)
+      return 0;
+
+   for (i = 0; i < module->nfuncs; i++)
+      if (module->funcs[i].is_entry &&
+          (!name || strcmp(module->funcs[i].name, name) != 0))
+         return module->funcs[i].line;
+
+   return 0;
 }
 
 /*
@@ -158,7 +204,13 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    case nir_var_mem_ssbo:
       if (!is_load) {
          /* The parameters of a kernel are the launch's: they are read only. */
-         lower_fail(ctx, "a store to the parameter space is not supported yet");
+         /*
+          * The builder refuses a store to the parameter space with the line
+          * of the instruction (lower_mem); this is the last word of the
+          * lowering, for a shader that was not built by the builder.
+          */
+         lower_fail(ctx, 0, "a store to the parameter space is not supported "
+                            "yet");
          return false;
       }
       res = nir_ldc_nv(b, 1, bits, nir_imm_int(b, PTX_CBUF_INDEX),
@@ -279,7 +331,8 @@ deref_left(nir_shader *shader)
 }
 
 bool
-ptx_nir_lower(struct nir_shader *shader, struct ptx_diag *diag)
+ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
+              struct ptx_diag *diag)
 {
    struct lower_ctx ctx;
    nir_function_impl *entry = NULL;
@@ -295,15 +348,18 @@ ptx_nir_lower(struct nir_shader *shader, struct ptx_diag *diag)
    }
 
    if (nentries != 1) {
-      lower_fail(&ctx, "the shader holds %u kernels: it must hold one",
-                 nentries);
+      /* The line of the kernel that is not the one that was built. */
+      lower_fail(&ctx, line_of_other_kernel(module, entry ? entry->function->name
+                                                           : NULL),
+                 "the shader holds %u kernels: it must hold one", nentries);
       goto fail;
    }
 
    /* The parameters of the kernel must fit the constant buffer. */
    nir_foreach_variable_with_modes(var, shader, nir_var_mem_ssbo) {
       if (space_bytes(var) > PTX_CBUF_MAX_PARAM_BYTES) {
-         lower_fail(&ctx, "the parameters of the kernel %s weigh %u bytes: "
+         lower_fail(&ctx, line_of_func(module, entry->function->name),
+                    "the parameters of the kernel %s weigh %u bytes: "
                     "the limit is %u bytes",
                     entry->function->name,
                     space_bytes(var), PTX_CBUF_MAX_PARAM_BYTES);
@@ -321,8 +377,8 @@ ptx_nir_lower(struct nir_shader *shader, struct ptx_diag *diag)
    /* The derefs of the spaces are dead now, and so are the spaces. */
    nir_opt_dce(shader);
    if (deref_left(shader)) {
-      lower_fail(&ctx, "an access to a state space has a shape that is not "
-                 "supported yet");
+      lower_fail(&ctx, 0, "an access to a state space has a shape that is "
+                           "not supported yet");
       goto fail;
    }
    nir_foreach_variable_with_modes_safe(var, shader,
@@ -363,7 +419,7 @@ ptx_to_nak_nir(void *mem_ctx, const struct ptx_module *module,
    if (!shader)
       return NULL;
 
-   if (!ptx_nir_lower(shader, diag))
+   if (!ptx_nir_lower(shader, module, diag))
       return NULL;
 
    return shader;

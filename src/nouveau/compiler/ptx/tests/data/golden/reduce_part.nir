@@ -160,7 +160,7 @@ impl _Z12reduce_partPKfPfi {
     32     %92 = @load_deref (%91) (access=none)
     32     %93 = deref_var &%f2 (function_temp float)
     32     %94 = @load_deref (%93) (access=none)
-    32     %95 = fadd %92, %94
+    32     %95 = fadd %92, %94 // exact
     32     %96 = deref_var &%f1 (function_temp float)
                  @store_deref (%96, %95) (wrmask=x, access=none)
     32     %97 = deref_var &%r4 (function_temp uint)

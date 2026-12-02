@@ -279,6 +279,25 @@ refused("a kernel name too long for libcuda", ["--sm", "120"],
 refused("too much shared memory", ["--sm", "120"],
         HEADER + ".visible .entry k()\n{\n\t.shared .align 4 .b8 s[70000];\n\tret;\n}\n", 1,
         "bytes of shared memory")
+refused("a count whose size wraps 64 bits", ["--sm", "120"],
+        HEADER + ".visible .entry k()\n{\n\t.shared .b64 big[2305843009213693953];\n\tret;\n}\n", 1,
+        "the array size is out of range")
+refused("an alignment of 3 on a 64-bit object", ["--sm", "120"],
+        HEADER + ".visible .entry k()\n{\n\t.shared .align 3 .b64 x[8];\n\tret;\n}\n", 1,
+        "not a power of two")
+refused("an alignment of 3 on the dynamic shared memory", ["--sm", "120"],
+        HEADER + ".extern .shared .align 3 .b64 smem[];\n.visible .entry k()\n{\n\tret;\n}\n", 1,
+        "not a power of two")
+_chain = "".join(".func f%d()\n{\n\tcall.uni f%d, ();\n\tret;\n}\n" % (i, i + 1) for i in range(65))
+refused("a call chain of 66 reached first by a shallow path", ["--sm", "120"],
+        HEADER + _chain + ".func f65()\n{\n\tret;\n}\n"
+        ".visible .entry k()\n{\n\tcall.uni f65, ();\n\tcall.uni f0, ();\n\tret;\n}\n", 1,
+        "the limit is 64 calls")
+_rc, _out, _err = run(["--sm", "120"],
+        HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .f32 %f<2>;\n\t.reg .b32 %r<2>;\n"
+        "\t.reg .b64 %rd<2>;\n\tld.param.u64 %rd1, [p];\n\tmov.f32 %f1, 0f3F800000;\n"
+        "\tmov.b32 %r1, %f1;\n\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+check(_rc == 0, "mov.b32 reads the bits of a float register", _err)
 refused("no --sm", [], GOOD, 2, "usage:")
 refused("--sm without a value", ["--sm"], GOOD, 2, "usage:")
 refused("--sm that is not a number", ["--sm", "abc"], GOOD, 2, "is not an SM number")
@@ -332,6 +351,54 @@ bad_doc["kernels"][0]["dynamic_shared"]["used"] = "yes"
 check(validate(bad_doc, schema) is not None, "the schema refuses a used that is not a boolean")
 del bad_doc["kernels"][0]["dynamic_shared"]
 check(validate(bad_doc, schema) is not None, "the schema requires dynamic_shared")
+
+# ---- the register limit of a block that is set at launch ---------------------
+# NAK limits the registers by the size of the block: a kernel whose block is
+# set at launch is compiled for the largest block it allows (.maxntid, or
+# 1024 when it names none), so that every launch the kernel permits can run.
+# The kernel below keeps more values alive than a block of 1024 threads
+# allows, so it spills when the block is large and does not when it is small.
+def many_live(directive, n=70):
+    body = [".version 9.0", ".target sm_120", ".address_size 64",
+            ".visible .entry k(.param .u64 p) " + directive,
+            "{", "\t.reg .b64 %rd<3>;", "\t.reg .f32 %%f<%d>;" % (n + 4),
+            "\tld.param.u64 %rd1, [p];"]
+    for i in range(n):
+        body.append("\tld.global.f32 %%f%d, [%%rd1+%d];" % (i + 1, 4 * i))
+    body.append("\tbar.sync 0;")
+    body.append("\tadd.f32 %%f%d, %%f1, %%f2;" % (n + 1))
+    for i in range(2, n):
+        body.append("\tadd.f32 %%f%d, %%f%d, %%f%d;" % (n + 1, n + 1, i + 1))
+    body.append("\tst.global.f32 [%%rd1], %%f%d;" % (n + 1))
+    body.append("\tret;")
+    body.append("}")
+    return "\n".join(body) + "\n"
+
+
+def registers(directive):
+    """The registers and the local bytes of the kernel, or None."""
+    rc, js, err = run(["--sm", "120", "--json"], many_live(directive))
+    if rc != 0:
+        print("not ok - the kernel of the register limit compiles: " + err)
+        return None
+    k = json.loads(js)["kernels"][0]
+    return k["gprs"], k["local_bytes"]
+
+
+small = registers(".maxntid 32, 1, 1;")
+large = registers(".maxntid 1024, 1, 1;")
+above = registers(".maxntid 2048, 1, 1;")
+unset = registers("")
+check(small is not None and large is not None and
+      small[0] > large[0] and small[1] == 0 and large[1] > 0,
+      "maxntid: the registers of a kernel grow with the size of its block",
+      (small, large))
+check(unset == large,
+      "maxntid: a block that is set at launch is the limit of the hardware",
+      (unset, large))
+check(above == large,
+      "maxntid: a bound above 1024 threads falls back to 1024",
+      (above, large))
 
 # ---- the parameter layout the helper reports is the one of the builder -------
 MIX = (HEADER + ".visible .entry k(.param .u8 a, .param .u64 b, .param .u32 c,"

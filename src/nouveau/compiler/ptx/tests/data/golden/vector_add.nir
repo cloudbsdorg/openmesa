@@ -161,7 +161,7 @@ impl _Z4vaddPKfS0_Pfi {
     32    %102 = @load_deref (%101) (access=none)
     32    %103 = deref_var &%r7 (function_temp uint)
     32    %104 = @load_deref (%103) (access=none)
-    32    %105 = fadd %102, %104
+    32    %105 = fadd %102, %104 // exact
     32    %106 = deref_var &%r8 (function_temp uint)
                  @store_deref (%106, %105) (wrmask=x, access=none)
     32    %107 = deref_var &%rd1 (function_temp uint64_t)

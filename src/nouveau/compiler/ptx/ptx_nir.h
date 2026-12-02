@@ -107,11 +107,17 @@ ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
  * shared_size and scratch_size of the shader are set to the bytes the
  * kernel takes.
  *
- * Returns true; on failure returns false and fills diag (line 0, with a
- * message): a store to the parameter space, parameters beyond
- * PTX_CBUF_MAX_PARAM_BYTES, a shader of more or less than one kernel.
+ * module is the module the shader was built from; the lowering needs it
+ * for the line of the kernel its diagnostics are about, because the NIR
+ * does not carry the line of the statement it came from.  It may be NULL.
+ *
+ * Returns true; on failure returns false and fills diag (the line of the
+ * statement the error is about, the column 1, and a message): a store to
+ * the parameter space, parameters beyond PTX_CBUF_MAX_PARAM_BYTES, a shader
+ * of more or less than one kernel.
  */
-bool ptx_nir_lower(struct nir_shader *shader, struct ptx_diag *diag);
+bool ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
+                   struct ptx_diag *diag);
 
 /* Build one kernel of a module and lower it: ptx_to_nir_ex, ptx_nir_lower.
  * out may be NULL. */
