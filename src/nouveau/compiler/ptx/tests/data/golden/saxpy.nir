@@ -135,7 +135,7 @@ impl _Z5saxpyPfS_fi {
     32     %80 = @load_deref (%79) (access=none)
     32     %81 = deref_var &%f1 (function_temp float)
     32     %82 = @load_deref (%81) (access=none)
-    32     %83 = fmul %80, %82
+    32     %83 = fmul %80, %82 // exact
     32     %84 = deref_var &%f3 (function_temp float)
                  @store_deref (%84, %83) (wrmask=x, access=none)
     32     %85 = deref_var &%rd4 (function_temp uint64_t)
@@ -157,7 +157,7 @@ impl _Z5saxpyPfS_fi {
     32     %99 = @load_deref (%98) (access=none)
     32    %100 = deref_var &%f2 (function_temp float)
     32    %101 = @load_deref (%100) (access=none)
-    32    %102 = fadd %99, %101
+    32    %102 = fadd %99, %101 // exact
     32    %103 = deref_var &%f3 (function_temp float)
                  @store_deref (%103, %102) (wrmask=x, access=none)
     32    %104 = deref_var &%rd7 (function_temp uint64_t)

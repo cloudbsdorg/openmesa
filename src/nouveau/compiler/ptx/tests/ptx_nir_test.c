@@ -68,6 +68,8 @@ build_text(void *ctx, const char *text, struct ptx_diag *diag)
 }
 
 static const char *shader_defect(nir_shader *shader);
+static nir_shader *lower_text(void *ctx, const char *text, const char *entry,
+                               struct ptx_diag *diag);
 
 /* The kernel of the corpus and the file of its reference. */
 struct corpus_entry {
@@ -424,6 +426,78 @@ count_intrinsic(nir_shader *shader, nir_intrinsic_op op)
    }
 
    return n;
+}
+
+/*
+ * The offsets of the constant buffer of the launch that the shader reads,
+ * and the number of them.  The test does not count the reads: the number
+ * depends on the dead reads that a pass of NIR happens to remove, and it
+ * says nothing.  What matters is which values are read.
+ *
+ * A read of the launch system values has a constant offset.  A read of a
+ * parameter has the base of the parameters plus the offset of the
+ * parameter, so its base is the constant of the add.
+ */
+static unsigned
+ldc_offsets(nir_shader *shader, unsigned *offsets, unsigned max)
+{
+   unsigned n = 0;
+
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            nir_intrinsic_instr *intr;
+            nir_def *offset;
+            nir_instr *oinstr;
+
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+
+            intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic != nir_intrinsic_ldc_nv)
+               continue;
+
+            offset = intr->src[1].ssa;
+            oinstr = nir_def_instr(offset);
+            if (!oinstr)
+               continue;
+
+            if (oinstr->type == nir_instr_type_load_const) {
+               if (n < max)
+                  offsets[n] = nir_instr_as_load_const(oinstr)->value[0].u32;
+               n++;
+               continue;
+            }
+
+            if (oinstr->type == nir_instr_type_alu &&
+                nir_instr_as_alu(oinstr)->op == nir_op_iadd) {
+               nir_def *base = nir_instr_as_alu(oinstr)->src[1].src.ssa;
+               nir_instr *binstr = nir_def_instr(base);
+
+               if (binstr && binstr->type == nir_instr_type_load_const) {
+                  if (n < max)
+                     offsets[n] = nir_instr_as_load_const(binstr)->value[0].u32;
+                  n++;
+               }
+            }
+         }
+      }
+   }
+
+   return n;
+}
+
+/* Is the offset among the ones that were read? */
+static bool
+read_offset(const unsigned *offsets, unsigned n, unsigned offset)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++)
+      if (offsets[i] == offset)
+         return true;
+
+   return false;
 }
 
 /* The block of the first ALU instruction of the operation, or NULL. */
@@ -787,6 +861,81 @@ test_arith_semantics(void)
    }
 }
 
+/*
+ * The float arithmetic of PTX is IEEE: every operation is rounded once, to
+ * nearest even, and it is neither reassociated nor contracted.  NIR
+ * reassociates the float arithmetic that is not marked exact, so the
+ * builder must mark it: the algebraic pass of NIR, which NAK runs, must not
+ * turn (a*b) + (a*c) into a*(b+c).
+ */
+
+/* The first fadd of the shader, or NULL when it has none. */
+static nir_alu_instr *
+find_fadd(nir_shader *shader)
+{
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block_unstructured(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_alu &&
+                nir_instr_as_alu(instr)->op == nir_op_fadd)
+               return nir_instr_as_alu(instr);
+         }
+      }
+   }
+   return NULL;
+}
+
+/* Is the value the product of two values? */
+static bool
+is_fmul(nir_def *d)
+{
+   nir_instr *instr = nir_def_instr(d);
+
+   return instr && instr->type == nir_instr_type_alu &&
+          nir_instr_as_alu(instr)->op == nir_op_fmul;
+}
+
+static void
+test_float_exact(void)
+{
+   static const char text[] =
+      ".version 9.0\n.target sm_120\n.address_size 64\n"
+      ".visible .entry k(.param .u64 p, .param .f32 a, .param .f32 b,"
+      " .param .f32 c)\n{\n"
+      "\t.reg .f32 %f<8>;\n\t.reg .b64 %rd<3>;\n"
+      "\tld.param.f32 %f1, [a];\n\tld.param.f32 %f2, [b];\n"
+      "\tld.param.f32 %f3, [c];\n\tld.param.b64 %rd0, [p];\n"
+      "\tcvta.to.global.u64 %rd1, %rd0;\n"
+      "\tmul.f32 %f4, %f1, %f2;\n"
+      "\tmul.f32 %f5, %f1, %f3;\n"
+      "\tadd.f32 %f6, %f4, %f5;\n"
+      "\tst.global.f32 [%rd1], %f6;\n\tret;\n}\n";
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   nir_shader *shader = lower_text(ctx, text, "k", &diag);
+   nir_alu_instr *fadd;
+
+   check(shader != NULL, "float: the arithmetic builds", "%s at %u", diag.msg,
+         diag.line);
+   if (!shader) {
+      ralloc_free(ctx);
+      return;
+   }
+
+   fadd = find_fadd(shader);
+   check(fadd && nir_alu_instr_is_exact(fadd),
+         "float: the addition is exact", "%p", (void *)fadd);
+
+   /* The pass of NIR that NAK runs must leave the arithmetic alone. */
+   nir_opt_algebraic(shader);
+   fadd = find_fadd(shader);
+   check(fadd && is_fmul(fadd->src[0].src.ssa) &&
+         is_fmul(fadd->src[1].src.ssa),
+         "float: the addition is not reassociated", "%p", (void *)fadd);
+
+   ralloc_free(ctx);
+}
+
 /* An instruction the builder refuses and the message that says why. */
 struct err_case {
    const char *ins;
@@ -845,6 +994,47 @@ test_arith_errors(void)
    check_error("error: a type that the builder does not build",
                ".visible .entry k()\n{\n\t.reg .b128 %q<2>;\n\tret;\n}\n",
                "the type of the register %q is not supported yet");
+}
+
+/*
+ * The type of a source register must be the type of the instruction: NIR
+ * checks the size of a value but not whether it is a float or an integer,
+ * so a float operation on an integer register would add the bit patterns
+ * as if they were floats.  A register of an untyped bit vector (the .b
+ * types) holds a value of any kind of that width: the PTX of the NVPTX
+ * back-end declares the float values of a kernel that way.
+ */
+static void
+test_operand_types(void)
+{
+   static const char head[] =
+      ".visible .entry k()\n{\n\t.reg .s32 %r<4>;\n\t.reg .u32 %u<4>;\n"
+      "\t.reg .f32 %f<4>;\n\t.reg .f64 %fd<4>;\n\t.reg .b64 %rd<4>;\n"
+      "\t.reg .b32 %b<4>;\n";
+   void *ctx = ralloc_context(NULL);
+
+   check_error("a float register in an integer operation is refused",
+               ralloc_asprintf(ctx, "%s\tadd.s32 %%r1, %%f1, %%f2;\n"
+                               "\tret;\n}\n", head),
+               "the register %f1 is a f32: the instruction add needs the "
+               "type s32");
+   check_error("an integer register in a float operation is refused",
+               ralloc_asprintf(ctx, "%s\tadd.f32 %%f1, %%r1, %%r2;\n"
+                               "\tret;\n}\n", head),
+               "the register %r1 is a s32: the instruction add needs the "
+               "type f32");
+   check_error("a register of another width is refused",
+               ralloc_asprintf(ctx, "%s\tadd.f32 %%f1, %%rd1, %%rd2;\n"
+                               "\tret;\n}\n", head),
+               "the register %rd1 is a b64: the instruction add needs the "
+               "type f32");
+
+   /* A bit vector holds a value of any kind of that width. */
+   build_sane(ctx, "a bit vector holds a float",
+              ralloc_asprintf(ctx, "%s\tadd.f32 %%f1, %%b1, %%b2;\n"
+                              "\tret;\n}\n", head));
+
+   ralloc_free(ctx);
 }
 
 /* The special registers: exact names, and %tid.w is the unused zero. */
@@ -933,12 +1123,87 @@ test_scopes(void)
       ".visible .entry a()\n{\n\t.reg .b64 %rd<2>;\n"
       "\t{\n\t\t.shared .b8 x[8];\n\t}\n"
       "\tmov.b64 %rd1, x;\n\tret;\n}\n",
-      "the symbol x is not declared");
+      "the symbol x is declared at line 8, not in the scope of this use: it "
+      "is in another scope, in another kernel or in a block that has closed");
+
+   /* The name is used before the block that declares it is opened. */
+   check_error("error: an object of a block that comes later",
+      ".visible .entry a()\n{\n\t.reg .b64 %rd<2>;\n"
+      "\tmov.b64 %rd1, x;\n"
+      "\t{\n\t\t.shared .b8 x[8];\n\t}\n\tret;\n}\n",
+      "the symbol x is declared at line 9, not in the scope of this use: it "
+      "is in another scope, in another kernel or in a block that has closed");
+
+   /* A name that is nowhere is not declared at all. */
+   check_error("error: a symbol that is nowhere",
+      ".visible .entry a()\n{\n\t.reg .b64 %rd<2>;\n"
+      "\tmov.b64 %rd1, nowhere;\n\tret;\n}\n",
+      "the symbol nowhere is not declared");
 
    check_error("error: an object declared twice in a nested scope",
       ".visible .entry a()\n{\n"
       "\t{\n\t\t.shared .b8 x[8];\n\t\t.shared .b8 x[8];\n\t}\n\tret;\n}\n",
       "the object x is declared twice");
+
+   ralloc_free(ctx);
+}
+
+/*
+ * The spaces of a module: how large they may be, and the alignment of the
+ * declarations that take room in them.
+ */
+static void
+test_spaces_and_alignments(void)
+{
+   void *ctx = ralloc_context(NULL);
+
+   check_error("error: a space too large for an array",
+      ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
+      "the shared space of 24000000000 bytes is too large for the kernel a: "
+      "the limit is 2147483647 bytes");
+
+   check_error_at("error: a space too large carries the line of the kernel",
+      ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
+      "the shared space of 24000000000 bytes is too large for the kernel a: "
+      "the limit is 2147483647 bytes", 4);
+
+   check_error_at("error: a module space too large carries the line of the object",
+      ".shared .b64 big[3000000000];\n"
+      ".visible .entry a()\n{\n\tret;\n}\n",
+      "the shared space of 24000000000 bytes is too large for the module: "
+      "the limit is 2147483647 bytes", 4);
+
+   check_error("error: a local space too large for a function",
+      ".func f()\n{\n\t.local .b64 big[3000000000];\n\tret;\n}\n"
+      ".visible .entry a()\n{\n\tret;\n}\n",
+      "the local space of 24000000000 bytes is too large for the function f: "
+      "the limit is 2147483647 bytes");
+
+   /*
+    * A space of more than two gigabytes fits in the 32 bits NIR addresses
+    * it in, but not in the length of an array, which is a signed int: the
+    * builder must refuse it instead of building a variable of a negative
+    * length.
+    */
+   check_error("error: a space of more than two gigabytes",
+      ".visible .entry a()\n{\n\t.local .b64 big[375000000];\n\tret;\n}\n",
+      "the local space of 3000000000 bytes is too large for the kernel a: "
+      "the limit is 2147483647 bytes");
+
+   /* The alignment of a declaration must be a power of two. */
+   check_error("error: a parameter at an alignment that is not a power of two",
+      ".visible .entry a(.param .align 3 .b8 p[8])\n{\n\tret;\n}\n",
+      "the parameter p has no layout: its alignment is not a power of two");
+
+   check_error("error: an object at an alignment that is not a power of two",
+      ".visible .entry a()\n{\n\t.shared .align 3 .b8 x[8];\n\tret;\n}\n",
+      "the object x has no size: its alignment is not a power of two");
+
+   check_error("error: a dynamic shared array at an alignment that is not a "
+      "power of two",
+      ".extern .shared .align 3 .b8 smem[];\n"
+      ".visible .entry a()\n{\n\tret;\n}\n",
+      "the alignment 3 of the object smem is not a power of two");
 
    ralloc_free(ctx);
 }
@@ -979,13 +1244,15 @@ test_layouts(void)
       ".visible .entry a()\n{\n\t.shared .b8 only_a[8];\n\tret;\n}\n"
       ".visible .entry b()\n{\n\t.reg .b64 %rd<2>;\n"
       "\tmov.b64 %rd1, only_a;\n\tret;\n}\n",
-      "the symbol only_a is not declared");
+      "the symbol only_a is declared at line 6, not in the scope of this use: "
+      "it is in another scope, in another kernel or in a block that has closed");
 
    check_error("error: a parameter of another kernel",
       ".visible .entry a(.param .u64 pa)\n{\n\tret;\n}\n"
       ".visible .entry b()\n{\n\t.reg .b64 %rd<2>;\n"
       "\tld.param.u64 %rd1, [pa];\n\tret;\n}\n",
-      "the symbol pa is not declared");
+      "the symbol pa is declared at line 4, not in the scope of this use: it "
+      "is in another scope, in another kernel or in a block that has closed");
 
    check_error("error: an object declared twice",
       ".visible .entry a()\n{\n\t.shared .b8 x[8];\n\t.shared .b8 x[8];\n\tret;\n}\n",
@@ -994,28 +1261,6 @@ test_layouts(void)
    check_error("error: a label defined twice",
       ".visible .entry a()\n{\n$L1:\n\tret;\n$L1:\n\tret;\n}\n",
       "the label $L1 is defined twice");
-
-   check_error("error: a space too large for an array",
-      ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
-      "the shared space of 24000000000 bytes is too large for the kernel a: "
-      "the limit is 4294967295 bytes");
-
-   check_error_at("error: a space too large carries the line of the kernel",
-      ".visible .entry a()\n{\n\t.shared .b64 big[3000000000];\n\tret;\n}\n",
-      "the shared space of 24000000000 bytes is too large for the kernel a: "
-      "the limit is 4294967295 bytes", 4);
-
-   check_error_at("error: a module space too large carries the line of the object",
-      ".shared .b64 big[3000000000];\n"
-      ".visible .entry a()\n{\n\tret;\n}\n",
-      "the shared space of 24000000000 bytes is too large for the module: "
-      "the limit is 4294967295 bytes", 4);
-
-   check_error("error: a local space too large for a function",
-      ".func f()\n{\n\t.local .b64 big[3000000000];\n\tret;\n}\n"
-      ".visible .entry a()\n{\n\tret;\n}\n",
-      "the local space of 24000000000 bytes is too large for the function f: "
-      "the limit is 4294967295 bytes");
 
    check_error("error: a type that is not built for an object",
       ".visible .entry a()\n{\n\t.shared .b128 x[2];\n\tret;\n}\n",
@@ -1138,9 +1383,9 @@ test_workgroup_disagreement(void)
         "the kernel a names no work group size but the kernel b does: add "
         ".reqntid or .maxntid to a, or remove it from b", 8 },
       { ".visible .entry a() .maxntid 65536, 1, 1;\n{\n\tret;\n}\n",
-        "the .maxntid size 65536 of the kernel a is not between 1 and 65535", 4 },
+        "the .maxntid component x (65536) of the kernel a is not between 1 and 65535", 4 },
       { ".visible .entry a() .reqntid 1, 65536, 1;\n{\n\tret;\n}\n",
-        "the .reqntid size 65536 of the kernel a is not between 1 and 65535", 4 },
+        "the .reqntid component y (65536) of the kernel a is not between 1 and 65535", 4 },
       { ".visible .entry a() .maxntid 8, 4, 2; .reqntid 16, 4, 2;\n"
         "{\n\tret;\n}\n",
         "the .reqntid component x (16) of the kernel a is larger than its "
@@ -1198,8 +1443,8 @@ test_workgroup_zero(void)
       memset(&diag, 0, sizeof(diag));
       s = ptx_to_nir(ctx, m, &diag);
       check(!s && diag.line == 4 &&
-            !strcmp(diag.msg, "the .maxntid size 0 of the kernel a is not "
-                              "between 1 and 65535"),
+            !strcmp(diag.msg, "the .maxntid component y (0) of the kernel "
+                              "a is not between 1 and 65535"),
             "a maxntid of zero is refused", "got '%s' at line %u", diag.msg,
             diag.line);
 
@@ -1208,8 +1453,8 @@ test_workgroup_zero(void)
       memset(&diag, 0, sizeof(diag));
       s = ptx_to_nir(ctx, m, &diag);
       check(!s && diag.line == 4 &&
-            !strcmp(diag.msg, "the .reqntid size 0 of the kernel a is not "
-                              "between 1 and 65535"),
+            !strcmp(diag.msg, "the .reqntid component z (0) of the kernel "
+                              "a is not between 1 and 65535"),
             "a reqntid of zero is refused", "got '%s' at line %u", diag.msg,
             diag.line);
    }
@@ -1373,15 +1618,25 @@ test_lowering_launch_values(void)
    void *ctx = ralloc_context(NULL);
    struct ptx_diag diag;
    nir_shader *shader = lower_text(ctx, fixed, "k", &diag);
+   unsigned offsets[16];
+   unsigned n;
 
    check(shader != NULL, "lower: a fixed block lowers", "%s", diag.msg);
    if (shader) {
       /* The parameter and the grid (three values) come from the buffer; the
-       * block is a constant.
+       * block is a constant, so the block size is not read.
        */
-      check(count_intrinsic(shader, nir_intrinsic_ldc_nv) == 4,
-            "lower: a fixed block is a constant", "got %u reads",
-            count_intrinsic(shader, nir_intrinsic_ldc_nv));
+      n = ldc_offsets(shader, offsets, ARRAY_SIZE(offsets));
+      check(read_offset(offsets, n, PTX_CBUF_PARAMS) &&
+               read_offset(offsets, n, PTX_CBUF_NCTAID) &&
+               read_offset(offsets, n, PTX_CBUF_NCTAID + 4) &&
+               read_offset(offsets, n, PTX_CBUF_NCTAID + 8),
+            "lower: a fixed block reads the parameter and the grid", "%u",
+            n);
+      check(!read_offset(offsets, n, PTX_CBUF_NTID) &&
+               !read_offset(offsets, n, PTX_CBUF_NTID + 4) &&
+               !read_offset(offsets, n, PTX_CBUF_NTID + 8),
+            "lower: a fixed block is a constant", "%u", n);
    }
 
    /* A block that is set at launch is read from the buffer as well. */
@@ -1392,15 +1647,19 @@ test_lowering_launch_values(void)
                        "\tmov.u32 %r2, %nctaid.x;\n\tadd.u32 %r1, %r1, %r2;\n"
                        "\tst.global.u32 [%rd1], %r1;\n\tret;\n}\n",
                        "k", &diag);
-   check(shader != NULL && count_intrinsic(shader, nir_intrinsic_ldc_nv) == 7,
+   n = shader ? ldc_offsets(shader, offsets, ARRAY_SIZE(offsets)) : 0;
+   check(shader != NULL &&
+             read_offset(offsets, n, PTX_CBUF_NTID) &&
+             read_offset(offsets, n, PTX_CBUF_NTID + 4) &&
+             read_offset(offsets, n, PTX_CBUF_NTID + 8),
          "lower: a block set at launch is read from the buffer",
-         "got %u reads", shader ? count_intrinsic(shader, nir_intrinsic_ldc_nv) : 0);
+         "got %u reads", n);
    ralloc_free(ctx);
 }
 
 static void
-check_lower_error(const char *name, const char *body, const char *entry,
-                  const char *msg)
+check_lower_error_at(const char *name, const char *body, const char *entry,
+                     const char *msg, unsigned line)
 {
    void *ctx = ralloc_context(NULL);
    struct ptx_diag diag;
@@ -1409,7 +1668,21 @@ check_lower_error(const char *name, const char *body, const char *entry,
 
    check(shader == NULL && strstr(diag.msg, msg) != NULL, name,
          "expected '%s', got '%s'", msg, shader ? "a shader" : diag.msg);
+   check(shader == NULL && diag.line == line, name,
+         "expected the line %u, got %u", line, diag.line);
+   /* The builder reports the line of the statement, not the column of a
+    * word in it: the column is always 1.
+    */
+   check(shader == NULL && diag.col == 1, name, "expected the column 1, got %u",
+         diag.col);
    ralloc_free(ctx);
+}
+
+static void
+check_lower_error(const char *name, const char *body, const char *entry,
+                  const char *msg)
+{
+   check_lower_error_at(name, body, entry, msg, 0);
 }
 
 static void
@@ -1420,29 +1693,29 @@ test_lowering_errors(void)
    struct ptx_module *m;
    nir_shader *shader;
 
-   check_lower_error("lower error: a store to a parameter",
+   check_lower_error_at("lower error: a store to a parameter",
                      ".visible .entry k(.param .u32 p)\n{\n\t.reg .b32 %r<2>;\n"
                      "\tmov.u32 %r1, 1;\n\tst.param.u32 [p], %r1;\n\tret;\n}\n",
                      "k",
-                     "a store to the parameter space is not supported yet");
+                     "a store to the parameter space is not supported yet", 8);
 
-   check_lower_error("lower error: parameters beyond the buffer",
+   check_lower_error_at("lower error: parameters beyond the buffer",
                      ".visible .entry k(.param .align 1 .b8 p[40000])\n{\n"
                      "\tret;\n}\n",
-                     "k", "the parameters of the kernel k weigh 40000 bytes");
+                     "k", "the parameters of the kernel k weigh 40000 bytes", 4);
 
-   check_lower_error("lower error: parameters at the limit are taken",
+   check_lower_error_at("lower error: parameters at the limit are taken",
                      ".visible .entry k(.param .align 1 .b8 p[32765])\n{\n"
                      "\tret;\n}\n",
-                     "k", "weigh 32765 bytes: the limit is 32764");
+                     "k", "weigh 32765 bytes: the limit is 32764", 4);
 
-   check_lower_error("lower error: a kernel that is not in the module",
+   check_lower_error_at("lower error: a kernel that is not in the module",
                      ".visible .entry k()\n{\n\tret;\n}\n", "nothing",
-                     "the module has no kernel named nothing");
+                     "the module has no kernel named nothing", 4);
 
-   check_lower_error("lower error: a builder error comes through",
+   check_lower_error_at("lower error: a builder error comes through",
                      ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n", "k",
-                     "the instruction vote is not supported yet");
+                     "the instruction vote is not supported yet", 6);
 
    /* A shader of two kernels is not what the lowering takes. */
    m = ptx_parse(ctx,
@@ -1454,10 +1727,10 @@ test_lowering_errors(void)
                         ".visible .entry b()\n{\n\tret;\n}\n"),
                  &diag);
    shader = m ? ptx_to_nir(ctx, m, &diag) : NULL;
-   check(shader != NULL && !ptx_nir_lower(shader, &diag) &&
+   check(shader != NULL && !ptx_nir_lower(shader, m, &diag) &&
             strstr(diag.msg, "the shader holds 2 kernels") != NULL,
          "lower error: two kernels", "got '%s'", diag.msg);
-   check(shader != NULL && !ptx_nir_lower(shader, NULL),
+   check(shader != NULL && !ptx_nir_lower(shader, NULL, NULL),
          "lower error: two kernels without a diagnostic", "");
 
    /* One kernel of two builds alone, and with its own sizes. */
@@ -1491,6 +1764,43 @@ test_write_file_failure(void)
          "write_file reports a path that cannot be opened", "");
 }
 
+/*
+ * The walk of the calls is bounded in depth: the calls may not be nested
+ * deeper than the inlining of the calls allows.  A chain of functions that
+ * calls itself is refused with the limit.
+ */
+static void
+test_call_depth(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   char *text;
+   unsigned i, n = 70;
+
+   /* f0 calls f1, f1 calls f2, and the kernel calls f0. */
+   text = ralloc_strdup(ctx, test_header);
+   for (i = 0; i < n; i++)
+      text = ralloc_asprintf(ctx, "%s.func f%u()\n{\n\tcall.uni f%u, ();\n"
+                             "\tret;\n}\n", text, i, i + 1);
+   text = ralloc_asprintf(ctx, "%s.visible .entry k()\n{\n\tcall.uni f0, ();\n"
+                         "\tret;\n}\n", text);
+
+   memset(&diag, 0, sizeof(diag));
+   check(ptx_to_nir(ctx, NULL, &diag) == NULL, "a null module is refused", "");
+
+   {
+      struct ptx_module *m = ptx_parse(ctx, text, strlen(text), &diag);
+      nir_shader *s = m ? ptx_to_nir(ctx, m, &diag) : NULL;
+
+      check(s == NULL && strstr(diag.msg, "is nested too deep: the limit is "
+                                  "64 calls") != NULL,
+            "a chain of calls that is too deep is refused", "got '%s'",
+            diag.msg);
+   }
+
+   ralloc_free(ctx);
+}
+
 int
 main(void)
 {
@@ -1512,9 +1822,12 @@ main(void)
       test_nested_scopes,
       test_guards,
       test_arith_semantics,
+      test_float_exact,
       test_arith_errors,
+      test_operand_types,
       test_sreg_defects,
       test_layouts,
+      test_spaces_and_alignments,
       test_scopes,
       test_workgroup_size,
       test_workgroup_disagreement,
@@ -1524,6 +1837,7 @@ main(void)
       test_lowering_memory,
       test_lowering_launch_values,
       test_lowering_errors,
+      test_call_depth,
       test_write_file_failure,
    };
    unsigned i;

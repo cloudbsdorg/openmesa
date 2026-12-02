@@ -444,25 +444,6 @@ test_atomics(void)
       { "atom.acq_rel.gpu.global.add.u32 %r1, [%rd1], %r2;",
         nir_intrinsic_global_atomic, nir_atomic_op_iadd, 2 },
    };
-   /* Each case is the instruction, a tab and the words of the refusal. */
-   static const char *const bad[] = {
-      "atom.global.inc.u32 %r1, [%rd1], %r2;" "\t" "is not supported yet",
-      "atom.global.dec.u32 %r1, [%rd1], %r2;" "\t" "is not supported yet",
-      "atom.global.min.f32 %r1, [%rd1], %r2;" "\t" "not supported on floats",
-      "atom.local.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
-      "atom.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
-      "atom.global.add.u16 %r1, [%rd1], %r2;" "\t" "works on 32 and 64 bits",
-      "atom.global.add %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
-      "atom.global.u32 %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
-      "atom.acquire.sys.global.add.u32 %r1, [%rd1], %r2;" "\t" "with an acquire or a release is not supported",
-      "atom.release.sys.global.add.u32 %r1, [%rd1], %r2;" "\t" "with an acquire or a release is not supported",
-      "atom.global.add.u32 %r1, [%rd1];" "\t" "takes 3 operands, not 2",
-      "atom.global.cas.b32 %r1, [%rd1], %r2;" "\t" "takes 4 operands, not 3",
-      "atom.global.add.u32 [%rd1], %r1, %r2;" "\t" "is not a register",
-      "atom.global.add.u32 %r1, %rd1, %r2;" "\t" "does not name an address",
-      "atom.global.add.v2.u32 %r1, [%rd1], %r2;" "\t" "v2",
-      "red.global.add.u32 %r1, [%rd1], %r2;" "\t" "takes 2 operands, not 3",
-   };
    unsigned i;
 
    for (i = 0; i < ARRAY_SIZE(ok); i++) {
@@ -484,6 +465,34 @@ test_atomics(void)
       ralloc_free(ctx);
    }
 
+}
+
+
+/* The forms of the atomics the builder refuses. */
+static void
+test_atomic_refusals(void)
+{
+   /* Each case is the instruction, a tab and the words of the refusal. */
+   static const char *const bad[] = {
+      "atom.global.inc.u32 %r1, [%rd1], %r2;" "\t" "is not supported yet",
+      "atom.global.dec.u32 %r1, [%rd1], %r2;" "\t" "is not supported yet",
+      "atom.global.min.f32 %r1, [%rd1], %r2;" "\t" "not supported on floats",
+      "atom.local.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
+      "atom.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
+      "atom.global.add.u16 %r1, [%rd1], %r2;" "\t" "works on 32 and 64 bits",
+      "atom.global.add %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
+      "atom.global.u32 %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
+      "atom.acquire.sys.global.add.u32 %r1, [%rd1], %r2;" "\t" "with an acquire or a release is not supported",
+      "atom.release.sys.global.add.u32 %r1, [%rd1], %r2;" "\t" "with an acquire or a release is not supported",
+      "atom.global.add.u32 %r1, [%rd1];" "\t" "takes 3 operands, not 2",
+      "atom.global.cas.b32 %r1, [%rd1], %r2;" "\t" "takes 4 operands, not 3",
+      "atom.global.add.u32 [%rd1], %r1, %r2;" "\t" "is not a register",
+      "atom.global.add.u32 %r1, %rd1, %r2;" "\t" "does not name an address",
+      "atom.global.add.v2.u32 %r1, [%rd1], %r2;" "\t" "v2",
+      "red.global.add.u32 %r1, [%rd1], %r2;" "\t" "takes 2 operands, not 3",
+   };
+   unsigned i;
+
    for (i = 0; i < ARRAY_SIZE(bad); i++) {
       const char *tab = strchr(bad[i], '\t');
       char *insn = ralloc_strndup(NULL, bad[i], tab - bad[i]);
@@ -496,8 +505,7 @@ test_atomics(void)
       refused(name, body, "k", tab + 1);
       ralloc_free(body);
       ralloc_free(insn);
-   }
-}
+   }}
 
 /* ---- shuffles ----------------------------------------------------------- */
 
@@ -570,6 +578,13 @@ test_shfl(void)
    check(bad == 0, "shfl source lanes follow the ISA in every mode", "%u of %u "
          "cases are wrong", bad, n);
 
+}
+
+
+/* The forms of the shuffle the builder refuses. */
+static void
+test_shfl_refusals(void)
+{
    refused("shfl without a mode is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
            "\tshfl.sync.b32 %r2, %r1, 1, 31, -1;\n\tret;\n}\n", "k",
@@ -1126,6 +1141,10 @@ test_fma(void)
            "the modifier rp of the instruction fma is not supported yet");
    refused("fma without a rounding mode is refused", ralloc_asprintf(ctx, fmt,
            "fma.f32 %r4, %r1, %r2, %r3;"), "k", "fma needs a rounding mode");
+   refused("mad.f32 without a rounding mode is refused", ralloc_asprintf(ctx, fmt,
+           "mad.f32 %r4, %r1, %r2, %r3;"), "k", "mad needs a rounding mode");
+   refused("mad.f64 without a rounding mode is refused", ralloc_asprintf(ctx, fmt64,
+           "mad.f64 %rd5, %rd2, %rd3, %rd4;"), "k", "mad needs a rounding mode");
    refused("fma.rn.ftz.f64 is refused", ralloc_asprintf(ctx, fmt64,
            "fma.rn.ftz.f64 %rd5, %rd2, %rd3, %rd4;"), "k",
            "the modifier ftz of the instruction fma needs the type f32");
@@ -1191,6 +1210,119 @@ test_fma_fused_numeric(void)
       }
       ralloc_free(ctx);
    }
+}
+
+/* ---- the values of mad.hi and of .sat ------------------------------------ */
+
+/*
+ * The value that a kernel computes: the NIR of the kernel is built and the
+ * evaluator of this file walks it.  bad says whether the evaluator could
+ * not compute the value.
+ */
+static uint32_t
+value_of(void *ctx, const char *body, bool *bad)
+{
+   struct ptx_diag diag;
+   nir_shader *s = lower_full(ctx, body, "k", NULL, &diag);
+   struct ev e = { 0 };
+   nir_intrinsic_instr *st;
+   uint32_t got = 0;
+
+   *bad = true;
+   if (!s)
+      return 0;
+
+   st = find_intr(s, nir_intrinsic_store_global, 0);
+   if (!st)
+      return 0;
+
+   got = (uint32_t)ev_def(&e, st->src[0].ssa);
+   *bad = e.bad;
+   return got;
+}
+
+/* One case of a value test: the text of the kernel, the value it computes
+ * and what the case is about.
+ */
+struct value_case {
+   const char *text;
+   uint32_t want;
+   const char *what;
+};
+
+/* The value of every case, and the check of each of them. */
+static void
+check_values(void *ctx, const char *fmt, const struct value_case *cases,
+             unsigned n)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++) {
+      bool bad = true;
+      uint32_t got = value_of(ctx, ralloc_asprintf(ctx, fmt, cases[i].text),
+                              &bad);
+
+      check(!bad && got == cases[i].want, cases[i].what,
+            "got %08x, want %08x (bad %d)", got, cases[i].want, bad);
+   }
+}
+
+/*
+ * The high half of the product, and the add of mad to it.  The ISA says
+ * that mad.hi is the high half of the product plus c: the value of
+ * 0x00010000 * 0x00010000 is 0x1_0000_0000, whose high half is one, and
+ * mad adds c to it.
+ */
+static void
+test_mad_hi_values(void)
+{
+   static const char fmt[] =
+      ".visible .entry k(.param .u64 p)\n{\n"
+      "\t.reg .b64 %%rd<3>;\n\t.reg .b32 %%r<4>;\n"
+      "\tld.param.u64 %%rd0, [p];\n\tcvta.to.global.u64 %%rd1, %%rd0;\n"
+      "\t%s\n\tst.global.u32 [%%rd1], %%r1;\n\tret;\n}\n";
+   static const struct value_case cases[] = {
+      { "mad.hi.s32 %r1, 0x00010000, 0x00010000, 1;", 2,
+        "mad.hi.s32: the high half of the product plus one" },
+      { "mad.hi.u32 %r1, 0x00010000, 0x00010000, 1;", 2,
+        "mad.hi.u32: the high half of the product plus one" },
+      { "mad.hi.s32 %r1, 0xffff0000, 0xffff0000, 0;", 1,
+        "mad.hi.s32: the high half of a negative product" },
+      { "mul.hi.s32 %r1, 0x00010000, 0x00010000;", 1,
+        "mul.hi.s32: the high half of the product" },
+   };
+   void *ctx = ralloc_context(NULL);
+
+   check_values(ctx, fmt, cases, ARRAY_SIZE(cases));
+
+   ralloc_free(ctx);
+}
+
+/*
+ * The .sat of the ISA: the clamp of a float to the range [0.0, 1.0], with
+ * a NaN becoming +0.0.  The value is the one the ISA asks for.
+ */
+static void
+test_sat_values(void)
+{
+   static const char fmt[] =
+      ".visible .entry k(.param .u64 p)\n{\n"
+      "\t.reg .b64 %%rd<3>;\n\t.reg .f32 %%f<4>;\n"
+      "\tld.param.u64 %%rd0, [p];\n\tcvta.to.global.u64 %%rd1, %%rd0;\n"
+      "\tmov.f32 %%f1, 0f%s;\n"
+      "\tmad.rn.sat.f32 %%f2, %%f1, 0f00000000, %%f1;\n"
+      "\tst.global.f32 [%%rd1], %%f2;\n\tret;\n}\n";
+   static const struct value_case cases[] = {
+      { "c0a00000", 0x00000000, ".sat: -5.0 becomes 0.0" },
+      { "40000000", 0x3f800000, ".sat: 2.0 becomes 1.0" },
+      { "3f000000", 0x3f000000, ".sat: 0.5 stays 0.5" },
+      { "7fc00000", 0x00000000, ".sat: a NaN becomes 0.0" },
+   };
+   void *ctx = ralloc_context(NULL);
+
+   check_values(ctx, fmt, cases, ARRAY_SIZE(cases));
+
+   ralloc_free(ctx);
 }
 
 /* ---- calls -------------------------------------------------------------- */
@@ -1299,6 +1431,19 @@ test_calls(void)
    s = accepted(ctx, "a guarded call with an array argument lowers", body, "k");
    check(s && s->scratch_size == 12, "an array argument takes its bytes",
          "scratch_size %u", s ? s->scratch_size : 0);
+
+   ralloc_free(ctx);
+}
+
+
+/* The shared and local objects of a called function sit beside the kernel's. */
+static void
+test_call_spaces(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   char *body;
+   nir_shader *s;
 
    /* The shared and local objects of a function sit beside the kernel's. */
    body = ralloc_asprintf(
@@ -1629,14 +1774,19 @@ main(void)
    test_barriers();
    test_fences();
    test_atomics();
+   test_atomic_refusals();
    test_shfl();
+   test_shfl_refusals();
    test_shifts();
    test_logic();
    test_div();
    test_div_forms();
    test_fma();
    test_fma_fused_numeric();
+   test_mad_hi_values();
+   test_sat_values();
    test_calls();
+   test_call_spaces();
    test_call_errors();
    test_call_arg_errors();
    test_dynamic_shared();

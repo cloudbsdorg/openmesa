@@ -54,7 +54,7 @@
 #include "util/u_math.h"
 #include "util/u_string.h"
 
-#include <assert.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -66,6 +66,15 @@ enum ptx_nir_space {
    PTX_NIR_LOCAL,
    PTX_NIR_NSPACES,
 };
+
+/*
+ * The largest space the builder lays out.  The size of a space is the
+ * length of the array of the variable that holds it, and NIR keeps that
+ * length in a signed int: a space of more than INT_MAX bytes cannot be
+ * described, and the compiler must refuse it rather than build a variable
+ * of a negative length.
+ */
+#define PTX_NIR_MAX_SPACE_BYTES INT_MAX
 
 /* One state space: the variable that holds it and its layout. */
 struct ptx_nir_arena {
@@ -79,12 +88,14 @@ struct ptx_nir_ty {
    unsigned bits;
    bool is_float;
    bool is_signed;
+   enum ptx_type type; /* the type the name of the type gave */
 };
 
 /* One register of the function being built. */
 struct ptx_nir_reg {
    nir_variable *var;
    struct ptx_nir_ty ty;
+   enum ptx_type type; /* the type the declaration named */
 };
 
 /* One object of the module: a shared or a local array. */
@@ -140,6 +151,20 @@ struct ptx_nir_ctx {
 
    /* The scope of every block of a function: the statement to its scope. */
    struct hash_table *scope_of;
+
+   /*
+    * CloudBSD fork: the line of the declaration of every name of the
+    * module: the name to the line of its first declaration.  A name that is
+    * used where it is not in scope is declared somewhere else, and this
+    * table says where, so that the diagnostic can name it.
+    */
+   struct hash_table *declared;
+
+   /*
+    * CloudBSD fork: the index of every function of the module: the name to
+    * its index.  The walk of the calls looks the callees up in it.
+    */
+   struct hash_table *funcs_by_name;
 
    /* The scope of the statement being built. */
    const struct ptx_nir_scope *scope;
@@ -200,7 +225,7 @@ static bool lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 static bool decl_geometry(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
                           unsigned line, const char *what, uint64_t *size,
                           unsigned *align);
-static int find_func(const struct ptx_module *module, const char *name);
+static int find_func(struct ptx_nir_ctx *ctx, const char *name);
 static bool parse_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                        struct ptx_nir_call *call);
 
@@ -232,6 +257,7 @@ ty_of_ptx_type(enum ptx_type type, struct ptx_nir_ty *ty)
    ty->bits = 0;
    ty->is_float = false;
    ty->is_signed = false;
+   ty->type = type;
 
    switch (type) {
    case PTX_TYPE_B8:
@@ -434,6 +460,30 @@ scope_find(const struct ptx_nir_scope *scope, const char *name)
    return NULL;
 }
 
+/*
+ * Remember where a name is declared: the line of its first declaration.
+ * The table is the whole module, so that a name used where it is not in
+ * scope can be named with the place it is declared.
+ */
+static void
+remember_decl(struct ptx_nir_ctx *ctx, const char *name, unsigned line)
+{
+   if (hash_find(ctx->declared, name))
+      return;
+
+   _mesa_hash_table_insert(ctx->declared, name,
+                           (void *)(uintptr_t)(line + 1));
+}
+
+/* The line of the declaration of a name, or 0 when it has none. */
+static unsigned
+declared_line(struct ptx_nir_ctx *ctx, const char *name)
+{
+   void *data = hash_find(ctx->declared, name);
+
+   return data ? (unsigned)(uintptr_t)data - 1 : 0;
+}
+
 /* The offset of a symbol in the space it lives in. */
 static bool
 symbol_offset(struct ptx_nir_ctx *ctx, const char *name, uint64_t *offset)
@@ -556,11 +606,53 @@ sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line)
    return nir_channel(&ctx->b, sreg->load(&ctx->b), comp);
 }
 
+/*
+ * Can a register of the declared type hold a value of the type of an
+ * instruction?  A register of an untyped bit vector (the .b types) holds a
+ * value of any kind of that width: the PTX of the NVPTX back-end declares
+ * the float values of a kernel that way (see the corpus of the test).  A
+ * register of a float type holds a float and nothing else, and a register
+ * of an integer type holds an integer.
+ */
+static bool
+reg_holds_ty(const struct ptx_nir_reg *reg, const struct ptx_nir_ty *ty)
+{
+   if (reg->ty.bits != ty->bits)
+      return false;
+
+   /*
+    * An instruction of an untyped bit type (mov.b32, and.b32) moves the bits
+    * of a register of any type of that width: mov.b32 %r1, %f1 is the way
+    * PTX reads the bits of a float.
+    */
+   switch (ty->type) {
+   case PTX_TYPE_B8:
+   case PTX_TYPE_B16:
+   case PTX_TYPE_B32:
+   case PTX_TYPE_B64:
+      return true;
+   default:
+      break;
+   }
+
+   switch (reg->type) {
+   case PTX_TYPE_B8:
+   case PTX_TYPE_B16:
+   case PTX_TYPE_B32:
+   case PTX_TYPE_B64:
+      return true;
+   default:
+      return reg->ty.is_float == ty->is_float;
+   }
+}
+
 /* The value of an operand. */
 static nir_def *
 operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
-              const struct ptx_nir_ty *ty, unsigned line)
+              const struct ptx_nir_ty *ty, const struct ptx_insn *insn)
 {
+   unsigned line = insn->line;
+
    switch (op->kind) {
    case PTX_OPERAND_REG: {
       struct ptx_nir_reg *reg = find_reg(ctx, op->name);
@@ -569,6 +661,21 @@ operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
          fail(ctx, line, "the register %s is not declared", op->name);
          return NULL;
       }
+
+      /*
+       * The ISA says that the operands of an instruction have the type of
+       * the instruction.  NIR checks the size of a value but not whether it
+       * is a float or an integer, so the builder checks it: a float
+       * operation on an integer register would add the bit patterns as if
+       * they were floats.
+       */
+      if (!reg_holds_ty(reg, ty)) {
+         fail(ctx, line, "the register %s is a %s: the instruction %s needs "
+               "the type %s", op->name, ptx_type_name(reg->type),
+               insn->opcode, ptx_type_name(ty->type));
+         return NULL;
+      }
+
       return nir_load_var(&ctx->b, reg->var);
    }
 
@@ -598,7 +705,21 @@ operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
       uint64_t offset;
 
       if (!symbol_offset(ctx, op->name, &offset)) {
-         fail(ctx, line, "the symbol %s is not declared", op->name);
+         unsigned dline = declared_line(ctx, op->name);
+
+         /*
+          * CloudBSD fork: a name that is declared somewhere else is not
+          * missing: it is in another scope, in another kernel, or in a block
+          * that has closed.  The diagnostic says where it is declared, so
+          * that the reader does not look for a name that is there.
+          */
+         if (dline) {
+            fail(ctx, line, "the symbol %s is declared at line %u, not in "
+                  "the scope of this use: it is in another scope, in another "
+                  "kernel or in a block that has closed", op->name, dline);
+         } else {
+            fail(ctx, line, "the symbol %s is not declared", op->name);
+         }
          return NULL;
       }
       return nir_imm_intN_t(&ctx->b, offset, 64);
@@ -613,10 +734,10 @@ operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
 /* The address of an address operand: its base and its offset. */
 static nir_def *
 address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
-              unsigned line)
+              const struct ptx_insn *insn)
 {
-   struct ptx_nir_ty ty = { 64, false, false };
-   nir_def *base = operand_value(ctx, op->base, &ty, line);
+   struct ptx_nir_ty ty = { 64, false, false, PTX_TYPE_B64 };
+   nir_def *base = operand_value(ctx, op->base, &ty, insn);
 
    if (!base)
       return NULL;
@@ -781,7 +902,7 @@ lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!check_form(ctx, insn, 2, true) || !ty_of_insn(ctx, insn, &ty))
       return false;
 
-   value = operand_value(ctx, &insn->operands[1], &ty, insn->line);
+   value = operand_value(ctx, &insn->operands[1], &ty, insn);
    if (!value)
       return false;
 
@@ -977,15 +1098,22 @@ div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
 }
 
 /*
- * The float forms of mad and fma.  fma is a float operation of 32 or 64 bits
- * and the ISA requires a rounding mode on it.  Only .rn can be built: NIR has
- * no rounding mode on one operation, so .rz, .rm and .rp are refused by
- * refuse_modifiers, never rounded to nearest.  .ftz and .sat are the forms
- * of f32 only.
+ * The float forms of mad and fma.  Both are float operations of 32 or 64
+ * bits and the ISA requires a rounding mode on them.  Only .rn can be
+ * built: NIR has no rounding mode on one operation, so .rz, .rm and .rp are
+ * refused by refuse_modifiers, never rounded to nearest.  .ftz and .sat are
+ * the forms of f32 only.
+ *
+ * CloudBSD fork: the ISA gives mad a rounding mode of its own, .rn alone
+ * (mad.rnd).  Without it the product is rounded to the precision of the
+ * type before the addition, which is two roundings, and NIR has no
+ * operation that rounds twice: mad.rn is the fused one, the same as
+ * fma.rn.  A mad of floats without .rn is therefore refused rather than
+ * built as the fused operation, which would round once.
  */
 static bool
-check_fma_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-               const struct ptx_nir_ty *ty)
+check_fmad_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                const struct ptx_nir_ty *ty)
 {
    bool is_fma = !strcmp(insn->opcode, "fma");
    static const char *const f32_only[] = { "ftz", "sat" };
@@ -1002,6 +1130,21 @@ check_fma_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                             "only .rn is supported",
            ty->bits == 64 ? "f64" : "f32");
       return false;
+   }
+
+   if (!is_fma && ty->is_float) {
+      if (ty->bits != 32 && ty->bits != 64) {
+         fail(ctx, insn->line, "the instruction mad is supported for f32 and "
+                               "f64 only");
+         return false;
+      }
+
+      if (!has_modifier(insn, "rn")) {
+         fail(ctx, insn->line, "mad needs a rounding mode: write mad.rn.%s; "
+                               "only .rn is supported",
+              ty->bits == 64 ? "f64" : "f32");
+         return false;
+      }
    }
 
    for (i = 0; i < ARRAY_SIZE(f32_only); i++) {
@@ -1034,7 +1177,17 @@ mad_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    uint32_t saved = ctx->b.fp_math_ctrl;
    nir_def *r;
 
-   if (fp_mad && has_modifier(insn, "rn"))
+   /*
+    * CloudBSD fork: the float arithmetic of PTX is IEEE.  Every operation is
+    * rounded once, to nearest even, and it is neither reassociated nor
+    * contracted: the ISA says so of add, sub and mul, and a fused mad is
+    * rounded once as well.  NIR reassociates the float arithmetic that is
+    * not marked exact (the algebraic pass of NIR rewrites
+    * fadd(fmul(a,b), fmul(a,c)) into fmul(a, fadd(b,c))), so every float
+    * operation the builder makes is marked exact.  The division does the
+    * same with nir_fp_no_fast_math.
+    */
+   if (ty->is_float)
       ctx->b.fp_math_ctrl |= nir_fp_exact;
    if (ftz) {
       a = flush_denormal(ctx, a);
@@ -1062,7 +1215,7 @@ check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return check_form(ctx, insn, op->is_mad ? 4 : 3, true) &&
           refuse_modifiers(ctx, insn, float_mad) &&
           ty_of_insn(ctx, insn, ty) && check_arith_form(ctx, insn, op, ty) &&
-          (!op->is_mad || check_fma_form(ctx, insn, ty));
+          (!op->is_mad || check_fmad_form(ctx, insn, ty));
 }
 
 /* The arithmetic of the module: add, sub, mul, mad, fma, div and rem. */
@@ -1094,13 +1247,13 @@ lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (wide)
       src_ty.bits = 32;
 
-   a = operand_value(ctx, &insn->operands[1], &src_ty, insn->line);
-   b = operand_value(ctx, &insn->operands[2], &src_ty, insn->line);
+   a = operand_value(ctx, &insn->operands[1], &src_ty, insn);
+   b = operand_value(ctx, &insn->operands[2], &src_ty, insn);
    if (!a || !b)
       return false;
 
    if (op->is_mad) {
-      c = operand_value(ctx, &insn->operands[3], &src_ty, insn->line);
+      c = operand_value(ctx, &insn->operands[3], &src_ty, insn);
       if (!c)
          return false;
    }
@@ -1148,10 +1301,10 @@ lower_bitwise(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
-   x = operand_value(ctx, &insn->operands[1], &ty, insn->line);
+   x = operand_value(ctx, &insn->operands[1], &ty, insn);
    if (!is_not)
       y = operand_value(ctx, &insn->operands[2], is_shift ? &cnt_ty : &ty,
-                        insn->line);
+                        insn);
    if (!x || (!is_not && !y))
       return false;
 
@@ -1273,8 +1426,8 @@ lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!op)
       return false;
 
-   a = operand_value(ctx, &insn->operands[1], &ty, insn->line);
-   b = operand_value(ctx, &insn->operands[2], &ty, insn->line);
+   a = operand_value(ctx, &insn->operands[1], &ty, insn);
+   b = operand_value(ctx, &insn->operands[2], &ty, insn);
    if (!a || !b)
       return false;
 
@@ -1352,11 +1505,23 @@ lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
-   value = operand_value(ctx, &insn->operands[1], &src, insn->line);
+   value = operand_value(ctx, &insn->operands[1], &src, insn);
    if (!value)
       return false;
 
-   r = convert_value(ctx, value, &src, &dst);
+   /*
+    * CloudBSD fork: a conversion that touches a float is exact too: the
+    * value of a float must not change under a pass of NIR.
+    */
+   if (src.is_float || dst.is_float) {
+      uint32_t saved = ctx->b.fp_math_ctrl;
+
+      ctx->b.fp_math_ctrl |= nir_fp_exact;
+      r = convert_value(ctx, value, &src, &dst);
+      ctx->b.fp_math_ctrl = saved;
+   } else {
+      r = convert_value(ctx, value, &src, &dst);
+   }
 
    return store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }
@@ -1431,7 +1596,7 @@ lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
        param_object(ctx, insn->operands[addr_operand].base))
       space = PTX_NIR_LOCAL;
 
-   addr = address_value(ctx, &insn->operands[addr_operand], insn->line);
+   addr = address_value(ctx, &insn->operands[addr_operand], insn);
    if (!addr)
       return false;
 
@@ -1440,9 +1605,21 @@ lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return store_to_reg(ctx, insn->operands[0].name, value, insn->line);
    }
 
-   value = operand_value(ctx, &insn->operands[1], &ty, insn->line);
+   value = operand_value(ctx, &insn->operands[1], &ty, insn);
    if (!value)
       return false;
+
+   /*
+    * CloudBSD fork: the parameters of a kernel are the ones of the launch:
+    * they are read only.  The builder refuses the store with the line of
+    * the instruction, which the lowering cannot give: the NIR it lowers
+    * does not carry the line of the statement it came from.
+    */
+   if (space == PTX_NIR_PARAM) {
+      fail(ctx, insn->line, "a store to the parameter space is not supported "
+                            "yet");
+      return false;
+   }
 
    nir_store_deref(&ctx->b, deref_of_address(ctx, space, addr, &ty), value, 1);
    return true;
@@ -1475,9 +1652,15 @@ wg_sizes(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
    for (j = 0; j < 3; j++) {
       out[j] = j < n ? values[j] : 1;
       if (out[j] == 0 || out[j] > PTX_NIR_MAX_WG_COMPONENT) {
-         fail(ctx, func->line, "the %s size %u of the kernel %s is not between "
-                               "1 and %u", directive, out[j], func->name,
-              PTX_NIR_MAX_WG_COMPONENT);
+         /*
+          * CloudBSD fork: the message names the component, as the message
+          * of the .reqntid that is larger than the .maxntid does: the
+          * reader must not count the components to find the one that is
+          * wrong.
+          */
+         fail(ctx, func->line, "the %s component %c (%u) of the kernel %s is "
+                               "not between 1 and %u", directive, "xyz"[j],
+              out[j], func->name, PTX_NIR_MAX_WG_COMPONENT);
          return false;
       }
    }
@@ -1765,12 +1948,12 @@ lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!check_form(ctx, insn, 5, true))
       return false;
 
-   a = operand_value(ctx, &insn->operands[1], &ty32, insn->line);
-   delta = operand_value(ctx, &insn->operands[2], &ty32, insn->line);
-   c = operand_value(ctx, &insn->operands[3], &ty32, insn->line);
+   a = operand_value(ctx, &insn->operands[1], &ty32, insn);
+   delta = operand_value(ctx, &insn->operands[2], &ty32, insn);
+   c = operand_value(ctx, &insn->operands[3], &ty32, insn);
    /* The member mask is read and not used. */
    if (!a || !delta || !c ||
-       !operand_value(ctx, &insn->operands[4], &ty32, insn->line))
+       !operand_value(ctx, &insn->operands[4], &ty32, insn))
       return false;
 
    lane = lane_id(ctx);
@@ -1965,10 +2148,10 @@ lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!check_atom_operands(ctx, insn, &a, is_red, nsrc))
       return false;
 
-   addr = address_value(ctx, &insn->operands[first], insn->line);
-   value = operand_value(ctx, &insn->operands[first + 1], &a.ty, insn->line);
+   addr = address_value(ctx, &insn->operands[first], insn);
+   value = operand_value(ctx, &insn->operands[first + 1], &a.ty, insn);
    if (nsrc == 2)
-      cmp = operand_value(ctx, &insn->operands[first + 2], &a.ty, insn->line);
+      cmp = operand_value(ctx, &insn->operands[first + 2], &a.ty, insn);
    if (!addr || !value || (nsrc == 2 && !cmp))
       return false;
 
@@ -2181,6 +2364,7 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg = ralloc(ctx->mem_ctx, struct ptx_nir_reg);
       reg->var = var;
       reg->ty = ty;
+      reg->type = decl->type;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -2245,7 +2429,7 @@ count_flat(const struct ptx_stmt *stmts, unsigned nstmts)
    return n;
 }
 
-static void
+static bool
 flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
              unsigned nstmts, const struct ptx_nir_scope *scope,
              struct ptx_nir_flat *flat)
@@ -2256,8 +2440,23 @@ flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
       const struct ptx_stmt *stmt = &stmts[i];
 
       if (stmt->kind == PTX_STMT_SCOPE) {
-         flatten_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
-                      _mesa_hash_table_search(ctx->scope_of, stmt)->data, flat);
+         struct hash_entry *entry = _mesa_hash_table_search(ctx->scope_of,
+                                                            stmt);
+
+         /*
+          * CloudBSD fork: the scope of a block is known when the body is
+          * laid out.  A block whose scope is not known is a defect of the
+          * builder, and it must be a diagnostic and not a crash.
+          */
+         if (!entry || !entry->data) {
+            fail(ctx, stmt->line, "the scope of the block at line %u is not "
+                  "known", stmt->line);
+            return false;
+         }
+
+         if (!flatten_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
+                           entry->data, flat))
+            return false;
          continue;
       }
 
@@ -2266,6 +2465,8 @@ flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
          flat->stmts[flat->nstmts++] = stmt;
       }
    }
+
+   return true;
 }
 
 /* The labels of a body get a block each. */
@@ -2373,6 +2574,8 @@ lower_function_body(struct ptx_nir_ctx *ctx,
                               n ? n : 1);
    flat.nstmts = 0;
    flatten_body(ctx, func->stmts, func->nstmts, layout->scope, &flat);
+   if (ctx->failed)
+      return false;
 
    return make_labels(ctx, &flat) && lower_body(ctx, &flat);
 }
@@ -2496,7 +2699,7 @@ lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!parse_call(ctx, insn, &call))
       return false;
 
-   target = find_func(ctx->module, call.callee);
+   target = find_func(ctx, call.callee);
    if (target < 0 || !ctx->module->funcs[target].has_body) {
       fail(ctx, insn->line, "the function %s is not defined in the module",
            call.callee);
@@ -2640,6 +2843,18 @@ layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
          return false;
       }
       dynamic = true;
+
+      /*
+       * CloudBSD fork: the alignment that was written must be a power of
+       * two, as it is for the objects that have a size (ptx_decl_geometry):
+       * the natural alignment of the type must not hide a bad one.  The
+       * dynamic shared memory is aligned up to it at the end of the layout.
+       */
+      if (decl->align & (decl->align - 1)) {
+         fail(ctx, line, "the alignment %u of the object %s is not a power "
+                         "of two", decl->align, decl->name);
+         return false;
+      }
       align = MAX2(decl->align, (ty.bits + 7) / 8);
    } else if (!decl_geometry(ctx, decl, line, "object", &size, &align)) {
       return false;
@@ -2662,6 +2877,7 @@ layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
       sym->offset = take_room(&ctx->arenas[space], size, align);
    }
    _mesa_hash_table_insert(scope->symbols, decl->name, sym);
+   remember_decl(ctx, decl->name, line);
 
    return true;
 }
@@ -2778,8 +2994,24 @@ layout_params(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout)
 
       *offset = take_room(&ctx->arenas[PTX_NIR_PARAM], slots[i].size,
                           slots[i].align) ;
-      assert(*offset == slots[i].offset);
+
+      /*
+       * CloudBSD fork: the offset of the parameter must be the one the
+       * layout of the compiler gives, because that is the offset the launch
+       * puts the parameter at (ptx_launch.h).  A check that vanishes in a
+       * release build would let the kernel read the wrong parameter, so it
+       * is a diagnostic of the builder.
+       */
+      if (*offset != slots[i].offset) {
+         fail(ctx, func->params[i].line, "the parameter %s is at the offset "
+               "%llu and the layout says %llu", func->params[i].name,
+               (unsigned long long)*offset,
+               (unsigned long long)slots[i].offset);
+         return false;
+      }
+
       _mesa_hash_table_insert(layout->params, func->params[i].name, offset);
+      remember_decl(ctx, func->params[i].name, func->params[i].line);
    }
 
    return true;
@@ -2804,7 +3036,7 @@ check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
    unsigned s;
 
    for (s = 0; s < PTX_NIR_NSPACES; s++) {
-      if (s == PTX_NIR_GLOBAL || ctx->arenas[s].used <= UINT32_MAX)
+      if (s == PTX_NIR_GLOBAL || ctx->arenas[s].used <= PTX_NIR_MAX_SPACE_BYTES)
          continue;
 
       fail(ctx, line, "the %s space of %llu bytes is too large for %s %s: "
@@ -2812,25 +3044,26 @@ check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
            (unsigned long long)ctx->arenas[s].used,
            !owner ? "the" : owner->is_entry ? "the kernel" : "the function",
            owner ? owner->name : "module",
-           (unsigned long long)UINT32_MAX);
+           (unsigned long long)PTX_NIR_MAX_SPACE_BYTES);
       return false;
    }
 
    return true;
 }
 
-/* The index of the function of the name in the module, or -1. */
+/*
+ * The index of the function of the name in the module, or -1.
+ *
+ * CloudBSD fork: the names of the functions are in a hash table, so that the
+ * walk of the calls does not scan the functions of the module at every call:
+ * a module of many functions with many calls made the walk quadratic.
+ */
 static int
-find_func(const struct ptx_module *module, const char *name)
+find_func(struct ptx_nir_ctx *ctx, const char *name)
 {
-   unsigned i;
+   void *data = hash_find(ctx->funcs_by_name, name);
 
-   for (i = 0; i < module->nfuncs; i++) {
-      if (!strcmp(module->funcs[i].name, name))
-         return (int)i;
-   }
-
-   return -1;
+   return data ? (int)(uintptr_t)data - 1 : -1;
 }
 
 /*
@@ -2890,6 +3123,13 @@ enum ptx_nir_visit {
    VISIT_DONE,
 };
 
+/* The state of the walk of the call graph: the marks and the build order. */
+struct ptx_nir_walk {
+   enum ptx_nir_visit *visit;
+   unsigned *order;
+   unsigned *norder;
+};
+
 /*
  * Walk the calls of the statements of a function, depth first: the
  * functions it calls are marked in reach (the one that is called is placed
@@ -2897,12 +3137,18 @@ enum ptx_nir_visit {
  * a function that is being walked is recursion, which is refused.  A call of
  * a function that does not exist, has no body or is a kernel is refused here
  * too, with the line of the call.
+ *
+ * CloudBSD fork: the walk is bounded in depth: the calls may not be nested
+ * deeper than the inlining of the calls allows (PTX_NIR_MAX_CALL_DEPTH), so
+ * that the walk is bounded by design and not only by the size of the module.
  */
 static bool
 scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
-           unsigned fidx, enum ptx_nir_visit *visit, unsigned *order,
-           unsigned *norder, const struct ptx_stmt *stmts, unsigned nstmts)
+           unsigned fidx, struct ptx_nir_walk *walk,
+           const struct ptx_stmt *stmts, unsigned nstmts, unsigned depth)
 {
+   enum ptx_nir_visit *visit = walk->visit;
+
    unsigned i;
 
    for (i = 0; i < nstmts; i++) {
@@ -2911,8 +3157,8 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
       int target;
 
       if (stmt->kind == PTX_STMT_SCOPE) {
-         if (!scan_calls(ctx, module, fidx, visit, order, norder,
-                         stmt->u.scope.stmts, stmt->u.scope.nstmts))
+         if (!scan_calls(ctx, module, fidx, walk,
+                         stmt->u.scope.stmts, stmt->u.scope.nstmts, depth))
             return false;
          continue;
       }
@@ -2923,7 +3169,7 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
       if (!parse_call(ctx, &stmt->u.insn, &call))
          return false;
 
-      target = find_func(module, call.callee);
+      target = find_func(ctx, call.callee);
       if (target < 0) {
          fail(ctx, stmt->line, "the function %s is not defined in the module",
               call.callee);
@@ -2947,13 +3193,20 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
          return false;
       }
       if (visit[target] == VISIT_NEW) {
+         if (depth >= PTX_NIR_MAX_CALL_DEPTH) {
+            fail(ctx, stmt->line, "the call of %s is nested too deep: the "
+                                  "limit is %u calls", call.callee,
+                 PTX_NIR_MAX_CALL_DEPTH);
+            return false;
+         }
+
          visit[target] = VISIT_ACTIVE;
-         if (!scan_calls(ctx, module, target, visit, order, norder,
+         if (!scan_calls(ctx, module, target, walk,
                          module->funcs[target].stmts,
-                         module->funcs[target].nstmts))
+                         module->funcs[target].nstmts, depth + 1))
             return false;
          visit[target] = VISIT_DONE;
-         order[(*norder)++] = target;
+         walk->order[(*walk->norder)++] = target;
       }
    }
 
@@ -3002,6 +3255,7 @@ static bool
 scan_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
             enum ptx_nir_visit *visit, unsigned *order, unsigned *norder)
 {
+   struct ptx_nir_walk walk = { visit, order, norder };
    unsigned i;
 
    for (i = 0; i < module->nfuncs; i++) {
@@ -3012,8 +3266,7 @@ scan_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
          continue;
 
       visit[i] = VISIT_ACTIVE;
-      if (!scan_calls(ctx, module, i, visit, order, norder, func->stmts,
-                      func->nstmts))
+      if (!scan_calls(ctx, module, i, &walk, func->stmts, func->nstmts, 0))
          return false;
       visit[i] = VISIT_DONE;
    }
@@ -3024,8 +3277,8 @@ scan_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
          continue;
 
       visit[i] = VISIT_ACTIVE;
-      if (!scan_calls(ctx, module, i, visit, order, norder,
-                      module->funcs[i].stmts, module->funcs[i].nstmts))
+      if (!scan_calls(ctx, module, i, &walk, module->funcs[i].stmts,
+                      module->funcs[i].nstmts, 0))
          return false;
       visit[i] = VISIT_DONE;
       order[(*norder)++] = i;
@@ -3117,7 +3370,13 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
       return false;
 
    if (ctx->only_entry && ctx->nlayouts == norder) {
-      fail(ctx, 0, "the module has no kernel named %s", ctx->only_entry);
+      /*
+       * CloudBSD fork: the diagnostic names the line of the module, which is
+       * the line of its first function: the kernel that was asked for is not
+       * in the module, so there is no line of its own to name.
+       */
+      fail(ctx, module->nfuncs ? module->funcs[0].line : 0,
+           "the module has no kernel named %s", ctx->only_entry);
       return false;
    }
 
@@ -3136,7 +3395,8 @@ layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
  */
 static bool
 make_arena(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
-           const char *name, nir_variable_mode mode, bool runtime_size)
+           const char *name, nir_variable_mode mode, bool runtime_size,
+           unsigned line)
 {
    struct ptx_nir_arena *arena = &ctx->arenas[space];
    const struct glsl_type *type;
@@ -3146,8 +3406,21 @@ make_arena(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
    if (runtime_size) {
       type = glsl_array_type(glsl_uint8_t_type(), 0, 1);
    } else {
-      /* layout_module has refused a space beyond 32 bits already. */
-      assert(arena->used <= UINT32_MAX);
+      /*
+       * CloudBSD fork: the size of the space is the length of the array of
+       * the variable, and NIR keeps that length in a signed int.  The check
+       * of the room (check_room) has the owner of the space and the line of
+       * the declaration that took it; this one is the last word of the
+       * builder, and it must not vanish in a release build.
+       */
+      if (arena->used > PTX_NIR_MAX_SPACE_BYTES) {
+         fail(ctx, line, "the %s space of %llu bytes is too large: the limit "
+                         "is %llu bytes", ptx_nir_space_names[space],
+              (unsigned long long)arena->used,
+              (unsigned long long)PTX_NIR_MAX_SPACE_BYTES);
+         return false;
+      }
+
       type = glsl_array_type(glsl_uint8_t_type(),
                              arena->used ? (unsigned)arena->used : 1, 1);
    }
@@ -3226,6 +3499,31 @@ set_workgroup_size(struct ptx_nir_ctx *ctx)
 }
 
 /*
+ * The name of every function of the module, with its index: the walk of the
+ * calls looks the callees up in it, so that it does not scan the functions
+ * of the module at every call.
+ */
+static void
+build_funcs_by_name(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
+{
+   unsigned i;
+
+   /* the first function of a name wins, as the scan it replaces did */
+   for (i = 0; i < module->nfuncs; i++) {
+      if (!hash_find(ctx->funcs_by_name, module->funcs[i].name))
+         _mesa_hash_table_insert(ctx->funcs_by_name, module->funcs[i].name,
+                                 (void *)(uintptr_t)(i + 1));
+   }
+}
+
+/* The line of the module: the line of its first function. */
+static unsigned
+line_of_module(const struct ptx_module *module)
+{
+   return module && module->nfuncs ? module->funcs[0].line : 0;
+}
+
+/*
  * Build the NIR of a PTX module.
  *
  * See ptx_nir.h for what this returns and what it does with diag.
@@ -3246,7 +3544,7 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
               const struct ptx_nir_params *params, struct ptx_diag *diag)
 {
    struct ptx_nir_ctx ctx;
-   unsigned i;
+   unsigned i, line;
 
    memset(&ctx, 0, sizeof(ctx));
    ctx.mem_ctx = mem_ctx;
@@ -3256,6 +3554,11 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
    ctx.dyn_align = 1;
    ctx.symbols = scope_create(&ctx, NULL);
    ctx.scope_of = _mesa_pointer_hash_table_create(mem_ctx);
+   ctx.declared = _mesa_string_hash_table_create(mem_ctx);
+   ctx.funcs_by_name = _mesa_string_hash_table_create(mem_ctx);
+
+   /* The line of the module: the line of its first function. */
+   line = line_of_module(module);
 
    if (!module) {
       fail(&ctx, 0, "there is no module to build");
@@ -3268,6 +3571,9 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
       goto fail;
    }
 
+   /* The name of every function of the module, with its index. */
+   build_funcs_by_name(&ctx, module);
+
    if (!layout_module(&ctx, module))
       goto fail;
 
@@ -3275,10 +3581,14 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
                                   params && params->options ? params->options
                                                             : &ptx_nir_options);
 
-   if (!make_arena(&ctx, PTX_NIR_PARAM, "param", nir_var_mem_ssbo, false) ||
-       !make_arena(&ctx, PTX_NIR_GLOBAL, "global", nir_var_mem_global, true) ||
-       !make_arena(&ctx, PTX_NIR_SHARED, "shared", nir_var_mem_shared, false) ||
-       !make_arena(&ctx, PTX_NIR_LOCAL, "local", nir_var_shader_temp, false))
+   if (!make_arena(&ctx, PTX_NIR_PARAM, "param", nir_var_mem_ssbo, false,
+                    line) ||
+       !make_arena(&ctx, PTX_NIR_GLOBAL, "global", nir_var_mem_global, true,
+                    line) ||
+       !make_arena(&ctx, PTX_NIR_SHARED, "shared", nir_var_mem_shared, false,
+                    line) ||
+       !make_arena(&ctx, PTX_NIR_LOCAL, "local", nir_var_shader_temp, false,
+                    line))
       goto fail;
 
    for (i = 0; i < ctx.nlayouts; i++) {

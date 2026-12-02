@@ -103,17 +103,30 @@ The builder turns the tree of a module into NIR.  The model:
   `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
   (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
   The result of an operation has the width of the register it goes into.
-  `mul.hi` and `mad.hi` keep the high half of the product, `div` and `rem`
-  of integers truncate toward zero, and a float has no `rem`;
+  `mul.hi` keeps the high half of the product and `mad.hi` adds `c` to that
+  high half, `div` and `rem` of integers truncate toward zero, and a float
+  has no `rem`;
+- the float arithmetic is IEEE: every operation is rounded once, to nearest
+  even, and it is neither reassociated nor contracted, as the ISA says of
+  `add`, `sub` and `mul`.  Every float operation the builder makes is
+  therefore marked exact, so that a pass of NIR cannot change the value:
+  the algebraic pass of NIR rewrites `(a*b) + (a*c)` into `a*(b+c)` for an
+  operation that is not marked exact;
 - `fma` takes `.f32` and `.f64` and, as the ISA says, needs a rounding mode:
   `.rn` builds one fused `ffma`, marked exact so that no pass splits it into
   a multiply and an add.  `.rz`, `.rm` and `.rp` are refused (NIR has no
   rounding mode on one operation), `fma` without a mode is refused, and so
   are the integer, `f16`, `f16x2` and `bf16` forms (the builder has no
   half-float type).  On `f32`, `.ftz` flushes the denormals of the operands
-  and of the result and `.sat` saturates the result.  `mad.rn.f32` and
-  `mad.rn.f64` are fused in the same way; `mad` of floats without a mode
-  and `mad.f16` forms stay as before (no `f16` forms);
+  and of the result and `.sat` saturates the result.  The ISA defines
+  `.sat` on a float as the clamp to the range [0.0, 1.0], with a NaN
+  becoming +0.0, and that is what the builder builds (the NIR operation
+  `fsat`).  `mad.rn.f32` and `mad.rn.f64` are fused in the same way as
+  `fma.rn`: the ISA gives `mad` the rounding mode `.rn` alone (`mad.rnd`),
+  and without it the product is rounded to the precision of the type before
+  the addition, which is two roundings, so `mad` of floats without `.rn` is
+  refused.  The `f16` forms of `mad` are refused as well (the builder has no
+  half-float type);
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;
@@ -126,7 +139,24 @@ The builder turns the tree of a module into NIR.  The model:
   of a module must agree, or none of them names a size.  A component outside
   1 to 65535 is refused, with the line and the name of the kernel;
 - the name of an object is unique within its scope; blocks side by side may
-  declare the same name, and an inner block may shadow an outer one;
+  declare the same name, and an inner block may shadow an outer one.  A name
+  that is used where it is not in scope is not merely "not declared": the
+  diagnostic says where the name is declared, because it is in another
+  scope, in another kernel or in a block that has closed;
+- the type of a source register must be the type of the instruction: a float
+  operation on an integer register would add the bit patterns as if they
+  were floats, and NIR checks the size of a value but not whether it is a
+  float or an integer.  A register of an untyped bit vector (the `.b` types)
+  holds a value of any kind of that width, because the PTX of the NVPTX
+  back-end declares the float values of a kernel that way;
+- the alignment of a declaration must be a power of two, as the ISA says: the
+  room of an object is taken at that alignment, and the compiler rounds up
+  to it.  An alignment that is not a power of two is refused, with the line
+  of the declaration;
+- a state space holds at most 2147483647 bytes (2 GiB - 1): its size is the
+  length of the array that holds it, and NIR keeps that length in a signed
+  int.  A space that is larger is refused, with the limit and the line of
+  the declaration that took the room;
 - the errors: an instruction that is not supported yet, a register that is
   not declared, a state space that is not named, an address that is not an
   address, a comparison that is not supported or does not exist, a modifier
@@ -135,6 +165,16 @@ The builder turns the tree of a module into NIR.  The model:
   object, a special register or component that does not exist, a state
   space that is too large (with the limit), each with the line of the
   instruction.
+
+A diagnostic of the builder names the line of the statement it is about, and
+not the column of a word in it: the column of a diagnostic of the builder is
+always 1.  A diagnostic that is about the shape of the whole shader (a shader
+of more than one kernel) has no line, because there is no statement it is
+about.
+
+The calls may not be nested deeper than 64 calls, the limit of the inlining:
+the walk of the call graph is bounded in depth, and a chain of calls that is
+deeper is refused with the limit.
 
 ## What slice 2 does not cover yet
 
@@ -191,6 +231,14 @@ one kernel (`ptx_to_nir_ex` with `ptx_nir_params.entry`), to what NAK reads:
 - the registers: `nir_lower_vars_to_ssa` makes them SSA values with phis;
 - `%nctaid` and `%ntid` come from constant buffer 0 (`%ntid` is a constant
   for a kernel with `.reqntid`).
+
+The lowering takes the module the shader was built from as well: the NIR
+does not carry the line of the statement it came from, so the diagnostics of
+the lowering that are about the kernel (its parameters weigh too much, the
+shader holds more than one kernel) take the line of the kernel from the
+module.  The checks that are about one statement are made by the builder,
+which knows the line of the statement: a store to the parameter space is
+refused there, with the line of the store.
 
 The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c
 and the parameters of the kernel, laid out as its `.param` list says, at 0x20
