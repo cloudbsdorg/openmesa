@@ -99,12 +99,21 @@ The builder turns the tree of a module into NIR.  The model:
 - the registers of a function are NIR variables of the mode
   `nir_var_function_temp`.  They hold the value of the register until the
   next instruction writes to it;
-- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `div`, `rem`, `setp`,
+- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`, `setp`,
   `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
   (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
   The result of an operation has the width of the register it goes into.
   `mul.hi` and `mad.hi` keep the high half of the product, `div` and `rem`
   of integers truncate toward zero, and a float has no `rem`;
+- `fma` takes `.f32` and `.f64` and, as the ISA says, needs a rounding mode:
+  `.rn` builds one fused `ffma`, marked exact so that no pass splits it into
+  a multiply and an add.  `.rz`, `.rm` and `.rp` are refused (NIR has no
+  rounding mode on one operation), `fma` without a mode is refused, and so
+  are the integer, `f16`, `f16x2` and `bf16` forms (the builder has no
+  half-float type).  On `f32`, `.ftz` flushes the denormals of the operands
+  and of the result and `.sat` saturates the result.  `mad.rn.f32` and
+  `mad.rn.f64` are fused in the same way; `mad` of floats without a mode
+  and `mad.f16` forms stay as before (no `f16` forms);
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;
@@ -121,7 +130,7 @@ The builder turns the tree of a module into NIR.  The model:
 - the errors: an instruction that is not supported yet, a register that is
   not declared, a state space that is not named, an address that is not an
   address, a comparison that is not supported or does not exist, a modifier
-  the builder cannot honour (`.sat`, a rounding mode other than the default
+  the builder cannot honour (`.sat` outside `fma` and `mad` of `f32`, a rounding mode other than the default
   round to nearest, `.cc`), a wrong operand count, a duplicate label or
   object, a special register or component that does not exist, a state
   space that is too large (with the limit), each with the line of the
