@@ -13,9 +13,40 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 
+die() {
+	printf 'make.sh: %s\n' "$*" >&2
+	exit 1
+}
+
+# The value of a setting, with the characters that are not printable shown
+# as a question mark: a value is data and never shell source.
+show_value() {
+	printf '%s' "$1" | tr -c '[:print:]' '?'
+}
+
 nvrm_src=${MK_NVRM_SRC:-$HOME/work/gb10/nvidia-gb10-freebsd}
 work=${MK_WORK:-$top/cloudbsd-build}
 jobs=${MK_JOBS:-}
+# CloudBSD fork: the build needs LLVM 19.  Meson picks llvm-config23 when
+# both are installed and then cannot find LLVMSPIRVLib.  The llvm-config to
+# use is named in a meson native file; LLVM_CONFIG (or MK_LLVM_CONFIG)
+# overrides it.  The value comes from the environment, so it is never read
+# as shell source.  The name of the variable that supplied the value is
+# kept, so that every message names the control the user has to correct.
+#
+# A variable that is set is used, even when it is set to nothing: an empty
+# LLVM_CONFIG is a mistake of the user and is named as one, and not taken
+# for a variable that was never set.
+if [ "${LLVM_CONFIG+x}" = x ]; then
+	llvm_config=$LLVM_CONFIG
+	llvm_config_var=LLVM_CONFIG
+elif [ "${MK_LLVM_CONFIG+x}" = x ]; then
+	llvm_config=$MK_LLVM_CONFIG
+	llvm_config_var=MK_LLVM_CONFIG
+else
+	llvm_config=/usr/local/bin/llvm-config19
+	llvm_config_var=LLVM_CONFIG
+fi
 yes=0
 if [ "${MK_YES:-0}" = 1 ] || [ "${MK_ASSUME_YES:-0}" = 1 ]; then
 	yes=1
@@ -36,11 +67,93 @@ rust rust-bindgen-cli llvm19 libclc-llvm19 spirv-llvm-translator-llvm19 \
 spirv-tools glslang libdrm expat bison vulkan-headers vulkan-loader \
 vulkan-tools"
 TOOLS="git cc meson ninja rustc bindgen python3 pkg-config vulkaninfo"
-USAGE="usage: make.sh <preflight|install-deps|configure|build|test|no-nouveau|no-gallium-nouveau|no-host-visible-vram FILE|compute-faults-at-engine STATUS JSONL ERRLOG|clean>"
+# CloudBSD fork: one command per line, with a short description, so that no
+# command name is split when the terminal is eighty columns wide.
+USAGE="usage: make.sh <command>
+  preflight           report the tools that are missing
+  install-deps        install the packages the build needs (asks first)
+  configure           print the build options
+  configure-tree      set the Mesa build tree up with the chosen llvm-config
+  build               build libnvrm and NVK into WORK/prefix
+  test                run the tests on libnvrm's fake backend
+  no-nouveau          fail when a file names nouveau
+  no-gallium-nouveau  fail when the gallium nouveau sources are built
+  no-host-visible-vram FILE
+                      check a probe JSON Lines file for host-visible VRAM
+  compute-faults-at-engine STATUS JSONL ERRLOG
+                      check that the compute probe faulted at the engine
+  clean               remove the build directory"
 
-die() {
-	printf 'make.sh: %s\n' "$*" >&2
-	exit 1
+# Is the version the version of LLVM 19?
+#
+# Only "19.x" and "19.x.y" are accepted, with the x and the y digits: a
+# version that is empty, that is not a version at all ("19junk", "190")
+# or that could not be read is refused.
+is_llvm19_version() {
+	case $1 in
+	19.*) ;;
+	*) return 1 ;;
+	esac
+	rest=${1#19.}
+	minor=${rest%%.*}
+	case $minor in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	case $rest in
+	*.*)
+		patch=${rest#*.}
+		case $patch in
+		''|*[!0-9]*) return 1 ;;
+		esac
+		case $patch in
+		*.*) return 1 ;;
+		esac
+		;;
+	esac
+	return 0
+}
+
+# CloudBSD fork: the llvm-config that was chosen is named once, so that a
+# build says which one it uses and where the value came from.
+announced=0
+announce_llvm_config() {
+	[ "$announced" = 0 ] || return 0
+	announced=1
+	printf '%s\n' "llvm-config: $llvm_config (from $llvm_config_var)"
+}
+
+# CloudBSD fork: the llvm-config must be the path of an executable file.
+# A value that is not one is refused before anything is built.  Only the
+# commands that build Mesa need it: the command that installs LLVM 19,
+# the preflight, the usage and the clean must work without it.
+#
+# Every message says what to do next: the name of the variable that holds
+# the value and the value that is expected there.
+check_llvm_config() {
+	if [ -z "$llvm_config" ]; then
+		die "$llvm_config_var is set but empty; unset it or give a path"
+	fi
+	case $llvm_config in
+	/*) ;;
+	*) die "$llvm_config_var is not an absolute path: '$(show_value "$llvm_config")'; set $llvm_config_var=/absolute/path/to/llvm-config19" ;;
+	esac
+	[ -f "$llvm_config" ] ||
+		die "$llvm_config_var is not a file: '$(show_value "$llvm_config")'; choose an executable llvm-config and set $llvm_config_var=/absolute/path/to/executable/llvm-config19"
+	[ -x "$llvm_config" ] ||
+		die "$llvm_config_var is not executable: '$(show_value "$llvm_config")'; choose an executable llvm-config and set $llvm_config_var=/absolute/path/to/executable/llvm-config19"
+	if printf '%s' "$llvm_config" | grep -q "['\"]"; then
+		die "$llvm_config_var holds a quote: '$(show_value "$llvm_config")'; set $llvm_config_var to a single-line absolute path without quote characters"
+	fi
+	[ "$(printf '%s' "$llvm_config" | wc -l)" -eq 0 ] ||
+		die "$llvm_config_var holds a newline: '$(show_value "$llvm_config")'; set $llvm_config_var to a single-line absolute path without quote characters"
+	# CloudBSD fork: the build needs LLVM 19, because LLVMSPIRVLib comes
+	# from that installation.  A llvm-config of another version is
+	# refused with a message that says what is needed.
+	version=$("$llvm_config" --version 2>/dev/null) || version=''
+	if ! is_llvm19_version "$version"; then
+		die "$llvm_config_var is not LLVM 19: '$(show_value "$version")'; this build needs LLVM 19, so set $llvm_config_var to the llvm-config of an LLVM 19 installation"
+	fi
+	announce_llvm_config
 }
 
 # Builds and tests run as a normal user: the Python and meson scripts of the
@@ -75,6 +188,137 @@ mesa_dir() { printf '%s\n' "$work/mesa"; }
 icd_json() { printf '%s\n' "$work/prefix/share/vulkan/icd.d/nvk_nvrm_icd.$(arch_name).json"; }
 probe_bin() { printf '%s\n' "$work/probe/nvk-nvrm-probe"; }
 compute_bin() { printf '%s\n' "$work/probe/nvk-nvrm-compute"; }
+native_file() { printf '%s\n' "$work/native-llvm.ini"; }
+
+# CloudBSD fork: write the meson native file that names the llvm-config the
+# build must use.  Meson would otherwise take llvm-config23 and fail to find
+# LLVMSPIRVLib.  The file is written at every build, so that the build tree
+# always knows which llvm-config it was set up with.
+#
+# The file is written under a name of its own, made by mktemp inside the
+# build directory, and renamed into place: the name of a file that is being
+# written must not be predictable, and a reader of the build directory must
+# never see half a file.
+write_native_file() {
+	mkdir -p "$work"
+	tmp=$(mktemp "$work/native-llvm.ini.XXXXXX")
+	{
+		printf '%s\n' '[binaries]'
+		printf "llvm-config = '%s'\n" "$llvm_config"
+	} >"$tmp"
+	mv "$tmp" "$(native_file)"
+}
+
+# The native file the build tree was set up with.
+native_stamp() { printf '%s\n' "$work/mesa/.native-llvm.stamp"; }
+
+# CloudBSD fork: remember the native file the build tree was set up with.
+record_native_file() {
+	mkdir -p "$(mesa_dir)"
+	cp "$(native_file)" "$(native_stamp)"
+}
+
+# Did the native file change since the build tree was set up?
+native_file_changed() {
+	[ -f "$(native_stamp)" ] || return 0
+	! cmp -s "$(native_stamp)" "$(native_file)"
+}
+
+# CloudBSD fork: the pkg-config directory of the selected llvm-config comes
+# from that llvm-config, so that the package of the build and the llvm-config
+# of the build always belong to the same installation.
+#
+# The llvm-config is asked once, for its prefix and for its libdir, and the
+# values it gives are kept.  The candidates that are built from them are
+# the ones that are checked and the ones that the message of a failure
+# names, so that the check and the message cannot disagree.
+#
+# The candidates are:
+#   - <prefix>/libdata/pkgconfig, the directory of the packages of the
+#     LLVM prefix (LLVMSPIRVLib.pc and libclc.pc of the FreeBSD ports);
+#   - <libdir>/pkgconfig, the directory that an installation that keeps
+#     them next to the libraries uses.
+llvm_pkgconfig_query() {
+	pkg_prefix=$("$llvm_config" --prefix 2>/dev/null) || pkg_prefix=''
+	pkg_libdir=$("$llvm_config" --libdir 2>/dev/null) || pkg_libdir=''
+	pkg_candidates=
+	pkg_tried=
+	if [ -n "$pkg_prefix" ]; then
+		pkg_candidates="$pkg_candidates$pkg_prefix/libdata/pkgconfig
+"
+		pkg_tried="$pkg_tried --prefix => $pkg_prefix/libdata/pkgconfig
+"
+	else
+		pkg_tried="$pkg_tried --prefix => nothing came back
+"
+	fi
+	if [ -n "$pkg_libdir" ]; then
+		pkg_candidates="$pkg_candidates$pkg_libdir/pkgconfig
+"
+		pkg_tried="$pkg_tried --libdir => $pkg_libdir/pkgconfig
+"
+	else
+		pkg_tried="$pkg_tried --libdir => nothing came back
+"
+	fi
+}
+
+# The first candidate that is a directory.  Nothing is printed when no
+# candidate is a directory.
+llvm_pkgconfig_dir() {
+	printf '%s' "$pkg_candidates" | while IFS= read -r dir; do
+		[ -n "$dir" ] || continue
+		[ -d "$dir" ] || continue
+		printf '%s\n' "$dir"
+		break
+	done
+}
+
+# The .pc files the build needs from the selected installation.
+#
+# They come from the packages of the fork that install into the prefix of
+# the LLVM: spirv-llvm-translator-llvm19 and libclc-llvm19.
+REQUIRED_PKG_CONFIG="LLVMSPIRVLib libclc"
+
+# CloudBSD fork: the packages the build needs must come from the directory
+# of the selected installation.
+#
+# PKG_CONFIG_PATH is cleared and PKG_CONFIG_LIBDIR names the selected
+# directory alone, so that the package of another installation is never
+# found.  The file that is found must also be in that directory.
+check_required_pkgconfig() {
+	dir=$1
+	command -v pkg-config >/dev/null 2>&1 ||
+		die "pkg-config is not installed; install it (make install-deps) before the build"
+	for pkg in $REQUIRED_PKG_CONFIG; do
+		if ! PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$dir" \
+		    pkg-config --exists "$pkg" 2>/dev/null; then
+			die "the pkg-config file $pkg.pc is not in the directory of the $llvm_config_var '$llvm_config' ($dir); install the packages of the fork that provide it (spirv-llvm-translator-llvm19, libclc-llvm19) or select another llvm-config"
+		fi
+		found=$(PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$dir" \
+		    pkg-config --variable=pcfiledir "$pkg" 2>/dev/null) || found=''
+		case $found in
+		"$dir"|"$dir"/*) ;;
+		*) die "the pkg-config file $pkg.pc was found in '$found' and not in the directory of the $llvm_config_var '$llvm_config' ($dir); select another llvm-config" ;;
+		esac
+	done
+}
+
+# The whole PKG_CONFIG_PATH: the directory of the selected llvm-config
+# first, then the one of the caller.
+#
+# When the selected installation has no pkg-config directory, the build
+# fails: the directory of the caller may belong to another LLVM, and the
+# build would then use two LLVMs at once.
+llvm_pkgconfig_path() {
+	llvm_pkgconfig_query
+	dir=$(llvm_pkgconfig_dir)
+	if [ -z "$dir" ]; then
+		die "the pkg-config directory of the $llvm_config_var '$llvm_config' was not found; asked $llvm_config for --prefix and --libdir and got: $pkg_tried"
+	fi
+	check_required_pkgconfig "$dir"
+	printf '%s\n' "$dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+}
 
 do_preflight() {
 	PREFLIGHT_COMMANDS=$TOOLS sh "$top/cloudbsd/preflight.sh" "$@"
@@ -122,6 +366,7 @@ mesa_opts_run() {
 }
 
 do_configure() {
+	check_llvm_config
 	printf '%s\n' "nothing to configure"
 	mesa_opts_run printf '%s\n' "build options:"
 	printf '%s\n' "libnvrm from: $nvrm_src/lib/libnvrm" \
@@ -141,10 +386,34 @@ build_libnvrm() {
 	[ -f "$(libnvrm_dir)/libnvrm.so" ] || die "libnvrm did not build"
 }
 
-build_mesa() {
+# CloudBSD fork: set the build tree up with the native file.  A tree that
+# was set up with another llvm-config is reconfigured with the native file,
+# so that the setting is never ignored.
+configure_mesa() {
+	check_llvm_config
+	write_native_file
+	# CloudBSD fork: LLVMSPIRVLib comes from the pkgconfig directory of
+	# the selected llvm-config, and meson resolves the dependencies when it
+	# sets the build tree up: the path is in the environment before meson
+	# runs.
+	pkg_path=$(llvm_pkgconfig_path) || exit 1
+	PKG_CONFIG_PATH=$pkg_path
+	export PKG_CONFIG_PATH
 	if [ ! -f "$(mesa_dir)/build.ninja" ]; then
-		mesa_opts_run meson setup "$(mesa_dir)" "$top"
+		mesa_opts_run meson setup "$(mesa_dir)" "$top" \
+		    --native-file "$(native_file)"
+		record_native_file
+		return 0
 	fi
+	if native_file_changed; then
+		mesa_opts_run meson setup --reconfigure "$(mesa_dir)" "$top" \
+		    --native-file "$(native_file)"
+		record_native_file
+	fi
+}
+
+build_mesa() {
+	configure_mesa
 	mesa_opts_run meson configure "$(mesa_dir)"
 	ninja -C "$(mesa_dir)" -j"$(ncpu)"
 	meson install -C "$(mesa_dir)" --quiet
@@ -162,6 +431,7 @@ build_probe() {
 
 do_build() {
 	refuse_root
+	check_llvm_config
 	build_libnvrm
 	build_mesa
 	build_probe
@@ -482,6 +752,7 @@ upstream_copies_match() {
 
 do_test() {
 	refuse_root
+	check_llvm_config
 	[ -x "$(probe_bin)" ] && [ -x "$(compute_bin)" ] && [ -f "$(icd_json)" ] || die "no build in $work: run make build first (with the same WORK)"
 	mkdir -p "$work/tmp" "$work/test"
 	out=$work/test
@@ -535,6 +806,12 @@ do_test() {
 	# a test that was not built, or ran nothing, must not pass for lack of output
 	check "nvkmd nvrm backend unit tests ran their checks" \
 	    grep -Eq 'nvkmd_nvrm_test: [1-9][0-9]* checks, 0 failed' "$out/nvkmd-nvrm-test.log"
+
+	# CloudBSD fork: the parser tests of libnvptx, the PTX front end of
+	# native CUDA (Track #2426).
+	check "libnvptx parser tests" \
+	    env TMPDIR="$work/tmp" meson test -C "$(mesa_dir)" \
+	    --suite nvptx --print-errorlogs
 
 	# profile:chipset name:PCI device id, from libnvrm's fake backend
 	# (lib/libnvrm/nvrm_fake.c): discrete is GB206-shaped, unified GB20B.
@@ -686,6 +963,7 @@ case $cmd in
 preflight) do_preflight "$@" ;;
 install-deps) do_install_deps ;;
 configure) do_configure ;;
+configure-tree) refuse_root; configure_mesa ;;
 build) do_build ;;
 test) do_test ;;
 no-nouveau) no_nouveau "$@" ;;
@@ -693,5 +971,5 @@ no-host-visible-vram) no_host_visible_vram "$@" ;;
 compute-faults-at-engine) compute_faults_at_engine "$@" ;;
 no-gallium-nouveau) no_gallium_nouveau "$@" ;;
 clean) do_clean ;;
-*) die "$USAGE" ;;
+*) printf '%s\n' "$USAGE" >&2; exit 1 ;;
 esac
