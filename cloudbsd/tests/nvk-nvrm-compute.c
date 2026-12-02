@@ -18,7 +18,11 @@
  * buffer is wrong, 4 a bad command line.
  *
  * --submit-only: do not check the buffer.  libnvrm's fake backend runs no
- * shaders, so "make test" checks that the submit and the fence complete.
+ * NVK shaders: it faults the channel (error notifier 13), so on the fake the
+ * submit returns VK_ERROR_DEVICE_LOST and the fence never completes.  "make
+ * test" (compute_faults_at_engine) checks every step up to the fence, then
+ * that one submit was made and faulted at the engine.  A completed dispatch
+ * and the buffer check run only on the card.
  *
  * The shader is the SPIR-V of cloudbsd/tests/nvk-nvrm-compute.comp, kept as
  * words below so the test needs no shader compiler.  After a change to the
