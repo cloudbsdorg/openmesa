@@ -1245,6 +1245,41 @@ test_bar_device_mapped(void)
 	CHECK_VK(nvkmd_nvrm_enum_open(NULL, 0, &e), VK_SUCCESS);
 	CHECK_VK(nvkmd_nvrm_enum_create_pdev(e, 0, NULL, 0, &p), VK_SUCCESS);
 	CHECK_EQ(p->dev_info.bar_size_B, 256ull << 20);
+
+	/* and the access, not only the metadata: with the BAR host-visible,
+	 * mappable LOCAL memory stays in VRAM, the CPU map of it is not a
+	 * Device map, and it takes a misaligned memset and 8 byte store (the
+	 * fake does not trap on a Device map here; the check is that the map
+	 * is made and is not a Device map, and that data survives) */
+	CHECK_VK(nvkmd_pdev_create_dev(p, NULL, &d), VK_SUCCESS);
+	m = NULL;
+	CHECK_VK(nvkmd_dev_alloc_mem(d, DEVOBJ, K64, 0,
+	    NVKMD_MEM_LOCAL | NVKMD_MEM_CAN_MAP, &m), VK_SUCCESS);
+	if (m != NULL) {
+		nvrm_mem_info mi = { .size = sizeof(mi) };
+		CHECK_EQ(nvrm_mem_info_get(nvkmd_nvrm_mem(m)->mem, &mi), NVRM_OK);
+		CHECK_EQ(mi.place, NVRM_PLACE_VIDMEM);
+		CHECK(nvkmd_nvrm_mem(m)->cpu_attr != NVRM_ATTR_DEVICE);
+		map = NULL;
+		CHECK_VK(nvkmd_mem_map(m, DEVOBJ, NVKMD_MEM_MAP_RDWR, NULL,
+		    &map), VK_SUCCESS);
+		CHECK(map != NULL);
+		if (map != NULL) {
+			uint8_t *b = map;
+			uint64_t w = 0x1122334455667788ull;
+			uint64_t back = 0;
+			/* misaligned: a start one byte in, and an 8 byte
+			 * store at an odd offset */
+			memset(b + 1, 0xa5, K64 - 3);
+			memcpy(b + 3, &w, sizeof(w));
+			memcpy(&back, b + 3, sizeof(back));
+			CHECK_EQ(back, w);
+			CHECK_EQ(b[K64 - 3], 0xa5);
+			nvkmd_mem_unmap(m, 0);
+		}
+		nvkmd_mem_unref(m);
+	}
+	nvkmd_dev_destroy(d);
 	nvkmd_pdev_destroy(p);
 	nvkmd_nvrm_enum_unref(e);
 	nvrm_fake_inject_clear();

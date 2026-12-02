@@ -53,8 +53,10 @@ buffer is read back. It prints one JSON Lines object per step (schema
 reason; the last object is the verdict. Exit status: 0 the buffer is right,
 1 a step failed, 2 no device, 3 the dispatch completed but the buffer is
 wrong, 4 a bad command line. `--submit-only` skips the buffer check: libnvrm's fake backend runs no
-shaders, so `make test` checks the submit and the fence there, and the data
-check runs on the card (the test-boot row `nvk-nvrm-vulkan` in
+NVK shader (its engine faults any program but its own, error notifier 13), so
+`make test` asserts the path up to the engine there: the pipeline is built, the
+command buffer recorded, and the submit reaches the channel and gets that one
+fault. The completed dispatch and the data check run on the card (the test-boot row `nvk-nvrm-vulkan` in
 nvidia-gb10-freebsd). The shader source is `tests/nvk-nvrm-compute.comp`; its
 SPIR-V is kept as words in the program.
 
@@ -77,6 +79,36 @@ work submitted so far and then signals the sync. The GPU timestamp is the host
 clock, and zcull, tiled allocation, dma-buf, placed maps and overmap are off:
 libnvrm lacks, in turn, four zcull values, the hardware's PTE kind numbers,
 dma-buf, and a map that replaces a mapping the caller owns.
+
+### Host-visible video memory (the BAR)
+
+The backend reports a BAR size (`bar_size_B`, which makes a device-local,
+host-visible memory type) only when libnvrm's capability 6,
+`os_device_wc_active`, is reported **and is 0**. The capability is the OS
+layer's read-only sysctl `hw.nvidia.altra_device_wc_active` (libnvrm
+`nvrm_rm.c`, `read_sysctls()`, name `NVRM_SYSCTL_WC` in `nvrm_rm_sys.h`; the
+man page `nvrm.3`, the `altra` fake profile). 1 means write-combining falls
+back to Device-nGnRE on arm64 (the Ampere Altra: only aligned accesses of 1,
+2, 4 and 8 bytes survive, and NVK copies with `memcpy`); 0 means the BAR is
+mapped write-combined. The kernel module registers that sysctl in
+`os_arm64_bar_wc_init()` (nvidia-gb10-freebsd `patches/patch-nvidia_nvidia_os.c`),
+inside `#if defined(__aarch64__)`.
+
+- arm64: the capability is reported. 0 gives host-visible VRAM; 1 hides the
+  BAR.
+- amd64: the module does not register the sysctl, so libnvrm answers
+  "not reported" and the BAR is **hidden** (fail closed). This is not a
+  defect, but it is a lost resizable-BAR path: no host-visible VRAM there, and
+  every mappable `LOCAL` object goes to system memory. A host-visible BAR on
+  amd64 needs the OS layer to report capability 6 as 0 first.
+
+`make test` checks this on the probe's output with `make.sh no-host-visible-vram FILE`
+(exit 0 holds, 1 a host-visible device-local type, named on stderr, 2 nothing to
+judge: not JSON, no `memoryTypes`, non-integer flags or no VRAM type).
+
+With the BAR hidden, memory that asks for `LOCAL | CAN_MAP` is placed in
+system memory (`nvkmd_nvrm_mem.c`), and memory that names `VRAM` keeps VRAM
+and its CPU map is refused (`VK_ERROR_MEMORY_MAP_FAILED`), never trapped on.
 
 `make test` builds and runs `nvkmd_nvrm_test` (every operation and every
 error path of the backend against libnvrm's fake backend, which needs

@@ -36,7 +36,7 @@ rust rust-bindgen-cli llvm19 libclc-llvm19 spirv-llvm-translator-llvm19 \
 spirv-tools glslang libdrm expat bison vulkan-headers vulkan-loader \
 vulkan-tools"
 TOOLS="git cc meson ninja rustc bindgen python3 pkg-config vulkaninfo"
-USAGE="usage: make.sh <preflight|install-deps|configure|build|test|no-nouveau|no-gallium-nouveau|clean>"
+USAGE="usage: make.sh <preflight|install-deps|configure|build|test|no-nouveau|no-gallium-nouveau|no-host-visible-vram FILE|compute-faults-at-engine STATUS JSONL ERRLOG|clean>"
 
 die() {
 	printf 'make.sh: %s\n' "$*" >&2
@@ -194,6 +194,136 @@ check() {
 
 has() { grep -qF -- "$2" "$1"; }
 lacks() { ! grep -qF -- "$2" "$1"; }
+# no-host-visible-vram FILE: FILE is the probe's JSON Lines (one object per
+# device, any JSON layout of a line).  Each device object must carry a
+# memoryTypes list whose entries all have an integer "flags" and at least one
+# device-local type without host visibility (the VRAM), and no type may be both
+# device-local (bit 1) and host-visible (bit 2), whatever its other bits.
+# Exit 0: all of that holds.  1: a host-visible device-local type was found
+# (named on stderr; this wins over a malformed entry elsewhere).  2: nothing to
+# judge (wrong arguments, unreadable or non-UTF-8 file, a directory, not JSON,
+# no memoryTypes, a non-integer flags, a device with no VRAM type), so a
+# changed JSON shape fails here and never passes by absence.
+no_host_visible_vram() {
+	if [ "$#" -ne 1 ]; then
+		printf 'no-host-visible-vram: expected exactly one FILE (usage: make.sh no-host-visible-vram FILE)\n' >&2
+		return 2
+	fi
+	python3 -I - "$1" <<'PYEOF'
+import json, sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+except (OSError, UnicodeError) as e:
+    print("no-host-visible-vram: cannot read %s: %s" % (path, e), file=sys.stderr)
+    sys.exit(2)
+dec = json.JSONDecoder()
+pos = 0
+objs = []
+try:
+    while True:
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+        if pos >= len(text):
+            break
+        obj, pos = dec.raw_decode(text, pos)
+        objs.append(obj)
+except ValueError as e:
+    print("no-host-visible-vram: %s is not JSON: %s" % (path, e), file=sys.stderr)
+    sys.exit(2)
+if not objs:
+    print("no-host-visible-vram: %s has no JSON object" % path, file=sys.stderr)
+    sys.exit(2)
+bad = 0
+problem = None
+for n, obj in enumerate(objs):
+    mt = obj.get("memoryTypes") if isinstance(obj, dict) else None
+    if not isinstance(mt, list):
+        problem = problem or "object %d has no memoryTypes list" % n
+        continue
+    vram = 0
+    for i, t in enumerate(mt):
+        fl = t.get("flags") if isinstance(t, dict) else None
+        if not isinstance(fl, int) or isinstance(fl, bool):
+            problem = problem or "object %d memory type %d has no integer flags" % (n, i)
+        elif fl & 1 and fl & 2:
+            bad += 1
+            print("%s: object %d memory type %d (flags %d) is both DEVICE_LOCAL and HOST_VISIBLE"
+                  % (path, n, i, fl), file=sys.stderr)
+        elif fl & 1:
+            vram += 1
+    if vram == 0:
+        problem = problem or "object %d has no device-local type to judge" % n
+if bad:
+    sys.exit(1)
+if problem:
+    print("no-host-visible-vram: %s: %s" % (path, problem), file=sys.stderr)
+    sys.exit(2)
+PYEOF
+}
+
+# compute_faults_at_engine STATUS JSONL ERRLOG: the compute probe's outcome on
+# the fake backend (the fake engine runs one program of its own and faults any
+# other, error notifier 13).  Required, in this order: exit status 1; steps
+# vkCreateDevice, vkCreateShaderModule, vkCreateComputePipelines,
+# vkAllocateCommandBuffers, vkEndCommandBuffer, vkCreateFence, vkQueueSubmit
+# all present; every step before the submit VK_SUCCESS; exactly one
+# vkQueueSubmit, the last step, VK_ERROR_DEVICE_LOST; a verdict naming that
+# step with ok false; and the driver log names the dead channel and the error
+# notifier 13.  What fails is said on stderr.
+compute_faults_at_engine() {
+	if [ "$#" -ne 3 ]; then
+		printf 'compute-faults-at-engine: usage: make.sh compute-faults-at-engine STATUS JSONL ERRLOG\n' >&2
+		return 2
+	fi
+	python3 -I - "$@" <<'PYEOF'
+import json, sys
+
+try:
+    status = int(sys.argv[1])
+except ValueError:
+    print("compute-faults-at-engine: STATUS must be an integer", file=sys.stderr)
+    sys.exit(2)
+jsonl, errlog = sys.argv[2], sys.argv[3]
+
+def no(msg):
+    print("compute probe: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+if status != 1:
+    no("exit status %d, want 1" % status)
+try:
+    objs = [json.loads(l) for l in open(jsonl, encoding="utf-8") if l.strip()]
+    log = open(errlog, encoding="utf-8", errors="replace").read()
+except (OSError, ValueError) as e:
+    no("cannot read the output: %s" % e)
+steps = [o for o in objs if "step" in o]
+names = [o["step"] for o in steps]
+need = ["vkCreateDevice", "vkCreateShaderModule", "vkCreateComputePipelines",
+        "vkAllocateCommandBuffers", "vkEndCommandBuffer", "vkCreateFence",
+        "vkQueueSubmit"]
+at = -1
+for n in need:
+    if n not in names[at + 1:]:
+        no("step %s missing or out of order" % n)
+    at = names.index(n, at + 1)
+if names.count("vkQueueSubmit") != 1 or names[-1] != "vkQueueSubmit":
+    no("want exactly one vkQueueSubmit, as the last step: %s" % names)
+for o in steps[:-1]:
+    if o.get("result") != "VK_SUCCESS":
+        no("step %s did not succeed: %s" % (o["step"], o.get("result")))
+if steps[-1].get("result") != "VK_ERROR_DEVICE_LOST":
+    no("vkQueueSubmit result is %s, want VK_ERROR_DEVICE_LOST" % steps[-1].get("result"))
+v = [o for o in objs if "verdict" in o]
+if len(v) != 1 or v[0].get("verdict") != "a step failed: vkQueueSubmit" or v[0].get("ok") is not False:
+    no("verdict is not a failed vkQueueSubmit: %s" % v)
+if "the channel is dead (error notifier 13)" not in log:
+    no("the driver log does not name the dead channel and error notifier 13")
+PYEOF
+}
+
 no_nouveau() {
 	if [ "$#" -eq 0 ]; then
 		printf '%s\n' 'no_nouveau: no file given (usage: make.sh no-nouveau FILE...)' >&2
@@ -437,29 +567,34 @@ do_test() {
 		check "$p: vulkaninfo did not crash" \
 		    lacks "$out/$p.vulkaninfo" "Segmentation fault"
 
-		# The compute dispatch: the fake runs no shaders, so this checks
-		# that NVK compiles the shader, builds the pipeline, submits to
-		# the channel and that the fence completes.  The data check runs
-		# on the card (test-boot row nvk-nvrm-vulkan).
+		# The compute dispatch.  libnvrm's fake engine runs exactly one
+		# program of its own and faults a launch of any other (the channel
+		# error notifier 13, "unsupported"), and NVK's compiled shader is
+		# another, so the dispatch cannot complete here; it completes on the
+		# card (test-boot row nvk-nvrm-vulkan).  What the fake can prove, and
+		# what is asserted, is the path up to the engine: NVK compiles the
+		# shader and builds the pipeline, records the command buffer, and the
+		# submit reaches the channel, which answers with that one fault.  Any
+		# other outcome (a step before the submit failing, the submit
+		# succeeding, or a different error) fails these rows.
 		run_fake "$p" "$(compute_bin)" --submit-only \
 		    >"$out/$p.compute.jsonl" 2>"$out/$p.compute.err" && cp_status=0 || cp_status=$?
-		check "$p: compute dispatch submits and completes" \
-		    test "$cp_status" -eq 0
-		check "$p: compute probe verdict" \
-		    has "$out/$p.compute.jsonl" '"verdict":"dispatch completed","ok":true'
+		check "$p: compute: the submit reaches the channel, which faults (the fake runs no NVK shader)" \
+		    compute_faults_at_engine "$cp_status" "$out/$p.compute.jsonl" "$out/$p.compute.err"
 		check "$p: program output contains no nouveau names" \
 		    no_nouveau "$out/$p.jsonl" "$out/$p.err" "$out/$p.vulkaninfo" \
 		    "$out/$p.compute.jsonl" "$out/$p.compute.err"
 	done
 
 	# Where the RM cannot bind the copy engine on a graphics channel (what the
-	# RM backend answers today), the device is made without it, the dispatch
-	# completes, and the log says why.
+	# RM backend answers today), the device is made without it, the pipeline
+	# is built and the submit reaches the channel (the fault at the engine is
+	# the fake's, as above), and the log says why.
 	run_fake discrete NVRM_FAKE_FAIL=nocopygraphics "$(compute_bin)" --submit-only \
 	    >"$out/nocopy.compute.jsonl" 2>"$out/nocopy.compute.err" \
 	    && nc_status=0 || nc_status=$?
-	check "no copy engine on the graphics channel: the dispatch completes" \
-	    test "$nc_status" -eq 0
+	check "no copy engine on the graphics channel: the channel faults at the engine as on discrete" \
+	    compute_faults_at_engine "$nc_status" "$out/nocopy.compute.jsonl" "$out/nocopy.compute.err"
 	check "no copy engine on the graphics channel: the log says why" \
 	    has "$out/nocopy.compute.err" "the copy engine cannot be bound on a graphics channel"
 
@@ -498,8 +633,8 @@ do_test() {
 	# Fail-closed VRAM rule (DESIGN.md note 6.2): the discrete profile has no
 	# write-combined BAR signal, so no memory type may be device-local and
 	# host-visible (flags 1|2 = 3) on the VRAM heap.
-	check "discrete: no host-visible VRAM memory type" \
-	    lacks "$out/discrete.jsonl" '{"heap":0,"flags":7}'
+	check "discrete: memory types listed, none device-local and host-visible" \
+	    no_host_visible_vram "$out/discrete.jsonl"
 
 	# A discrete GPU on a host whose OS layer maps device memory write-combined
 	# as Device-nGnRE (the Ampere Altra: libnvrm reports a 256 MiB BAR and
@@ -514,8 +649,8 @@ do_test() {
 	    has "$out/altra.jsonl" '"createDevice":"VK_SUCCESS"'
 	check "altra: no device-mapping refusal" \
 	    lacks "$out/altra.err" "is a device mapping"
-	check "altra: no host-visible device-local memory type" \
-	    lacks "$out/altra.jsonl" '"flags":7}'
+	check "altra: memory types listed, none device-local and host-visible" \
+	    no_host_visible_vram "$out/altra.jsonl"
 	run_fake altra NVRM_FAKE_HOST=arm64 vulkaninfo --summary \
 	    >"$out/altra.vulkaninfo" 2>&1 && al_status=0 || al_status=$?
 	check "altra: vulkaninfo --summary succeeds" test "$al_status" -eq 0
@@ -554,6 +689,8 @@ configure) do_configure ;;
 build) do_build ;;
 test) do_test ;;
 no-nouveau) no_nouveau "$@" ;;
+no-host-visible-vram) no_host_visible_vram "$@" ;;
+compute-faults-at-engine) compute_faults_at_engine "$@" ;;
 no-gallium-nouveau) no_gallium_nouveau "$@" ;;
 clean) do_clean ;;
 *) die "$USAGE" ;;

@@ -276,7 +276,9 @@ nvkmd_nvrm_fill_classes_bar(const nvrm_device_info *info,
     * Altra), 0 means the BAR is mapped write-combined (Normal non-cacheable
     * on arm64).  So the BAR is usable only when the value is reported and is
     * 0.  Without that, VRAM is device-local and not host-visible
-    * (DESIGN.md 6.2).
+    * (DESIGN.md 6.2).  The sysctl exists on arm64 only (the module registers
+    * it under __aarch64__), so on amd64 the value is not reported and the BAR
+    * is hidden: a lost ReBAR path, not a defect (cloudbsd/README.md).
     *
     * CloudBSD fork: an earlier version tested for a nonzero value, which
     * reported the BAR on exactly the hosts where it is a device mapping.
