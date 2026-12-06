@@ -159,7 +159,11 @@ ptx_chips_sources = files(
 
 nvptx_chips_test = executable(
   'ptx_chips_test',
-  [files('tests/ptx_chips_test.c'), ptx_chips_sources, ptx_test_util_sources],
+  [
+    files('tests/ptx_chips_test.c', 'tests/ptx_chips_fixture.c'),
+    ptx_chips_sources,
+    ptx_test_util_sources,
+  ],
   dependencies : [idep_mesautil],
   include_directories : include_directories('.', 'tests'),
 )
