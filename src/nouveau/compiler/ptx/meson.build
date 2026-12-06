@@ -51,36 +51,69 @@ libnvptx_nir = static_library(
   include_directories : include_directories('.', 'frontend', 'middle'),
 )
 
+# CloudBSD fork: the counters of the checks, shared by the files of a test
+# program (tests/ptx_test_util.h).
+ptx_test_util_sources = files('tests/ptx_test_util.c')
+
 nvptx_parse_test = executable(
   'nvptx_parse_test',
-  files('tests/ptx_parse_test.c'),
+  [
+    files('tests/parse/diagnostics.c'),
+    files('tests/parse/fixtures.c'),
+    files('tests/parse/hand.c'),
+    files('tests/parse/limits.c'),
+    files('tests/parse/lists.c'),
+    files('tests/parse/ptx_parse_test.c'),
+    files('tests/parse/roundtrip.c'),
+    files('tests/parse/samples.c'),
+    files('tests/parse/scopes.c'),
+    files('tests/parse/tree.c'),
+    ptx_test_util_sources,
+  ],
   link_with : libnvptx,
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests', 'tests/parse'),
 )
 
 nvptx_nir_test = executable(
   'ptx_nir_test',
-  files('tests/ptx_nir_test.c'),
+  [
+    files('tests/nir/arith.c'),
+    files('tests/nir/corpus.c'),
+    files('tests/nir/fixtures.c'),
+    files('tests/nir/layout.c'),
+    files('tests/nir/lowering.c'),
+    files('tests/nir/ptx_nir_test.c'),
+    files('tests/nir/structure.c'),
+    ptx_test_util_sources,
+  ],
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests', 'tests/nir'),
 )
 
 nvptx_features_test = executable(
   'ptx_features_test',
-  files('tests/ptx_features_test.c'),
+  [
+    files('tests/features/bits_div.c'),
+    files('tests/features/calls.c'),
+    files('tests/features/fixtures.c'),
+    files('tests/features/fma.c'),
+    files('tests/features/ptx_features_test.c'),
+    files('tests/features/sync.c'),
+    ptx_test_util_sources,
+  ],
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests', 'tests/features'),
 )
 
 nvptx_layout_test = executable(
   'ptx_layout_test',
-  files('tests/ptx_layout_test.c'),
+  [files('tests/ptx_layout_test.c'), ptx_test_util_sources],
   link_with : libnvptx,
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests'),
 )
 
 test(
@@ -126,9 +159,9 @@ ptx_chips_sources = files(
 
 nvptx_chips_test = executable(
   'ptx_chips_test',
-  [files('tests/ptx_chips_test.c'), ptx_chips_sources],
+  [files('tests/ptx_chips_test.c'), ptx_chips_sources, ptx_test_util_sources],
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests'),
 )
 
 test(

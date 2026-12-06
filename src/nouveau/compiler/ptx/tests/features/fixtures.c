@@ -1,0 +1,212 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * features/fixtures.c: the feature test of libnvptx: the helpers every case uses: lowering, counting and evaluating.
+ */
+
+#include "features_test.h"
+
+static uint64_t
+ev_def_uncached(struct ev *e, nir_def *d);
+
+const char test_header[] =
+   ".version 9.0\n"
+   ".target sm_120\n"
+   ".address_size 64\n";
+
+/* The lowered NIR of the kernel of a module of text; NULL when refused. */
+nir_shader *
+lower_full(void *ctx, const char *body, const char *entry,
+           struct ptx_nir_out *out, struct ptx_diag *diag)
+{
+   char *text = ralloc_asprintf(ctx, "%s%s", test_header, body);
+   struct ptx_module *m;
+
+   memset(diag, 0, sizeof(*diag));
+   m = ptx_parse(ctx, text, strlen(text), diag);
+   if (!m)
+      return NULL;
+
+   return ptx_to_nak_nir(ctx, m, entry, NULL, out, diag);
+}
+
+/* The module of the text is refused, by the parser, the build or the lowering. */
+void
+refused(const char *name, const char *body, const char *entry, const char *msg)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   nir_shader *s = lower_full(ctx, body, entry, NULL, &diag);
+
+   check(s == NULL && strstr(diag.msg, msg) != NULL, name,
+         "expected '%s', got '%s'", msg, s ? "a shader" : diag.msg);
+   ralloc_free(ctx);
+}
+
+nir_shader *
+accepted(void *ctx, const char *name, const char *body, const char *entry)
+{
+   struct ptx_diag diag;
+   nir_shader *s = lower_full(ctx, body, entry, NULL, &diag);
+
+   check(s != NULL, name, "%s at line %u", diag.msg, diag.line);
+   return s;
+}
+
+nir_intrinsic_instr *
+find_intr(nir_shader *shader, nir_intrinsic_op op, unsigned nth)
+{
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == op && nth-- == 0)
+               return nir_instr_as_intrinsic(instr);
+         }
+      }
+   }
+   return NULL;
+}
+
+unsigned
+count_intr(nir_shader *shader, nir_intrinsic_op op)
+{
+   unsigned n = 0;
+
+   while (find_intr(shader, op, n))
+      n++;
+   return n;
+}
+
+unsigned
+count_functions(nir_shader *shader)
+{
+   unsigned n = 0;
+
+   nir_foreach_function(f, shader)
+      n++;
+   return n;
+}
+
+static uint64_t
+cv_get(nir_const_value v, unsigned bits)
+{
+   switch (bits) {
+   case 1:
+      return v.b;
+   case 8:
+      return v.u8;
+   case 16:
+      return v.u16;
+   case 32:
+      return v.u32;
+   default:
+      return v.u64;
+   }
+}
+
+static nir_const_value
+cv_make(uint64_t x, unsigned bits)
+{
+   nir_const_value v;
+
+   memset(&v, 0, sizeof(v));
+   switch (bits) {
+   case 1:
+      v.b = x & 1;
+      break;
+   case 8:
+      v.u8 = x;
+      break;
+   case 16:
+      v.u16 = x;
+      break;
+   case 32:
+      v.u32 = x;
+      break;
+   default:
+      v.u64 = x;
+   }
+   return v;
+}
+
+uint64_t
+ev_def(struct ev *e, nir_def *d)
+{
+   unsigned i;
+   uint64_t v;
+
+   for (i = 0; i < e->n; i++) {
+      if (e->key[i] == d)
+         return e->val[i];
+   }
+   v = ev_def_uncached(e, d);
+   if (e->n < ARRAY_SIZE(e->key)) {
+      e->key[e->n] = d;
+      e->val[e->n++] = v;
+   } else {
+      e->bad = true;
+   }
+   return v;
+}
+
+static uint64_t
+ev_def_uncached(struct ev *e, nir_def *d)
+{
+   nir_instr *instr = nir_def_instr(d);
+
+   if (d->num_components != 1) {
+      e->bad = true;
+      return 0;
+   }
+
+   switch (instr->type) {
+   case nir_instr_type_load_const:
+      return cv_get(nir_instr_as_load_const(instr)->value[0], d->bit_size);
+
+   case nir_instr_type_intrinsic: {
+      nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
+
+      if (i->intrinsic == nir_intrinsic_load_subgroup_invocation)
+         return e->lane;
+      if (i->intrinsic == nir_intrinsic_ldc_nv &&
+          nir_src_is_const(i->src[1]) &&
+          nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
+         return e->in[nir_src_as_uint(i->src[1]) / 4];
+      e->bad = true;
+      return 0;
+   }
+
+   case nir_instr_type_alu: {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      nir_const_value src[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS];
+      nir_const_value *srcs[NIR_ALU_MAX_INPUTS], dest[NIR_MAX_VEC_COMPONENTS];
+      unsigned bit_size = 0, i;
+
+      memset(src, 0, sizeof(src));
+      memset(dest, 0, sizeof(dest));
+      if (!nir_alu_type_get_type_size(nir_op_infos[alu->op].output_type))
+         bit_size = alu->def.bit_size;
+      for (i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
+         nir_def *s = alu->src[i].src.ssa;
+
+         if (bit_size == 0 &&
+             !nir_alu_type_get_type_size(nir_op_infos[alu->op].input_types[i]))
+            bit_size = s->bit_size;
+         src[i][0] = cv_make(ev_def(e, s), s->bit_size);
+         srcs[i] = src[i];
+      }
+      if (e->bad)
+         return 0;
+      nir_eval_const_opcode(alu->op, dest, NULL, 1, bit_size, srcs, 0);
+      return cv_get(dest[0], d->bit_size);
+   }
+
+   default:
+      e->bad = true;
+      return 0;
+   }
+}

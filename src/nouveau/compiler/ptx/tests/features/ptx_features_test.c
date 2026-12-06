@@ -1,0 +1,33 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * ptx_features_test: the barriers, fences, atomics, shuffles, shifts, calls,
+ * dynamic shared memory, parameter layout and div.rn.f32 of the NIR builder
+ * of libnvptx (CloudBSD fork, Track #2426).
+ *
+ * A plain C program, one line per check, exit status 1 when anything failed.
+ * The numeric checks run the NIR the builder makes: an evaluator walks the
+ * straight-line NIR of a value and computes it with the constant folder of
+ * NIR, the code NIR itself uses to fold constants.
+ */
+
+#include "features_test.h"
+
+int
+main(void)
+{
+   setvbuf(stdout, NULL, _IOLBF, 0);
+   glsl_type_singleton_init_or_ref();
+
+   run_sync();
+   run_bits_div();
+   run_fma();
+   run_calls();
+
+   printf("%u checks passed, %u failed\n", ok_count, bad_count);
+   glsl_type_singleton_decref();
+   return bad_count == 0 ? 0 : 1;
+}
