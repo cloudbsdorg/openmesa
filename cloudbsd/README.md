@@ -7,11 +7,17 @@ and never submitted upstream.
 
 | File | Purpose |
 |---|---|
-| `make.sh` | the logic behind the top-level `Makefile` |
+| `make.sh` | the logic behind the top-level `Makefile`: reads the files of `make/` and runs one command |
+| `make/common.sh`, `make/settings.sh` | the failure helper; the settings from `MK_*` (sources, build directory, jobs, yes), the package and tool lists and the usage text |
+| `make/llvm.sh`, `make/llvm_native.sh` | the version check, the choice and the check of the `llvm-config`; the meson native file and the pkg-config directory |
+| `make/host.sh` | the host: refusing root, the job count, the architecture and the paths of the build |
+| `make/build.sh` | the commands `preflight`, `install-deps`, `configure` and `build` |
+| `make/checks.sh` | the checks of `make test` (`no-nouveau`, `no-host-visible-vram`, `compute-faults-at-engine`, `no-gallium-nouveau`) |
+| `make/test.sh`, `make/clean.sh` | the commands `test` and `clean` |
 | `preflight.sh` | the tool check (`make preflight`, `JSON=1` for `--json`) |
 | `tests/nvk-nvrm-probe.c` | lists Vulkan devices as JSON Lines and tries `vkCreateDevice` |
 | `tests/nvk-nvrm-compute.c` | the compute dispatch proof, one JSON Lines object per step |
-| `tests/nvkmd-nvrm-test.c` | unit tests of the backend against libnvrm's fake backend |
+| `tests/nvkmd/` | unit tests of the backend against libnvrm's fake backend, one file per concern (`nvkmd-nvrm-test.c` is main) |
 | `tests/test-make-checks.sh` | checks `make.sh` check-command exit codes with fixture files |
 
 ## Build and test (FreeBSD, normal user)
@@ -136,6 +142,9 @@ libnvrm, with no nouveau kernel driver and no DRM render node:
 | `nvkmd_nvrm_va.c` | VA ranges; binds, with splitting of a partly unbound range |
 | `nvkmd_nvrm_ctx.c` | one GPFIFO channel per context; exec; CPU-side waits and signals |
 | `nvkmd_nvrm_sync.c` | the binary sync the timeline sync of the runtime is made from |
+| `chips/chips.c`, `chips/<chip>.c` | the chips NVK knows by chipset number: one row per file (`gb10.c`), listed in `chips.c` and found with `nvkmd_nvrm_chip_find` |
+| `platform/soc.c` | decides whether the GPU is part of an SoC, from the chip row or the RM SoC flag |
+| `platform/host_bar.c` | can the CPU use the BAR: the OS layer's write-combining capability (see below) |
 
 Waits and signals run on the CPU: a signal waits for the GPU to finish the
 work submitted so far and then signals the sync. The GPU timestamp is the host
@@ -163,7 +172,11 @@ inside `#if defined(__aarch64__)`.
   "not reported" and the BAR is **hidden** (fail closed). This is not a
   defect, but it is a lost resizable-BAR path: no host-visible VRAM there, and
   every mappable `LOCAL` object goes to system memory. A host-visible BAR on
-  amd64 needs the OS layer to report capability 6 as 0 first.
+  amd64 needs the OS layer to report capability 6 (`os_device_wc_active`) as 0
+  first.
+
+The rule lives in `platform/host_bar.c` of the backend; the SoC decision beside
+it is `platform/soc.c`.  Both are tested in `tests/nvkmd/decisions.c`.
 
 `make test` checks this on the probe's output with `make.sh no-host-visible-vram FILE`
 (exit 0 holds, 1 a host-visible device-local type, named on stderr, 2 nothing to

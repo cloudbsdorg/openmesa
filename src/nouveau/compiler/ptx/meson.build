@@ -6,13 +6,22 @@
 libnvptx = static_library(
   'nvptx',
   files(
-    'ptx_layout.c',
-    'ptx_lex.c',
-    'ptx_parse.c',
-    'ptx_print.c',
+    'frontend/parse_core.c',
+    'frontend/parse_declarations.c',
+    'frontend/parse_directives.c',
+    'frontend/parse_function.c',
+    'frontend/parse_instructions.c',
+    'frontend/parse_module.c',
+    'frontend/parse_names.c',
+    'frontend/ptx_layout.c',
+    'frontend/lex_chars.c',
+    'frontend/lex_number.c',
+    'frontend/lex_words.c',
+    'frontend/ptx_lex.c',
+    'frontend/ptx_print.c',
   ),
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'frontend'),
 )
 
 # CloudBSD fork: the NIR builder, the second slice of the front end.  It is
@@ -20,45 +29,91 @@ libnvptx = static_library(
 libnvptx_nir = static_library(
   'nvptx_nir',
   files(
-    'ptx_nir.c',
-    'ptx_nir_div.c',
-    'ptx_nir_lower.c',
+    'middle/arith.c',
+    'middle/atomic.c',
+    'middle/bitwise.c',
+    'middle/body.c',
+    'middle/build.c',
+    'middle/call.c',
+    'middle/callgraph.c',
+    'middle/div.c',
+    'middle/flow.c',
+    'middle/layout.c',
+    'middle/lower.c',
+    'middle/mem.c',
+    'middle/operand.c',
+    'middle/sync.c',
+    'middle/util.c',
+    'middle/workgroup.c',
   ),
   link_with : libnvptx,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'frontend', 'middle'),
 )
+
+# CloudBSD fork: the counters of the checks, shared by the files of a test
+# program (tests/ptx_test_util.h).
+ptx_test_util_sources = files('tests/ptx_test_util.c')
 
 nvptx_parse_test = executable(
   'nvptx_parse_test',
-  files('tests/ptx_parse_test.c'),
+  [
+    files('tests/parse/diagnostics.c'),
+    files('tests/parse/fixtures.c'),
+    files('tests/parse/hand.c'),
+    files('tests/parse/limits.c'),
+    files('tests/parse/lists.c'),
+    files('tests/parse/ptx_parse_test.c'),
+    files('tests/parse/roundtrip.c'),
+    files('tests/parse/samples.c'),
+    files('tests/parse/scopes.c'),
+    files('tests/parse/tree.c'),
+    ptx_test_util_sources,
+  ],
   link_with : libnvptx,
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests', 'tests/parse'),
 )
 
 nvptx_nir_test = executable(
   'ptx_nir_test',
-  files('tests/ptx_nir_test.c'),
+  [
+    files('tests/nir/arith.c'),
+    files('tests/nir/corpus.c'),
+    files('tests/nir/fixtures.c'),
+    files('tests/nir/layout.c'),
+    files('tests/nir/lowering.c'),
+    files('tests/nir/ptx_nir_test.c'),
+    files('tests/nir/structure.c'),
+    ptx_test_util_sources,
+  ],
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests', 'tests/nir'),
 )
 
 nvptx_features_test = executable(
   'ptx_features_test',
-  files('tests/ptx_features_test.c'),
+  [
+    files('tests/features/bits_div.c'),
+    files('tests/features/calls.c'),
+    files('tests/features/fixtures.c'),
+    files('tests/features/fma.c'),
+    files('tests/features/ptx_features_test.c'),
+    files('tests/features/sync.c'),
+    ptx_test_util_sources,
+  ],
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests', 'tests/features'),
 )
 
 nvptx_layout_test = executable(
   'ptx_layout_test',
-  files('tests/ptx_layout_test.c'),
+  [files('tests/ptx_layout_test.c'), ptx_test_util_sources],
   link_with : libnvptx,
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'tests'),
 )
 
 test(
@@ -88,10 +143,41 @@ test(
   workdir : meson.current_source_dir() / 'tests' / 'data',
 )
 
+# CloudBSD fork: the SM registry of nvptx-compile, one file per family
+# (chips/ptx_chips.h): the tool and its test build the same list.
+ptx_chips_sources = files(
+  'chips/chips.c',
+  'chips/sm5x.c',
+  'chips/sm6x.c',
+  'chips/sm7x.c',
+  'chips/sm8x.c',
+  'chips/sm9x.c',
+  'chips/sm10x.c',
+  'chips/sm11x.c',
+  'chips/sm12x.c',
+)
+
+nvptx_chips_test = executable(
+  'ptx_chips_test',
+  [
+    files('tests/ptx_chips_test.c', 'tests/ptx_chips_fixture.c'),
+    ptx_chips_sources,
+    ptx_test_util_sources,
+  ],
+  dependencies : [idep_mesautil],
+  include_directories : include_directories('.', 'tests'),
+)
+
+test(
+  'nvptx_chips',
+  nvptx_chips_test,
+  suite : ['nvptx'],
+)
+
 # CloudBSD fork: the PTX compiler of native CUDA, the helper libcuda starts.
 nvptx_compile = executable(
   'nvptx-compile',
-  files('nvptx_compile.c'),
+  [files('nvptx_compile.c'), ptx_chips_sources],
   link_with : libnvptx_nir,
   dependencies : [idep_nak, idep_nir, idep_nvidia_headers, idep_mesautil],
   include_directories : [include_directories('.'), inc_src],

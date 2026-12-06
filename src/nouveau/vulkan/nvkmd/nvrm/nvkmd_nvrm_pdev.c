@@ -7,6 +7,7 @@
  * nvkmd "nvrm" backend, physical device.
  */
 #include "nvkmd_nvrm_priv.h"
+#include "platform/platform.h"
 
 #include "util/cache_ops.h"
 #include "util/log.h"
@@ -28,11 +29,6 @@ struct nvkmd_nvrm_enum {
    uint32_t refcnt;
    nvrm_ctx *ctx;
 };
-
-/* Chipset ids NVK knows by number: architecture plus implementation, the way
- * the RM reports them (GB206 = 0x1b0 + 0x6).
- */
-#define NVKMD_NVRM_CHIPSET_GB10 0x1bb
 
 static struct nvkmd_nvrm_enum *
 nvkmd_nvrm_enum_ref(struct nvkmd_nvrm_enum *nvenum)
@@ -141,12 +137,8 @@ nvkmd_nvrm_fill_type_pci_vram(uint32_t index, const nvrm_device_info *info,
    out->chipset = info->architecture.value | info->implementation.value;
    out->device_id = info->pci_device.value;
 
-   /* SoC only on a positive signal: the GB10 id or the RM SoC flag
-    * (DESIGN.md note 6.1).
-    */
-   const nvrm_u64 *soc = &info->caps[4];
-   const bool is_soc = out->chipset == NVKMD_NVRM_CHIPSET_GB10 ||
-                       (NVRM_HAVE(*soc) && soc->value != 0);
+   /* SoC only on a positive signal (platform/soc.c, DESIGN.md note 6.1). */
+   const bool is_soc = nvkmd_nvrm_platform_is_soc(out->chipset, info);
    out->type = is_soc ? NV_DEVICE_TYPE_SOC : NV_DEVICE_TYPE_DIS;
 
    out->vram_size_B = NVRM_HAVE(info->vram_size) ? info->vram_size.value : 0;
@@ -268,23 +260,11 @@ nvkmd_nvrm_fill_classes_bar(const nvrm_device_info *info,
                          info->nc_flush_granularity.value :
                          util_cache_granularity();
 
-   /* Fail closed on the host-visible VRAM heap: report the BAR only with a
-    * positive signal that CPU maps of it allow any access.  Capability 6
-    * (os_device_wc_active) is the OS layer's sysctl
-    * hw.nvidia.altra_device_wc_active: 1 means write-combining falls back to
-    * Device-nGnRE (aligned 1, 2, 4 and 8 byte accesses only: the Ampere
-    * Altra), 0 means the BAR is mapped write-combined (Normal non-cacheable
-    * on arm64).  So the BAR is usable only when the value is reported and is
-    * 0.  Without that, VRAM is device-local and not host-visible
-    * (DESIGN.md 6.2).  The sysctl exists on arm64 only (the module registers
-    * it under __aarch64__), so on amd64 the value is not reported and the BAR
-    * is hidden: a lost ReBAR path, not a defect (cloudbsd/README.md).
-    *
-    * CloudBSD fork: an earlier version tested for a nonzero value, which
-    * reported the BAR on exactly the hosts where it is a device mapping.
+   /* Fail closed on the host-visible VRAM heap: report the BAR only when the
+    * host says CPU maps of it allow any access (platform/host_bar.c).
     */
-   const nvrm_u64 *wc = &info->caps[6];
-   if (out->type != NV_DEVICE_TYPE_SOC && NVRM_HAVE(*wc) && wc->value == 0 &&
+   if (out->type != NV_DEVICE_TYPE_SOC &&
+       nvkmd_nvrm_platform_host_bar_visible(info) &&
        NVRM_HAVE(info->bar1_size))
       out->bar_size_B = info->bar1_size.value;
 }

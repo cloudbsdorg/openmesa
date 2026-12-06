@@ -22,9 +22,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The counts of the checks of the program. */
-static unsigned ok_count;
-static unsigned bad_count;
+/* The counts of the checks of the program (ptx_test_util.c): the files of a
+ * program share them. */
+extern unsigned ok_count;
+extern unsigned bad_count;
 
 /* Report one check: it passed, or it did not and why. */
 static inline void

@@ -1,0 +1,83 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * features_test.h: what the files of the the feature test of libnvptx share.
+ *
+ * CloudBSD fork, Track #2426.
+ */
+
+#ifndef PTX_FEATURES_TEST_H
+#define PTX_FEATURES_TEST_H
+
+#include "ptx.h"
+#include "ptx_nir.h"
+#include "ptx_test_util.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "nir.h"
+#include "nir_builder.h"
+#include "nir_constant_expressions.h"
+#include "util/macros.h"
+#include "util/ralloc.h"
+
+extern const char test_header[46];
+
+/* ---- the evaluator ------------------------------------------------------ */
+
+struct ev {
+   uint32_t in[8]; /* the words of constant buffer 0 the NIR reads */
+   unsigned lane;
+   bool bad;
+   /* The values computed so far: the NIR is a graph, not a tree. */
+   const nir_def *key[1024];
+   uint64_t val[1024];
+   unsigned n;
+};
+
+nir_shader *
+lower_full(void *ctx, const char *body, const char *entry,
+           struct ptx_nir_out *out, struct ptx_diag *diag);
+
+void
+refused(const char *name, const char *body, const char *entry, const char *msg);
+
+nir_shader *
+accepted(void *ctx, const char *name, const char *body, const char *entry);
+
+nir_intrinsic_instr *
+find_intr(nir_shader *shader, nir_intrinsic_op op, unsigned nth);
+
+unsigned
+count_intr(nir_shader *shader, nir_intrinsic_op op);
+
+unsigned
+count_functions(nir_shader *shader);
+
+uint64_t
+ev_def(struct ev *e, nir_def *d);
+
+uint32_t
+f2u(float f);
+
+float
+u2f(uint32_t u);
+
+void
+run_sync(void);
+
+void
+run_bits_div(void);
+
+void
+run_fma(void);
+
+void
+run_calls(void);
+
+#endif

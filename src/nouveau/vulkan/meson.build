@@ -101,6 +101,12 @@ nvk_files += files(
   'nvkmd/nvrm/nvkmd_nvrm.h',
   'nvkmd/nvrm/nvkmd_nvrm_msg.h',
   'nvkmd/nvrm/nvkmd_nvrm_priv.h',
+  'nvkmd/nvrm/chips/chips.c',
+  'nvkmd/nvrm/chips/chips.h',
+  'nvkmd/nvrm/chips/gb10.c',
+  'nvkmd/nvrm/platform/host_bar.c',
+  'nvkmd/nvrm/platform/platform.h',
+  'nvkmd/nvrm/platform/soc.c',
   'nvkmd/nvrm/nvkmd_nvrm_ctx.c',
   'nvkmd/nvrm/nvkmd_nvrm_dev.c',
   'nvkmd/nvrm/nvkmd_nvrm_mem.c',
@@ -329,7 +335,17 @@ endif
 if _nvrm_static.found()
   nvkmd_nvrm_test = executable(
     'nvkmd_nvrm_test',
-    files('../../../cloudbsd/tests/nvkmd-nvrm-test.c'),
+    files(
+      '../../../cloudbsd/tests/nvkmd/bar.c',
+      '../../../cloudbsd/tests/nvkmd/ctx.c',
+      '../../../cloudbsd/tests/nvkmd/decisions.c',
+      '../../../cloudbsd/tests/nvkmd/fixtures.c',
+      '../../../cloudbsd/tests/nvkmd/mem.c',
+      '../../../cloudbsd/tests/nvkmd/nvkmd-nvrm-test.c',
+      '../../../cloudbsd/tests/nvkmd/pdev.c',
+      '../../../cloudbsd/tests/nvkmd/sync.c',
+      '../../../cloudbsd/tests/nvkmd/va.c',
+    ),
     include_directories : nvk_include_directories,
     dependencies : [
       nvk_deps_test,

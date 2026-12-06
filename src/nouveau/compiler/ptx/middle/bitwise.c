@@ -1,0 +1,280 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * middle/bitwise.c: the NIR builder of libnvptx (CloudBSD fork): bitwise
+ * operations, comparisons (setp) and conversions (cvt).
+ */
+
+#include "ptx_nir_private.h"
+
+/* The comparisons of the module. */
+static const struct ptx_nir_op ptx_nir_cmps[] = {
+   { "eq", nir_op_feq, nir_op_ieq, nir_op_ieq, false, false },
+   { "ne", nir_op_fneo, nir_op_ine, nir_op_ine, false, false },
+   { "lt", nir_op_flt, nir_op_ilt, nir_op_ult, false, false },
+   { "le", nir_op_fge, nir_op_ige, nir_op_uge, true, false },
+   { "gt", nir_op_flt, nir_op_ilt, nir_op_ult, true, false },
+   { "ge", nir_op_fge, nir_op_ige, nir_op_uge, false, false },
+   { "lo", 0, 0, nir_op_ult, false, false },
+   { "ls", 0, 0, nir_op_uge, true, false },
+   { "hi", 0, 0, nir_op_ult, true, false },
+   { "hs", 0, 0, nir_op_uge, false, false },
+};
+
+/* The comparisons of PTX the builder does not build yet (the unordered ones). */
+static const char *const ptx_nir_unordered_cmps[] = {
+   "equ", "neu", "ltu", "leu", "gtu", "geu", "num", "nan",
+};
+
+/*
+ * and, or, xor, not, shl and shr.  The shifts follow the ISA: a shift count
+ * of the width of the type or more gives zero (a signed shr gives the sign
+ * bits), where NIR leaves the count modulo the width.
+ */
+bool
+ptx_nir_lower_bitwise(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const char *op = insn->opcode;
+   bool is_shift = !strcmp(op, "shl") || !strcmp(op, "shr");
+   bool is_not = !strcmp(op, "not");
+   nir_builder *b = &ctx->b;
+   struct ptx_nir_ty ty, cnt_ty = { 32, false, false };
+   nir_def *x, *y = NULL, *r;
+
+   if (!ptx_nir_check_form(ctx, insn, is_not ? 2 : 3, true) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+      return false;
+
+   if (ty.is_float) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s does not take a float type",
+                   op);
+      return false;
+   }
+
+   x = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   if (!is_not)
+      y = ptx_nir_operand_value(ctx, &insn->operands[2], is_shift ? &cnt_ty : &ty,
+                                insn);
+   if (!x || (!is_not && !y))
+      return false;
+
+   if (is_not && insn->nmodifiers && ptx_nir_has_modifier(insn, "pred")) {
+      /* A predicate holds 0 or 1: its complement is 1 or 0, not all ones. */
+      r = nir_b2i32(b, nir_ieq_imm(b, x, 0));
+   } else if (is_not) {
+      r = nir_inot(b, x);
+   } else if (!strcmp(op, "and")) {
+      r = nir_iand(b, x, y);
+   } else if (!strcmp(op, "or")) {
+      r = nir_ior(b, x, y);
+   } else if (!strcmp(op, "xor")) {
+      r = nir_ixor(b, x, y);
+   } else {
+      nir_def *over = nir_uge_imm(b, y, ty.bits);
+      nir_def *count = nir_u2u32(b, nir_iand_imm(b, y, ty.bits - 1));
+
+      if (!strcmp(op, "shl")) {
+         r = nir_bcsel(b, over, nir_imm_intN_t(b, 0, ty.bits),
+                       nir_ishl(b, x, count));
+      } else if (ty.is_signed) {
+         r = nir_bcsel(b, over, nir_ishr_imm(b, x, ty.bits - 1),
+                       nir_ishr(b, x, count));
+      } else {
+         r = nir_bcsel(b, over, nir_imm_intN_t(b, 0, ty.bits),
+                       nir_ushr(b, x, count));
+      }
+   }
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}
+
+/* The result of a comparison of the module. */
+static nir_def *
+compare_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
+               const struct ptx_nir_ty *ty, nir_def *a, nir_def *b, unsigned line)
+{
+   nir_op alu_op;
+   nir_def *x = a;
+   nir_def *y = b;
+
+   if (ty->is_float)
+      alu_op = op->float_op;
+   else if (ty->is_signed && op->signed_op)
+      alu_op = op->signed_op;
+   else
+      alu_op = op->unsigned_op;
+
+   if (!alu_op) {
+      ptx_nir_fail(ctx, line, "the comparison %s does not exist for floats", op->name);
+      return NULL;
+   }
+
+   if (op->swap) {
+      x = b;
+      y = a;
+   }
+
+   return nir_build_alu2(&ctx->b, alu_op, x, y);
+}
+
+/*
+ * The comparison a setp names.  One of the modifiers names the comparison
+ * and another one names the type.  A modifier that names neither is a name
+ * the builder does not know: it is the comparison the instruction should
+ * have named, and it is reported as one that is not supported yet when PTX
+ * has it and as one that does not exist when PTX does not.
+ */
+static const struct ptx_nir_op *
+setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const char *unknown = NULL;
+   unsigned i, j;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      const char *mod = insn->modifiers[i];
+      struct ptx_nir_ty mod_ty;
+      const struct ptx_nir_op *op =
+         ptx_nir_op_of_name(ptx_nir_cmps, ARRAY_SIZE(ptx_nir_cmps), mod);
+
+      if (op)
+         return op;
+
+      if (!unknown && !ptx_nir_ty_of_modifier(mod, &mod_ty))
+         unknown = mod;
+   }
+
+   if (!unknown) {
+      ptx_nir_fail(ctx, insn->line, "the instruction setp does not name its "
+                            "comparison");
+      return NULL;
+   }
+
+   for (j = 0; j < ARRAY_SIZE(ptx_nir_unordered_cmps); j++) {
+      if (!strcmp(unknown, ptx_nir_unordered_cmps[j])) {
+         ptx_nir_fail(ctx, insn->line, "the comparison %s is not supported yet",
+                      unknown);
+         return NULL;
+      }
+   }
+
+   ptx_nir_fail(ctx, insn->line, "the comparison %s does not exist", unknown);
+   return NULL;
+}
+
+/* setp: the comparison of two values. */
+bool
+ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty ty;
+   const struct ptx_nir_op *op;
+   nir_def *a, *b, *r;
+
+   if (!ptx_nir_check_form(ctx, insn, 3, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
+      return false;
+
+   op = setp_comparison(ctx, insn);
+   if (!op)
+      return false;
+
+   a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   b = ptx_nir_operand_value(ctx, &insn->operands[2], &ty, insn);
+   if (!a || !b)
+      return false;
+
+   r = compare_result(ctx, op, &ty, a, b, insn->line);
+   if (!r)
+      return false;
+
+   /* A predicate is a 32-bit register that holds 0 or 1. */
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, nir_b2i32(&ctx->b, r),
+                        insn->line);
+}
+
+/* The value converted from the type of the source to the one of the result. */
+static nir_def *
+convert_value(struct ptx_nir_ctx *ctx, nir_def *value,
+              const struct ptx_nir_ty *src, const struct ptx_nir_ty *dst)
+{
+   if (src->is_float && dst->is_float)
+      return nir_f2fN(&ctx->b, value, dst->bits);
+   if (src->is_float && dst->is_signed)
+      return nir_f2iN(&ctx->b, value, dst->bits);
+   if (src->is_float)
+      return nir_f2uN(&ctx->b, value, dst->bits);
+   if (dst->is_float && src->is_signed)
+      return nir_i2fN(&ctx->b, value, dst->bits);
+   if (dst->is_float)
+      return nir_u2fN(&ctx->b, value, dst->bits);
+   if (src->is_signed)
+      return nir_i2iN(&ctx->b, value, dst->bits);
+
+   return nir_u2uN(&ctx->b, value, dst->bits);
+}
+
+/* cvt: the conversion of a value. */
+bool
+ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty dst, src;
+   bool have_dst = false, have_src = false;
+   nir_def *value, *r;
+   unsigned i;
+
+   if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_refuse_modifiers(ctx, insn, false))
+      return false;
+
+   /* The type modifiers name the destination and then the source. */
+   for (i = 0; i < insn->nmodifiers; i++) {
+      struct ptx_nir_ty ty;
+
+      if (!ptx_nir_ty_of_modifier(insn->modifiers[i], &ty))
+         continue;
+
+      if (!have_dst) {
+         dst = ty;
+         have_dst = true;
+      } else if (!have_src) {
+         src = ty;
+         have_src = true;
+      }
+   }
+
+   if (!have_dst) {
+      ptx_nir_fail(ctx, insn->line, "the instruction cvt does not name the type of "
+                            "its result");
+      return false;
+   }
+
+   if (!have_src)
+      src = dst;
+
+   /* rzi rounds to an integer: for an integer result f2i does it, no more. */
+   if (dst.is_float && ptx_nir_has_modifier(insn, "rzi")) {
+      ptx_nir_fail(ctx, insn->line, "the modifier rzi of the instruction cvt is not "
+                            "supported yet for a float result");
+      return false;
+   }
+
+   value = ptx_nir_operand_value(ctx, &insn->operands[1], &src, insn);
+   if (!value)
+      return false;
+
+   /*
+    * CloudBSD fork: a conversion that touches a float is exact too: the
+    * value of a float must not change under a pass of NIR.
+    */
+   if (src.is_float || dst.is_float) {
+      uint32_t saved = ctx->b.fp_math_ctrl;
+
+      ctx->b.fp_math_ctrl |= nir_fp_exact;
+      r = convert_value(ctx, value, &src, &dst);
+      ctx->b.fp_math_ctrl = saved;
+   } else {
+      r = convert_value(ctx, value, &src, &dst);
+   }
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}
