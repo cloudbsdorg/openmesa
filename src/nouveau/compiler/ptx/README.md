@@ -18,6 +18,62 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
                                     slice 1        slice 2
 ```
 
+## Files
+
+| Path | What it is |
+|---|---|
+| `ptx.h` | the syntax tree, the parser, the printer and the layout functions (the API of slice 1) |
+| `ptx_nir.h` | the NIR builder: ptx_to_nir, ptx_to_nir_ex, ptx_nir_lower, ptx_to_nak_nir |
+| `ptx_launch.h` | the ABI of the constant buffer of a launch (installed for libcuda) |
+| `nvptx_compile.c` | the tool nvptx-compile: PTX in, NAK code or JSON out |
+| `nvptx-compile.1` | the man page of the tool |
+| `nvptx-compile.schema.json` | the JSON Schema of `nvptx-compile --json` |
+| `meson.build` | the libraries libnvptx and libnvptx_nir, the tool and the tests |
+| `frontend/ptx_lex.c` | the lexer: ptx_lex_init and ptx_lex_next |
+| `frontend/lex_chars.c` | the lexer: errors, character classes, comments and white space |
+| `frontend/lex_words.c` | the lexer: identifiers, dotted words and strings |
+| `frontend/lex_number.c` | the lexer: integer and float literals |
+| `frontend/ptx_lex_private.h` | what the files of the lexer share |
+| `frontend/ptx_private.h` | the tokens and the lexer state, shared by the lexer, the printer and the parser |
+| `frontend/parse_module.c` | the parser: the module and ptx_parse |
+| `frontend/parse_directives.c` | the parser: .version, .target, .address_size, .file, .loc and the performance directives |
+| `frontend/parse_declarations.c` | the parser: declarations and parameter lists |
+| `frontend/parse_instructions.c` | the parser: operands and instructions |
+| `frontend/parse_function.c` | the parser: statements, scopes and functions |
+| `frontend/parse_names.c` | the parser: the names of types, state spaces, special registers and linkages |
+| `frontend/parse_core.c` | the parser: growing arrays, errors, limits and the token stream |
+| `frontend/ptx_parse_private.h` | what the files of the parser share |
+| `frontend/ptx_print.c` | the printer: a module back to canonical PTX text |
+| `frontend/ptx_layout.c` | sizes, alignments and the layout of the parameters |
+| `middle/build.c` | the NIR builder: ptx_to_nir and the design of the builder (read first) |
+| `middle/ptx_nir_private.h` | what the files of the builder share |
+| `middle/util.c` | errors, the types of values, scopes and symbols |
+| `middle/operand.c` | special registers, operands, registers and the form checks |
+| `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
+| `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
+| `middle/mem.c` | ld and st |
+| `middle/workgroup.c` | the work group size of a kernel |
+| `middle/sync.c` | bar, membar, fence and shfl |
+| `middle/atomic.c` | atom and red |
+| `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |
+| `middle/body.c` | the body of a function: declarations, labels and statements |
+| `middle/call.c` | the inlining of a call |
+| `middle/layout.c` | the layout of the state spaces |
+| `middle/callgraph.c` | the walk of the calls and the layout of a module |
+| `middle/div.c` | div.rn.f32 from fused multiply-adds |
+| `middle/lower.c` | ptx_nir_lower: the lowering for NAK |
+| `chips/ptx_chips.h` | the SM registry: the row, the family and the lookup |
+| `chips/chips.c` | the list of the SM families and the lookup |
+| `chips/sm<N>x.c` | the SMs of one family (sm5x, sm6x, sm7x, sm8x, sm9x, sm10x, sm11x, sm12x) |
+| `tests/parse/` | the parser test (nvptx_parse_test), one file per concern; `ptx_parse_test.c` is main |
+| `tests/nir/` | the NIR builder test (ptx_nir_test), one file per concern |
+| `tests/features/` | the feature test (ptx_features_test): barriers, atomics, division, fma, calls |
+| `tests/ptx_layout_test.c` | the layout test |
+| `tests/ptx_chips_test.c` | the SM registry test |
+| `tests/ptx_test_util.h` | the counters and helpers every test program shares (and `ptx_test_util.c`) |
+| `tests/nvptx_compile_test.py` | the test of nvptx-compile |
+| `tests/data/` | the sample modules and the golden files (`golden/`) |
+
 ## What slice 1 covers
 
 - the module header: `.version`, `.target` (with its flags), `.address_size`;
@@ -253,11 +309,13 @@ supported yet, a `.target` newer than the SM, an SM it does not know,
 parameters over 32764 bytes, a block over 1024 threads, shared memory over
 65535 bytes and a kernel name over 255 bytes.
 
-The SMs the helper knows are rows in `chips/<family>.c` (`chips/ptx_chips.h`
-names the columns: `.sm = PTX_SM(12, 0)`, `.max_warps_per_sm`).  A new SM is a
-row in its family file; a new family is a file, an `extern` declaration and a list entry in
-`chips/chips.c`, and one line in `meson.build`.  `ptx_chips_test` checks that
-the rows are unique, in ascending order, usable and still all there.
+The SMs the helper knows are rows in `chips/<family>.c`.  `chips/ptx_chips.h`
+names the columns: `.sm = PTX_SM(12, 0)` is `--sm 120`, and `.max_warps_per_sm`
+is 32, 48 or 64.  A new SM is a row in its family file.  A new family is a
+file, an `extern` declaration and a list entry in `chips/chips.c`, and one line
+in `meson.build`.  `ptx_chips_test` checks that the rows are unique, in
+ascending order, carry a warp count of the enum, and that no shipped SM was
+removed or changed (its list is in the test).
 
 NAK knows SM 12.0 (Blackwell, the RTX 5060 Ti): the encoder, the latencies
 and the legalization all have it, so nothing is missing for 120.  The code
