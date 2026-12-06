@@ -7,7 +7,13 @@ and never submitted upstream.
 
 | File | Purpose |
 |---|---|
-| `make.sh` | the logic behind the top-level `Makefile` |
+| `make.sh` | the logic behind the top-level `Makefile`: reads the files of `make/` and runs one command |
+| `make/common.sh`, `make/settings.sh` | the failure helper; the settings from `MK_*` (sources, build directory, jobs, yes), the package and tool lists and the usage text |
+| `make/llvm.sh`, `make/llvm_native.sh` | the version check, the choice and the check of the `llvm-config`; the meson native file and the pkg-config directory |
+| `make/host.sh` | the host: refusing root, the job count, the architecture and the paths of the build |
+| `make/build.sh` | the commands `preflight`, `install-deps`, `configure` and `build` |
+| `make/checks.sh` | the checks of `make test` (`no-nouveau`, `no-host-visible-vram`, `compute-faults-at-engine`, `no-gallium-nouveau`) |
+| `make/test.sh`, `make/clean.sh` | the commands `test` and `clean` |
 | `preflight.sh` | the tool check (`make preflight`, `JSON=1` for `--json`) |
 | `tests/nvk-nvrm-probe.c` | lists Vulkan devices as JSON Lines and tries `vkCreateDevice` |
 | `tests/nvk-nvrm-compute.c` | the compute dispatch proof, one JSON Lines object per step |
