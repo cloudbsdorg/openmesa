@@ -1,0 +1,239 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * frontend/parse_function.c: the parser of libnvptx, the PTX front end of native CUDA:
+ * the statements, the scopes and the functions.
+ */
+
+#include "ptx_parse_private.h"
+
+/* Read one statement of a function body. */
+static bool
+ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
+{
+   struct ptx_stmt stmt;
+   const struct ptx_token *t = &p->tok;
+
+   memset(&stmt, 0, sizeof(stmt));
+   stmt.line = t->line;
+
+   if (t->kind == PTX_TOKEN_DOTWORD) {
+      if (!strcmp(t->text, ".file"))
+         return ptx_skip_file(p);
+      if (!strcmp(t->text, ".loc"))
+         return ptx_skip_loc(p);
+      if (ptx_is_perf_directive(t->text))
+         return ptx_parse_perf_directives(p, f);
+
+      {
+         enum ptx_space space;
+
+         if (!ptx_space_from_name(t->text, &space))
+            return ptx_error(p, t, "unknown directive %s", t->text);
+
+         if (!ptx_parse_decl(p, &stmt.u.decl, false))
+            return false;
+         stmt.kind = PTX_STMT_DECL;
+      }
+   } else {
+      const struct ptx_token *nx = ptx_peek(p);
+
+      if (!nx)
+         return false;
+
+      if (nx->kind == PTX_TOKEN_PUNCT && !strcmp(nx->text, ":")) {
+         /*
+          * A label is an identifier: a string or any other token that
+          * stands before a colon is not a label, and printing it would
+          * put text in the module that the parser did not read.
+          */
+         if (t->kind != PTX_TOKEN_IDENT)
+            return ptx_error(p, t, "expected a label");
+         stmt.kind = PTX_STMT_LABEL;
+         stmt.u.label = ralloc_strdup(p->ctx, t->text);
+         if (!stmt.u.label)
+            return ptx_oom(p);
+         if (!ptx_next(p))
+            return false;
+         if (!ptx_next(p))
+            return false;
+      } else {
+         if (!ptx_parse_insn(p, &stmt.u.insn))
+            return false;
+         stmt.kind = PTX_STMT_INSN;
+      }
+   }
+
+   if (!ptx_count_stmt(p))
+      return false;
+   if (!ptx_count_node(p))
+      return false;
+   if (!ptx_dyn_add(stmts, &stmt))
+      return ptx_oom(p);
+
+   return true;
+}
+
+/*
+ * Read the statements of a scope, up to the brace that closes it.
+ *
+ * A nested scope is a statement of its own: it holds the statements it
+ * contains, because a declaration of PTX lives in the scope it was made
+ * in.  The depth of the nesting is bounded, so that a module that opens
+ * scopes without closing them cannot exhaust the stack.
+ */
+static bool
+ptx_parse_scope(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts,
+                unsigned depth)
+{
+   /* Time: O(n) Space: O(n) */
+   for (;;) {
+      const struct ptx_token *t = &p->tok;
+
+      if (t->kind == PTX_TOKEN_EOF)
+         return ptx_error(p, t, "unexpected end of file");
+
+      /* The brace that closes the scope belongs to the caller. */
+      if (ptx_is_punct(p, "}"))
+         return true;
+
+      if (ptx_is_punct(p, "{")) {
+         struct ptx_stmt stmt;
+         struct ptx_dyn inner;
+
+         if (depth >= PTX_MAX_SCOPE_DEPTH)
+            return ptx_error(p, t,
+                             "the scopes are nested more than %u deep",
+                             PTX_MAX_SCOPE_DEPTH);
+
+         memset(&stmt, 0, sizeof(stmt));
+         stmt.kind = PTX_STMT_SCOPE;
+         stmt.line = t->line;
+         ptx_dyn_init(&inner, p->ctx, sizeof(struct ptx_stmt));
+         if (!ptx_next(p)) /* the '{' */
+            return false;
+         if (!ptx_parse_scope(p, f, &inner, depth + 1))
+            return false;
+         if (!ptx_is_punct(p, "}"))
+            return ptx_error(p, &p->tok, "expected '}'");
+         if (!ptx_next(p)) /* the '}' */
+            return false;
+         stmt.u.scope.stmts = inner.data;
+         stmt.u.scope.nstmts = inner.n;
+         p->copies += inner.copies;
+         if (!ptx_count_stmt(p))
+            return false;
+         if (!ptx_count_node(p))
+            return false;
+         if (!ptx_dyn_add(stmts, &stmt))
+            return ptx_oom(p);
+         continue;
+      }
+
+      if (!ptx_parse_stmt(p, f, stmts))
+         return false;
+   }
+}
+
+/* Read the body of a function. */
+static bool
+ptx_parse_body(struct ptx_parser *p, struct ptx_func *f)
+{
+   struct ptx_dyn stmts;
+
+   ptx_dyn_init(&stmts, p->ctx, sizeof(struct ptx_stmt));
+   if (!ptx_next(p)) /* the '{' */
+      return false;
+
+   if (!ptx_parse_scope(p, f, &stmts, 0))
+      return false;
+   if (!ptx_is_punct(p, "}"))
+      return ptx_error(p, &p->tok, "expected '}'");
+   if (!ptx_next(p)) /* the '}' */
+      return false;
+
+   f->stmts = stmts.data;
+   f->nstmts = stmts.n;
+
+   /* The list of the statements copied its elements when it grew. */
+   p->copies += stmts.copies;
+
+   return true;
+}
+
+/* Read one function of the module. */
+bool
+ptx_parse_func(struct ptx_parser *p)
+{
+   struct ptx_func f;
+   enum ptx_linkage linkage = PTX_LINKAGE_NONE;
+   bool is_entry;
+
+   memset(&f, 0, sizeof(f));
+   f.line = p->tok.line;
+
+   /* The statements of a function are counted on their own. */
+   p->func_stmts = 0;
+
+   /* The linkage words come first. */
+   /* Time: O(n) Space: O(1) */
+   while (p->tok.kind == PTX_TOKEN_DOTWORD &&
+          ptx_linkage_from_name(p->tok.text, &linkage)) {
+      if (!ptx_next(p))
+         return false;
+   }
+
+   if (ptx_is_dotword(p, ".entry")) {
+      is_entry = true;
+   } else if (ptx_is_dotword(p, ".func")) {
+      is_entry = false;
+   } else {
+      return ptx_error(p, &p->tok, "expected .entry or .func");
+   }
+   ptx_next(p);
+
+   f.is_entry = is_entry;
+   f.linkage = linkage;
+
+   /* The return parameters of a .func come before its name. */
+   if (!is_entry && ptx_is_punct(p, "(")) {
+      if (!ptx_parse_param_list(p, &f.ret_params, &f.nret_params))
+         return false;
+   }
+
+   if (p->tok.kind != PTX_TOKEN_IDENT)
+      return ptx_error(p, &p->tok, "expected a function name");
+   f.name = ralloc_strdup(p->ctx, p->tok.text);
+   if (!f.name)
+      return ptx_oom(p);
+   ptx_next(p);
+
+   if (ptx_is_punct(p, "(")) {
+      if (!ptx_parse_param_list(p, &f.params, &f.nparams))
+         return false;
+   }
+
+   /* The performance directives stand between the parameters and the body. */
+   if (!ptx_parse_perf_directives(p, &f))
+      return false;
+
+   if (ptx_is_punct(p, "{")) {
+      f.has_body = true;
+      if (!ptx_parse_body(p, &f))
+         return false;
+   } else if (ptx_is_punct(p, ";")) {
+      ptx_next(p);
+   } else {
+      return ptx_error(p, &p->tok, "expected '{' or ';'");
+   }
+
+   if (!ptx_count_node(p))
+      return false;
+   if (!ptx_dyn_add(&p->funcs, &f))
+      return ptx_oom(p);
+
+   return true;
+}

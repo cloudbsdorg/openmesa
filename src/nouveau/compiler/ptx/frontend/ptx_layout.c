@@ -4,7 +4,7 @@
  */
 
 /*
- * ptx_layout.c: sizes and layouts of the declarations of a module (CloudBSD
+ * frontend/ptx_layout.c: sizes and layouts of the declarations of a module (CloudBSD
  * fork, Track #2426).  See ptx_launch.h.
  */
 

@@ -6,13 +6,22 @@
 libnvptx = static_library(
   'nvptx',
   files(
-    'ptx_layout.c',
-    'ptx_lex.c',
-    'ptx_parse.c',
-    'ptx_print.c',
+    'frontend/parse_core.c',
+    'frontend/parse_declarations.c',
+    'frontend/parse_directives.c',
+    'frontend/parse_function.c',
+    'frontend/parse_instructions.c',
+    'frontend/parse_module.c',
+    'frontend/parse_names.c',
+    'frontend/ptx_layout.c',
+    'frontend/lex_chars.c',
+    'frontend/lex_number.c',
+    'frontend/lex_words.c',
+    'frontend/ptx_lex.c',
+    'frontend/ptx_print.c',
   ),
   dependencies : [idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'frontend'),
 )
 
 # CloudBSD fork: the NIR builder, the second slice of the front end.  It is
@@ -39,7 +48,7 @@ libnvptx_nir = static_library(
   ),
   link_with : libnvptx,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.', 'middle'),
+  include_directories : include_directories('.', 'frontend', 'middle'),
 )
 
 nvptx_parse_test = executable(

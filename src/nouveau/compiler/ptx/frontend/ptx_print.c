@@ -4,7 +4,7 @@
  */
 
 /*
- * ptx_print.c: the printer of libnvptx, the PTX front end of native CUDA.
+ * frontend/ptx_print.c: the printer of libnvptx, the PTX front end of native CUDA.
  *
  * CloudBSD fork, Track #2426.
  *

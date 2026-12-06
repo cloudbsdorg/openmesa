@@ -4,7 +4,7 @@
  */
 
 /*
- * ptx_private.h: what the lexer and the printer of libnvptx share with the
+ * frontend/ptx_private.h: what the lexer and the printer of libnvptx share with the
  * parser.
  *
  * CloudBSD fork, Track #2426.
