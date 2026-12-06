@@ -224,7 +224,7 @@ test_mem_errors(void)
 	CHECK(same_live(&base, &now));
 }
 
-/* The fake's operation numbers (the FAKE_OP_* above) are the ones its
+/* The fake's operation numbers (the FAKE_OP_* of nvkmd_test.h) are the ones its
  * message names: "operation N failed (injected)".  Each operation the tests
  * inject is triggered once and its number read back, so a renumbering in
  * libnvrm shows up here and not as a test that injects the wrong failure.

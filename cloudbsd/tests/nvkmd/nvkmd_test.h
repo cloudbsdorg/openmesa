@@ -35,7 +35,7 @@
 /* libnvrm's test controls of the fake backend (lib/libnvrm/nvrm_fake.h and
  * nvrm_internal.h, not installed): the operations whose failure it injects,
  * the properties it makes unavailable, and the software GPU's access.
- * test_fake_ops() reads each operation back by the failure it injects. */
+ * test_fake_ops() (mem.c) reads each operation back by the failure it injects. */
 #include "nvrm_fake.h"
 #include "nvrm_internal.h"
 
@@ -151,5 +151,8 @@ run_ctx(void);
 
 void
 run_bar(void);
+
+void
+run_decisions(void);
 
 #endif

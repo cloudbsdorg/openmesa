@@ -50,6 +50,7 @@ main(void)
 	run_va();
 	run_ctx();
 	run_bar();
+	run_decisions();
 
 	/* nothing is left in the device */
 	nvkmd_dev_destroy(dev);

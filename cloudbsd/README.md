@@ -172,10 +172,11 @@ inside `#if defined(__aarch64__)`.
   "not reported" and the BAR is **hidden** (fail closed). This is not a
   defect, but it is a lost resizable-BAR path: no host-visible VRAM there, and
   every mappable `LOCAL` object goes to system memory. A host-visible BAR on
-  amd64 needs the OS layer to report capability 6 as 0 first.
+  amd64 needs the OS layer to report capability 6 (`os_device_wc_active`) as 0
+  first.
 
-The rule lives in `nvkmd/nvrm/platform/host_bar.c`; the SoC decision beside it
-is `platform/soc.c`.
+The rule lives in `platform/host_bar.c` of the backend; the SoC decision beside
+it is `platform/soc.c`.  Both are tested in `tests/nvkmd/decisions.c`.
 
 `make test` checks this on the probe's output with `make.sh no-host-visible-vram FILE`
 (exit 0 holds, 1 a host-visible device-local type, named on stderr, 2 nothing to
