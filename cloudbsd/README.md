@@ -136,6 +136,9 @@ libnvrm, with no nouveau kernel driver and no DRM render node:
 | `nvkmd_nvrm_va.c` | VA ranges; binds, with splitting of a partly unbound range |
 | `nvkmd_nvrm_ctx.c` | one GPFIFO channel per context; exec; CPU-side waits and signals |
 | `nvkmd_nvrm_sync.c` | the binary sync the timeline sync of the runtime is made from |
+| `chips/chips.c`, `chips/<chip>.c` | the chips NVK knows by chipset number: one row per file (`gb10.c`), listed in `chips.c` and found with `nvkmd_nvrm_chip_find` |
+| `platform/soc.c` | decides whether the GPU is part of an SoC, from the chip row or the RM SoC flag |
+| `platform/host_bar.c` | can the CPU use the BAR: the OS layer's write-combining capability (see below) |
 
 Waits and signals run on the CPU: a signal waits for the GPU to finish the
 work submitted so far and then signals the sync. The GPU timestamp is the host
@@ -164,6 +167,9 @@ inside `#if defined(__aarch64__)`.
   defect, but it is a lost resizable-BAR path: no host-visible VRAM there, and
   every mappable `LOCAL` object goes to system memory. A host-visible BAR on
   amd64 needs the OS layer to report capability 6 as 0 first.
+
+The rule lives in `nvkmd/nvrm/platform/host_bar.c`; the SoC decision beside it
+is `platform/soc.c`.
 
 `make test` checks this on the probe's output with `make.sh no-host-visible-vram FILE`
 (exit 0 holds, 1 a host-visible device-local type, named on stderr, 2 nothing to
