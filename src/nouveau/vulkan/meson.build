@@ -335,7 +335,16 @@ endif
 if _nvrm_static.found()
   nvkmd_nvrm_test = executable(
     'nvkmd_nvrm_test',
-    files('../../../cloudbsd/tests/nvkmd-nvrm-test.c'),
+    files(
+      '../../../cloudbsd/tests/nvkmd/bar.c',
+      '../../../cloudbsd/tests/nvkmd/ctx.c',
+      '../../../cloudbsd/tests/nvkmd/fixtures.c',
+      '../../../cloudbsd/tests/nvkmd/mem.c',
+      '../../../cloudbsd/tests/nvkmd/nvkmd-nvrm-test.c',
+      '../../../cloudbsd/tests/nvkmd/pdev.c',
+      '../../../cloudbsd/tests/nvkmd/sync.c',
+      '../../../cloudbsd/tests/nvkmd/va.c',
+    ),
     include_directories : nvk_include_directories,
     dependencies : [
       nvk_deps_test,

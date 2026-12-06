@@ -11,7 +11,7 @@ and never submitted upstream.
 | `preflight.sh` | the tool check (`make preflight`, `JSON=1` for `--json`) |
 | `tests/nvk-nvrm-probe.c` | lists Vulkan devices as JSON Lines and tries `vkCreateDevice` |
 | `tests/nvk-nvrm-compute.c` | the compute dispatch proof, one JSON Lines object per step |
-| `tests/nvkmd-nvrm-test.c` | unit tests of the backend against libnvrm's fake backend |
+| `tests/nvkmd/` | unit tests of the backend against libnvrm's fake backend, one file per concern (`nvkmd-nvrm-test.c` is main) |
 | `tests/test-make-checks.sh` | checks `make.sh` check-command exit codes with fixture files |
 
 ## Build and test (FreeBSD, normal user)
