@@ -4,10 +4,10 @@
  */
 
 /*
- * ptx_nir_lower.c: the lowering of the NIR of the builder for NAK, in the
+ * middle/lower.c: the lowering of the NIR of the builder for NAK, in the
  * libnvptx front end of native CUDA (CloudBSD fork).
  *
- * The builder (ptx_nir.c) gives a function that is valid NIR but is not what
+ * The builder (the files of middle/) gives a function that is valid NIR but is not what
  * NAK reads: the state spaces are arrays that are reached through
  * dereferences, the control flow is a graph of blocks that jump to each
  * other, and the registers are variables.  This file turns it into what NAK
@@ -206,7 +206,7 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
          /* The parameters of a kernel are the launch's: they are read only. */
          /*
           * The builder refuses a store to the parameter space with the line
-          * of the instruction (lower_mem); this is the last word of the
+          * of the instruction (ptx_nir_lower_mem); this is the last word of the
           * lowering, for a shader that was not built by the builder.
           */
          lower_fail(ctx, 0, "a store to the parameter space is not supported "

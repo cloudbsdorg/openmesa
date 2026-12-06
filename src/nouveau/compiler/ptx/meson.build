@@ -20,13 +20,26 @@ libnvptx = static_library(
 libnvptx_nir = static_library(
   'nvptx_nir',
   files(
-    'ptx_nir.c',
-    'ptx_nir_div.c',
-    'ptx_nir_lower.c',
+    'middle/arith.c',
+    'middle/atomic.c',
+    'middle/bitwise.c',
+    'middle/body.c',
+    'middle/build.c',
+    'middle/call.c',
+    'middle/callgraph.c',
+    'middle/div.c',
+    'middle/flow.c',
+    'middle/layout.c',
+    'middle/lower.c',
+    'middle/mem.c',
+    'middle/operand.c',
+    'middle/sync.c',
+    'middle/util.c',
+    'middle/workgroup.c',
   ),
   link_with : libnvptx,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.'),
+  include_directories : include_directories('.', 'middle'),
 )
 
 nvptx_parse_test = executable(

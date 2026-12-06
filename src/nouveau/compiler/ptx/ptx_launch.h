@@ -75,7 +75,7 @@ ptx_decl_geometry(const struct ptx_decl *decl, uint64_t *size,
  * take.  slots holds n entries.  Returns 1; on failure returns 0 and names
  * the parameter in err (err may be NULL).
  *
- * The NIR builder (ptx_nir.c) lays the parameters out with this function and
+ * The NIR builder (middle/) lays the parameters out with this function and
  * nvptx-compile reports them with it, so they cannot differ; the test
  * nvptx_nir ties the two together on mixed alignments.
  */

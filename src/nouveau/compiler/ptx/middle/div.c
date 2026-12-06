@@ -4,7 +4,7 @@
  */
 
 /*
- * ptx_nir_div.c: div.rn.f32 of PTX as NIR (CloudBSD fork, Track #2426).
+ * middle/div.c: div.rn.f32 of PTX as NIR (CloudBSD fork, Track #2426).
  *
  * The PTX ISA says div.rn.f32 is IEEE 754 division, rounded to nearest even,
  * for every input: zeros, denormals, infinities and NaN included.  The

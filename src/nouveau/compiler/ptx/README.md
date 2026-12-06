@@ -205,7 +205,7 @@ deeper is refused with the limit.
   objects of a called function sit beside the kernel's.  Recursion is
   refused before the build, with the names.
 - `div.rn.f32` is IEEE division, correctly rounded for every input
-  (`ptx_nir_div.c`, from fused multiply-adds, branch free; `.ftz` flushes
+  (`middle/div.c`, from fused multiply-adds, branch free; `.ftz` flushes
   denormals).  `div.approx.f32` and `div.full.f32` use the reciprocal as the
   ISA allows; `div.f32` with no form is refused.  The test checks the result
   against the division of the host for every class of input and for a
@@ -220,7 +220,7 @@ deeper is refused with the limit.
 
 ## Slice 3: NAK and `nvptx-compile`
 
-`ptx_nir_lower` (`ptx_nir_lower.c`) takes the NIR of the builder, built for
+`ptx_nir_lower` (`middle/lower.c`) takes the NIR of the builder, built for
 one kernel (`ptx_to_nir_ex` with `ptx_nir_params.entry`), to what NAK reads:
 
 - the memory: `.global` is an access with the 64-bit address, `.shared` and

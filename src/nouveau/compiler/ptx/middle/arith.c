@@ -1,0 +1,350 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * middle/arith.c: the NIR builder of libnvptx (CloudBSD fork): mov and the
+ * arithmetic of PTX (add, mad, div and the rest).
+ */
+
+#include "ptx_nir_private.h"
+
+/*
+ * The arithmetic operations of the module.  The PTX ISA says div and rem
+ * of the integers truncate toward zero, so a signed rem is irem, not imod.
+ */
+static const struct ptx_nir_op ptx_nir_ariths[] = {
+   { "add", nir_op_fadd, nir_op_iadd, nir_op_iadd, false, false, false },
+   { "sub", nir_op_fsub, nir_op_isub, nir_op_isub, false, false, false },
+   { "mul", nir_op_fmul, nir_op_imul, nir_op_imul, false, false, true },
+   { "mad", nir_op_ffma, 0, 0, false, true, true },
+   { "fma", nir_op_ffma, 0, 0, false, true, false },
+   { "div", nir_op_fdiv, nir_op_idiv, nir_op_udiv, false, false, false },
+   { "rem", 0, nir_op_irem, nir_op_umod, false, false, false },
+};
+
+/* The arithmetic operation a PTX opcode names, or NULL when it names none. */
+const struct ptx_nir_op *
+ptx_nir_arith_of_name(const char *name)
+{
+   return ptx_nir_op_of_name(ptx_nir_ariths, ARRAY_SIZE(ptx_nir_ariths), name);
+}
+
+/*
+ * mov: the copy of a value.  cvta, the conversion of an address to the
+ * address of a state space, is the same copy: an address is a byte offset
+ * into the variable of its space, so the conversion does not change the
+ * value, and the space of an address is named by the instruction that reads
+ * or writes it.
+ */
+bool
+ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty ty;
+   nir_def *value;
+
+   if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
+      return false;
+
+   value = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   if (!value)
+      return false;
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line);
+}
+
+/* The result of an arithmetic operation of the module. */
+static nir_def *
+arith_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
+             const struct ptx_nir_ty *ty, bool hi, nir_def *a, nir_def *b,
+             nir_def *c)
+{
+   nir_def *r;
+
+   if (hi) {
+      /* The high half of the product, and mad adds to it. */
+      r = nir_build_alu2(&ctx->b,
+                         ty->is_signed ? nir_op_imul_high : nir_op_umul_high,
+                         a, b);
+      return op->is_mad ? nir_iadd(&ctx->b, r, c) : r;
+   }
+
+   if (op->is_mad) {
+      /* mad multiplies and adds: it is not one operation. */
+      if (ty->is_float)
+         return nir_build_alu3(&ctx->b, op->float_op, a, b, c);
+
+      return nir_iadd(&ctx->b, nir_imul(&ctx->b, a, b), c);
+   }
+
+   if (ty->is_float)
+      return nir_build_alu2(&ctx->b, op->float_op, a, b);
+   if (ty->is_signed)
+      return nir_build_alu2(&ctx->b, op->signed_op, a, b);
+
+   return nir_build_alu2(&ctx->b, op->unsigned_op, a, b);
+}
+
+/*
+ * Does the instruction ask for a form the operation has?  The .hi and .lo
+ * halves exist for the integer mul and mad only, and a float has no rem.
+ */
+static bool
+check_arith_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                 const struct ptx_nir_op *op, const struct ptx_nir_ty *ty)
+{
+   static const char *const halves[] = { "hi", "lo" };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(halves); i++) {
+      if (ptx_nir_has_modifier(insn, halves[i]) && !op->has_hi) {
+         ptx_nir_fail(ctx, insn->line, "the instruction %s has no .%s form",
+                      insn->opcode, halves[i]);
+         return false;
+      }
+   }
+
+   if (ptx_nir_has_modifier(insn, "hi") && ptx_nir_has_modifier(insn, "wide")) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s names both .hi and .wide",
+                   insn->opcode);
+      return false;
+   }
+
+   for (i = 0; i < ARRAY_SIZE(halves); i++) {
+      if (ty->is_float && ptx_nir_has_modifier(insn, halves[i])) {
+         ptx_nir_fail(ctx, insn->line, "the instruction %s with .%s needs an integer "
+                               "type", insn->opcode, halves[i]);
+         return false;
+      }
+   }
+
+   if (ty->is_float && !op->float_op) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s has no form for floats",
+                   insn->opcode);
+      return false;
+   }
+
+   return true;
+}
+
+/* Flush a denormal float (given as bits) to the zero of its sign. */
+static nir_def *
+flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x)
+{
+   nir_builder *b = &ctx->b;
+   nir_def *mag = nir_iand_imm(b, x, 0x7fffffff);
+
+   return nir_bcsel(b, nir_ult(b, mag, nir_imm_int(b, 0x00800000)),
+                    nir_iand_imm(b, x, 0x80000000), x);
+}
+
+/*
+ * div.f32.  The ISA (div) has three forms: .rn is IEEE division, correctly
+ * rounded to nearest even; .approx and .full may use the reciprocal, which
+ * is what NAK makes of a plain fdiv.  A div.f32 with none of them is
+ * refused: the ISA requires one of the three.  .ftz flushes the denormals
+ * of the operands and of the result of the .rn form to zero.
+ */
+static nir_def *
+div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
+        nir_def *b)
+{
+   bool ftz = ptx_nir_has_modifier(insn, "ftz");
+   nir_def *r;
+
+   if (ptx_nir_has_modifier(insn, "approx") || ptx_nir_has_modifier(insn, "full"))
+      return nir_fdiv(&ctx->b, a, b);
+
+   if (!ptx_nir_has_modifier(insn, "rn")) {
+      ptx_nir_fail(ctx, insn->line, "div.f32 needs a form: .rn (IEEE), .approx or "
+                            ".full; write div.rn.f32 for IEEE division");
+      return NULL;
+   }
+
+   if (ftz) {
+      a = flush_denormal(ctx, a);
+      b = flush_denormal(ctx, b);
+   }
+   r = ptx_nir_div_rn_f32(&ctx->b, a, b, NULL, NULL);
+   return ftz ? flush_denormal(ctx, r) : r;
+}
+
+/*
+ * The float forms of mad and fma.  Both are float operations of 32 or 64
+ * bits and the ISA requires a rounding mode on them.  Only .rn can be
+ * built: NIR has no rounding mode on one operation, so .rz, .rm and .rp are
+ * refused by ptx_nir_refuse_modifiers, never rounded to nearest.  .ftz and .sat are
+ * the forms of f32 only.
+ *
+ * CloudBSD fork: the ISA gives mad a rounding mode of its own, .rn alone
+ * (mad.rnd).  Without it the product is rounded to the precision of the
+ * type before the addition, which is two roundings, and NIR has no
+ * operation that rounds twice: mad.rn is the fused one, the same as
+ * fma.rn.  A mad of floats without .rn is therefore refused rather than
+ * built as the fused operation, which would round once.
+ */
+static bool
+check_fmad_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                const struct ptx_nir_ty *ty)
+{
+   bool is_fma = !strcmp(insn->opcode, "fma");
+   static const char *const f32_only[] = { "ftz", "sat" };
+   unsigned i;
+
+   if (is_fma && (!ty->is_float || (ty->bits != 32 && ty->bits != 64))) {
+      ptx_nir_fail(ctx, insn->line, "the instruction fma is supported for f32 and "
+                            "f64 only");
+      return false;
+   }
+
+   if (is_fma && !ptx_nir_has_modifier(insn, "rn")) {
+      ptx_nir_fail(ctx, insn->line, "fma needs a rounding mode: write fma.rn.%s; "
+                            "only .rn is supported",
+                   ty->bits == 64 ? "f64" : "f32");
+      return false;
+   }
+
+   if (!is_fma && ty->is_float) {
+      if (ty->bits != 32 && ty->bits != 64) {
+         ptx_nir_fail(ctx, insn->line, "the instruction mad is supported for f32 and "
+                               "f64 only");
+         return false;
+      }
+
+      if (!ptx_nir_has_modifier(insn, "rn")) {
+         ptx_nir_fail(ctx, insn->line, "mad needs a rounding mode: write mad.rn.%s; "
+                               "only .rn is supported",
+                      ty->bits == 64 ? "f64" : "f32");
+         return false;
+      }
+   }
+
+   for (i = 0; i < ARRAY_SIZE(f32_only); i++) {
+      if (ptx_nir_has_modifier(insn, f32_only[i]) &&
+          (!ty->is_float || ty->bits != 32)) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction %s needs "
+                               "the type f32", f32_only[i], insn->opcode);
+         return false;
+      }
+   }
+
+   return true;
+}
+
+/*
+ * The value of an arithmetic operation that is not div.  A float mad or fma
+ * with .rn is fused and rounded once, to nearest even: the operation is
+ * exact, so that no pass splits it into a multiply and an add.  .ftz
+ * flushes the denormals of the operands and of the result, and .sat
+ * saturates the result.
+ */
+static nir_def *
+mad_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+           const struct ptx_nir_op *op, const struct ptx_nir_ty *ty,
+           const struct ptx_nir_ty *dst_ty, nir_def *a, nir_def *b,
+           nir_def *c)
+{
+   bool fp_mad = op->is_mad && ty->is_float;
+   bool ftz = fp_mad && ty->bits == 32 && ptx_nir_has_modifier(insn, "ftz");
+   uint32_t saved = ctx->b.fp_math_ctrl;
+   nir_def *r;
+
+   /*
+    * CloudBSD fork: the float arithmetic of PTX is IEEE.  Every operation is
+    * rounded once, to nearest even, and it is neither reassociated nor
+    * contracted: the ISA says so of add, sub and mul, and a fused mad is
+    * rounded once as well.  NIR reassociates the float arithmetic that is
+    * not marked exact (the algebraic pass of NIR rewrites
+    * fadd(fmul(a,b), fmul(a,c)) into fmul(a, fadd(b,c))), so every float
+    * operation the builder makes is marked exact.  The division does the
+    * same with nir_fp_no_fast_math.
+    */
+   if (ty->is_float)
+      ctx->b.fp_math_ctrl |= nir_fp_exact;
+   if (ftz) {
+      a = flush_denormal(ctx, a);
+      b = flush_denormal(ctx, b);
+      c = flush_denormal(ctx, c);
+   }
+   r = arith_result(ctx, op, dst_ty, ptx_nir_has_modifier(insn, "hi"), a, b, c);
+   ctx->b.fp_math_ctrl = saved;
+   if (ftz)
+      r = flush_denormal(ctx, r);
+   if (fp_mad && ptx_nir_has_modifier(insn, "sat"))
+      r = nir_fsat(&ctx->b, r);
+
+   return r;
+}
+
+/* The checks of an arithmetic instruction; its type goes to ty. */
+static bool
+check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+            const struct ptx_nir_op *op, struct ptx_nir_ty *ty)
+{
+   bool float_mad = op->is_mad && (ptx_nir_has_modifier(insn, "f32") ||
+                                   ptx_nir_has_modifier(insn, "f64"));
+
+   return ptx_nir_check_form(ctx, insn, op->is_mad ? 4 : 3, true) &&
+          ptx_nir_refuse_modifiers(ctx, insn, float_mad) &&
+          ptx_nir_ty_of_insn(ctx, insn, ty) && check_arith_form(ctx, insn, op, ty) &&
+          (!op->is_mad || check_fmad_form(ctx, insn, ty));
+}
+
+/* The arithmetic of the module: add, sub, mul, mad, fma, div and rem. */
+bool
+ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                    const struct ptx_nir_op *op)
+{
+   struct ptx_nir_ty ty;
+   struct ptx_nir_ty dst_ty;
+   struct ptx_nir_ty src_ty;
+   bool wide = ptx_nir_has_modifier(insn, "wide");
+   nir_def *a, *b, *c = NULL, *r;
+
+   if (!check_arith(ctx, insn, op, &ty))
+      return false;
+
+   /*
+    * The result has the width of the register it goes into: a widening
+    * operation names 32-bit operands and writes 64 bits.  Its sign and its
+    * kind come from the type of the instruction.
+    */
+   if (!ptx_nir_reg_ty(ctx, insn->operands[0].name, &dst_ty, insn->line))
+      return false;
+   dst_ty.is_float = ty.is_float;
+   dst_ty.is_signed = ty.is_signed;
+
+   /* A widening operation takes 32-bit operands and gives a 64-bit result. */
+   src_ty = ty;
+   if (wide)
+      src_ty.bits = 32;
+
+   a = ptx_nir_operand_value(ctx, &insn->operands[1], &src_ty, insn);
+   b = ptx_nir_operand_value(ctx, &insn->operands[2], &src_ty, insn);
+   if (!a || !b)
+      return false;
+
+   if (op->is_mad) {
+      c = ptx_nir_operand_value(ctx, &insn->operands[3], &src_ty, insn);
+      if (!c)
+         return false;
+   }
+
+   if (wide) {
+      a = ptx_nir_widen(ctx, a, &src_ty, dst_ty.bits);
+      b = ptx_nir_widen(ctx, b, &src_ty, dst_ty.bits);
+      if (c)
+         c = ptx_nir_widen(ctx, c, &src_ty, dst_ty.bits);
+   }
+
+   if (!strcmp(insn->opcode, "div") && ty.is_float && ty.bits == 32) {
+      r = div_f32(ctx, insn, a, b);
+      if (!r)
+         return false;
+   } else {
+      r = mad_result(ctx, insn, op, &ty, &dst_ty, a, b, c);
+   }
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}

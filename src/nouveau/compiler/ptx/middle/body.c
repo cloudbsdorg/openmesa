@@ -1,0 +1,292 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * middle/body.c: the NIR builder of libnvptx (CloudBSD fork): the body of a
+ * function: declarations, labels and statements.
+ */
+
+#include "ptx_nir_private.h"
+
+/* The variables of the registers a declaration names. */
+static bool
+declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+             unsigned line)
+{
+   struct ptx_nir_ty ty;
+   unsigned count, i;
+
+   if (!ptx_nir_ty_of_ptx_type(decl->type, &ty)) {
+      ptx_nir_fail(ctx, line, "the type of the register %s is not supported yet",
+                   decl->name);
+      return false;
+   }
+
+   count = decl->param_count ? decl->param_count : 1;
+   for (i = 0; i < count; i++) {
+      const struct glsl_type *type = ptx_nir_glsl_type_of_access(&ty);
+      struct ptx_nir_reg *reg;
+      nir_variable *var;
+      char *name;
+
+      if (decl->param_count)
+         name = ralloc_asprintf(ctx->mem_ctx, "%s%u", decl->name, i);
+      else
+         name = ralloc_strdup(ctx->mem_ctx, decl->name);
+
+      var = nir_local_variable_create(ctx->impl, type, name);
+
+      reg = ralloc(ctx->mem_ctx, struct ptx_nir_reg);
+      reg->var = var;
+      reg->ty = ty;
+      reg->type = decl->type;
+      _mesa_hash_table_insert(ctx->regs, name, reg);
+   }
+
+   return true;
+}
+
+/* The declarations of a body, in the scopes they live in. */
+static bool
+declare_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+             unsigned nstmts)
+{
+   unsigned i;
+
+   for (i = 0; i < nstmts; i++) {
+      const struct ptx_stmt *stmt = &stmts[i];
+
+      switch (stmt->kind) {
+      case PTX_STMT_DECL:
+         if (stmt->u.decl.space == PTX_SPACE_REG &&
+             !declare_regs(ctx, &stmt->u.decl, stmt->line))
+            return false;
+         break;
+
+      case PTX_STMT_SCOPE:
+         if (!declare_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts))
+            return false;
+         break;
+
+      default:
+         break;
+      }
+   }
+
+   return true;
+}
+
+/*
+ * The statements of a body, in the order they are lowered: the labels and
+ * the instructions, with the scopes opened.  The declarations are not in
+ * the list: they have been read already, and a statement that follows one
+ * is the statement that follows the one before it.
+ */
+struct ptx_nir_flat {
+   const struct ptx_stmt **stmts;
+   const struct ptx_nir_scope **scopes; /* the scope of each statement */
+   unsigned nstmts;
+};
+
+/* How many statements of the list the body holds, scopes included. */
+static unsigned
+count_flat(const struct ptx_stmt *stmts, unsigned nstmts)
+{
+   unsigned i, n = 0;
+
+   for (i = 0; i < nstmts; i++) {
+      if (stmts[i].kind == PTX_STMT_SCOPE)
+         n += count_flat(stmts[i].u.scope.stmts, stmts[i].u.scope.nstmts);
+      else if (stmts[i].kind != PTX_STMT_DECL)
+         n++;
+   }
+
+   return n;
+}
+
+static bool
+flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+             unsigned nstmts, const struct ptx_nir_scope *scope,
+             struct ptx_nir_flat *flat)
+{
+   unsigned i;
+
+   for (i = 0; i < nstmts; i++) {
+      const struct ptx_stmt *stmt = &stmts[i];
+
+      if (stmt->kind == PTX_STMT_SCOPE) {
+         struct hash_entry *entry = _mesa_hash_table_search(ctx->scope_of,
+                                                            stmt);
+
+         /*
+          * CloudBSD fork: the scope of a block is known when the body is
+          * laid out.  A block whose scope is not known is a defect of the
+          * builder, and it must be a diagnostic and not a crash.
+          */
+         if (!entry || !entry->data) {
+            ptx_nir_fail(ctx, stmt->line, "the scope of the block at line %u is not "
+                  "known", stmt->line);
+            return false;
+         }
+
+         if (!flatten_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
+                           entry->data, flat))
+            return false;
+         continue;
+      }
+
+      if (stmt->kind != PTX_STMT_DECL) {
+         flat->scopes[flat->nstmts] = scope;
+         flat->stmts[flat->nstmts++] = stmt;
+      }
+   }
+
+   return true;
+}
+
+/* The labels of a body get a block each. */
+static bool
+make_labels(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
+{
+   unsigned i;
+
+   for (i = 0; i < flat->nstmts; i++) {
+      const struct ptx_stmt *stmt = flat->stmts[i];
+
+      if (stmt->kind != PTX_STMT_LABEL)
+         continue;
+
+      if (ptx_nir_find_label(ctx, stmt->u.label)) {
+         ptx_nir_fail(ctx, stmt->line, "the label %s is defined twice", stmt->u.label);
+         return false;
+      }
+
+      _mesa_hash_table_insert(ctx->labels, stmt->u.label,
+                              nir_block_create(ctx->impl));
+   }
+
+   return true;
+}
+
+/* The body of a function. */
+static bool
+lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
+{
+   unsigned i;
+
+   for (i = 0; i < flat->nstmts; i++) {
+      const struct ptx_stmt *stmt = flat->stmts[i];
+
+      if (stmt->kind == PTX_STMT_LABEL) {
+         nir_block *label = ptx_nir_find_label(ctx, stmt->u.label);
+
+         if (ctx->block) {
+            /* The block that ends here falls into the label. */
+            nir_goto(&ctx->b, label);
+         }
+
+         label->cf_node.parent = &ctx->impl->cf_node;
+         exec_list_push_tail(&ctx->impl->body, &label->cf_node.node);
+         ctx->b.cursor = nir_after_block(label);
+         ctx->block = label;
+         continue;
+      }
+
+      if (!ctx->block) {
+         /* The code after a jump: a block of its own that nothing enters. */
+         ctx->block = ptx_nir_new_block(ctx);
+         ctx->b.cursor = nir_after_block(ctx->block);
+      }
+
+      ctx->scope = flat->scopes[i];
+      if (!ptx_nir_lower_insn(ctx, &stmt->u.insn))
+         return false;
+
+      if (ctx->failed)
+         return false;
+   }
+
+   return true;
+}
+
+/* Every block of the function ends with a jump. */
+static void
+end_blocks(struct ptx_nir_ctx *ctx)
+{
+   nir_foreach_block_unstructured(block, ctx->impl) {
+      if (nir_block_ends_in_jump(block))
+         continue;
+
+      ctx->b.cursor = nir_after_block(block);
+      nir_jump(&ctx->b, nir_jump_return);
+   }
+}
+
+/*
+ * The body of a function with the layout: its registers, its labels and its
+ * statements, written at the cursor.  The function that a call inlines is
+ * built the same way, with the state of its caller put aside.
+ */
+bool
+ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
+                            const struct ptx_nir_layout *layout)
+{
+   const struct ptx_func *func = layout->func;
+   struct ptx_nir_flat flat;
+   unsigned n;
+
+   ctx->layout = layout;
+   ctx->scope = layout->scope;
+   ctx->regs = _mesa_string_hash_table_create(ctx->mem_ctx);
+   ctx->labels = _mesa_string_hash_table_create(ctx->mem_ctx);
+
+   if (!declare_body(ctx, func->stmts, func->nstmts))
+      return false;
+
+   n = count_flat(func->stmts, func->nstmts);
+   flat.stmts = ralloc_array(ctx->mem_ctx, const struct ptx_stmt *, n ? n : 1);
+   flat.scopes = ralloc_array(ctx->mem_ctx, const struct ptx_nir_scope *,
+                              n ? n : 1);
+   flat.nstmts = 0;
+   flatten_body(ctx, func->stmts, func->nstmts, layout->scope, &flat);
+   if (ctx->failed)
+      return false;
+
+   return make_labels(ctx, &flat) && lower_body(ctx, &flat);
+}
+
+/* The function of the module. */
+bool
+ptx_nir_lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout)
+{
+   const struct ptx_func *func = layout->func;
+   nir_function *function = nir_function_create(ctx->shader, func->name);
+   nir_block *start;
+
+   ctx->root = func;
+   ctx->aliases = layout->formals;
+   ctx->ret_block = NULL;
+   function->is_entrypoint = func->is_entry;
+   ctx->impl = nir_function_impl_create(function);
+   ctx->impl->structured = false;
+   ctx->b = nir_builder_create(ctx->impl);
+
+   /*
+    * The implementation starts with a link from the start block to the end
+    * block.  The body of the function replaces it.
+    */
+   start = nir_start_block(ctx->impl);
+   nir_block_remove_pred(ctx->impl->end_block, start);
+   start->successors[0] = NULL;
+   ctx->block = start;
+   ctx->b.cursor = nir_after_block(start);
+
+   if (!ptx_nir_lower_function_body(ctx, layout))
+      return false;
+
+   end_blocks(ctx);
+
+   return true;
+}

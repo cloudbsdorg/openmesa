@@ -1,0 +1,306 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * middle/layout.c: the NIR builder of libnvptx (CloudBSD fork): the layout of
+ * the state spaces: the size and the offset of every object.
+ */
+
+#include "ptx_nir_private.h"
+
+/*
+ * The size and the alignment of an object of the module, in bytes.  The
+ * parameters and the objects take their room the same way: an array takes
+ * its count times the size of its type, and a scalar takes one.  The what is
+ * "object" or "parameter", for the messages.
+ */
+bool
+ptx_nir_decl_geometry(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                      unsigned line, const char *what, uint64_t *size,
+                      unsigned *align)
+{
+   struct ptx_nir_ty ty;
+   const char *why = "";
+
+   if (!ptx_nir_ty_of_ptx_type(decl->type, &ty)) {
+      ptx_nir_fail(ctx, line, "the type of the %s %s is not supported yet", what,
+                   decl->name);
+      return false;
+   }
+
+   /* CloudBSD fork: one source of sizes, shared with nvptx-compile. */
+   if (!ptx_decl_geometry(decl, size, align, &why)) {
+      ptx_nir_fail(ctx, line, "the %s %s has no size: %s", what, decl->name, why);
+      return false;
+   }
+
+   return true;
+}
+
+/* Take room in a state space: the offset of the room. */
+static uint64_t
+take_room(struct ptx_nir_arena *arena, uint64_t size, unsigned align)
+{
+   uint64_t offset = align64(arena->used, align);
+
+   arena->used = offset + size;
+   return offset;
+}
+
+/*
+ * The declaration of an object: it takes room in its space and is known by
+ * its name in the scope it is given, the one of the module or the one of the
+ * block of a function that declares it.
+ *
+ * CloudBSD fork: a .param object of a call lives in local memory (the
+ * caller and the callee both see it there).  An "extern .shared" array has
+ * no size: it is put at the end of the static shared memory when the layout
+ * is done (layout_dynamic_shared, in callgraph.c).
+ */
+bool
+ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
+                    struct ptx_nir_scope *scope)
+{
+   enum ptx_nir_space space;
+   struct ptx_nir_symbol *sym;
+   uint64_t size = 0;
+   unsigned align = 1;
+   bool dynamic = false;
+
+   switch (decl->space) {
+   case PTX_SPACE_SHARED:
+      space = PTX_NIR_SHARED;
+      break;
+   case PTX_SPACE_LOCAL:
+   case PTX_SPACE_PARAM:
+      space = PTX_NIR_LOCAL;
+      break;
+   default:
+      /* The other spaces hold no object. */
+      return true;
+   }
+
+   if (decl->unsized && decl->space == PTX_SPACE_SHARED) {
+      struct ptx_nir_ty ty;
+
+      if (decl->linkage != PTX_LINKAGE_EXTERN) {
+         ptx_nir_fail(ctx, line, "the object %s has no size: an array without a size "
+                         "is the dynamic shared memory, which is declared "
+                         ".extern .shared", decl->name);
+         return false;
+      }
+      if (!ptx_nir_ty_of_ptx_type(decl->type, &ty)) {
+         ptx_nir_fail(ctx, line, "the type of the object %s is not supported yet",
+                      decl->name);
+         return false;
+      }
+      dynamic = true;
+
+      /*
+       * CloudBSD fork: the alignment that was written must be a power of
+       * two, as it is for the objects that have a size (ptx_decl_geometry):
+       * the natural alignment of the type must not hide a bad one.  The
+       * dynamic shared memory is aligned up to it at the end of the layout.
+       */
+      if (decl->align & (decl->align - 1)) {
+         ptx_nir_fail(ctx, line, "the alignment %u of the object %s is not a power "
+                         "of two", decl->align, decl->name);
+         return false;
+      }
+      align = MAX2(decl->align, (ty.bits + 7) / 8);
+   } else if (!ptx_nir_decl_geometry(ctx, decl, line, "object", &size, &align)) {
+      return false;
+   }
+
+   if (ptx_nir_hash_find(scope->symbols, decl->name)) {
+      ptx_nir_fail(ctx, line, "the object %s is declared twice", decl->name);
+      return false;
+   }
+
+   sym = rzalloc(ctx->mem_ctx, struct ptx_nir_symbol);
+   sym->size = size;
+   sym->is_param = decl->space == PTX_SPACE_PARAM;
+   if (dynamic) {
+      ctx->dyn = reralloc(ctx->mem_ctx, ctx->dyn, struct ptx_nir_symbol *,
+                          ctx->ndyn + 1);
+      ctx->dyn[ctx->ndyn++] = sym;
+      ctx->dyn_align = MAX2(ctx->dyn_align, align);
+   } else {
+      sym->offset = take_room(&ctx->arenas[space], size, align);
+   }
+   _mesa_hash_table_insert(scope->symbols, decl->name, sym);
+   ptx_nir_remember_decl(ctx, decl->name, line);
+
+   return true;
+}
+
+/* The declarations of a body of a function. */
+bool
+ptx_nir_layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+                    unsigned nstmts, struct ptx_nir_scope *scope)
+{
+   unsigned i;
+
+   for (i = 0; i < nstmts; i++) {
+      const struct ptx_stmt *stmt = &stmts[i];
+
+      switch (stmt->kind) {
+      case PTX_STMT_DECL:
+         if (!ptx_nir_layout_decl(ctx, &stmt->u.decl, stmt->line, scope))
+            return false;
+         break;
+
+      case PTX_STMT_SCOPE: {
+         struct ptx_nir_scope *inner = ptx_nir_scope_create(ctx, scope);
+
+         _mesa_hash_table_insert(ctx->scope_of, stmt, inner);
+         if (!ptx_nir_layout_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
+                                  inner))
+            return false;
+         break;
+      }
+
+      default:
+         break;
+      }
+   }
+
+   return true;
+}
+
+/*
+ * The parameters and the return values of a plain function, built on its own
+ * (the module is built whole): objects of local memory.  A call gives the
+ * function the objects of its caller instead (ptx_nir_lower_call).
+ */
+static bool
+layout_formals(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout)
+{
+   const struct ptx_func *func = layout->func;
+   unsigned i;
+
+   /* A kernel build inlines the function: it has no room of its own. */
+   if (ctx->only_entry)
+      return true;
+
+   layout->formals = _mesa_string_hash_table_create(ctx->mem_ctx);
+   for (i = 0; i < func->nret_params + func->nparams; i++) {
+      const struct ptx_decl *decl = i < func->nret_params
+                                       ? &func->ret_params[i]
+                                       : &func->params[i - func->nret_params];
+      struct ptx_nir_symbol *sym;
+      uint64_t size;
+      unsigned align;
+
+      if (!ptx_nir_decl_geometry(ctx, decl, decl->line, "parameter", &size, &align))
+         return false;
+
+      sym = rzalloc(ctx->mem_ctx, struct ptx_nir_symbol);
+      sym->size = size;
+      sym->is_param = true;
+      sym->offset = take_room(&ctx->arenas[PTX_NIR_LOCAL], size, align);
+      _mesa_hash_table_insert(layout->formals, decl->name, sym);
+   }
+
+   return true;
+}
+
+/*
+ * The parameters of a kernel take room in the parameter space, at the offsets
+ * of ptx_param_layout (the one layout of the compiler).  The parameters of a
+ * plain function take none: a call hands them over in memory of the caller.
+ */
+bool
+ptx_nir_layout_params(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout)
+{
+   const struct ptx_func *func = layout->func;
+   struct ptx_param_slot *slots;
+   char err[128];
+   uint64_t total;
+   unsigned i;
+
+   if (!func->is_entry)
+      return layout_formals(ctx, layout);
+
+   for (i = 0; i < func->nparams; i++) {
+      struct ptx_nir_ty ty;
+
+      if (!ptx_nir_ty_of_ptx_type(func->params[i].type, &ty)) {
+         ptx_nir_fail(ctx, func->params[i].line,
+                      "the type of the parameter %s is not supported yet",
+                      func->params[i].name);
+         return false;
+      }
+   }
+
+   slots = ralloc_array(ctx->mem_ctx, struct ptx_param_slot,
+                        func->nparams ? func->nparams : 1);
+   if (!ptx_param_layout(func->params, func->nparams, slots, &total, err,
+                         sizeof(err))) {
+      ptx_nir_fail(ctx, func->line, "%s", err);
+      return false;
+   }
+
+   for (i = 0; i < func->nparams; i++) {
+      uint64_t *offset = ralloc(ctx->mem_ctx, uint64_t);
+
+      *offset = take_room(&ctx->arenas[PTX_NIR_PARAM], slots[i].size,
+                          slots[i].align) ;
+
+      /*
+       * CloudBSD fork: the offset of the parameter must be the one the
+       * layout of the compiler gives, because that is the offset the launch
+       * puts the parameter at (ptx_launch.h).  A check that vanishes in a
+       * release build would let the kernel read the wrong parameter, so it
+       * is a diagnostic of the builder.
+       */
+      if (*offset != slots[i].offset) {
+         ptx_nir_fail(ctx, func->params[i].line, "the parameter %s is at the offset "
+               "%llu and the layout says %llu", func->params[i].name,
+               (unsigned long long)*offset,
+               (unsigned long long)slots[i].offset);
+         return false;
+      }
+
+      _mesa_hash_table_insert(layout->params, func->params[i].name, offset);
+      ptx_nir_remember_decl(ctx, func->params[i].name, func->params[i].line);
+   }
+
+   return true;
+}
+
+/* The names of the spaces, for the messages. */
+const char *const ptx_nir_space_names[PTX_NIR_NSPACES] = {
+   [PTX_NIR_PARAM] = "param",
+   [PTX_NIR_GLOBAL] = "global",
+   [PTX_NIR_SHARED] = "shared",
+   [PTX_NIR_LOCAL] = "local",
+};
+
+/*
+ * A space whose array NIR sizes in 32 bits must fit in them.  The owner is
+ * the function whose objects took the room, or NULL for the module scope.
+ */
+bool
+ptx_nir_check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
+                   unsigned line)
+{
+   unsigned s;
+
+   for (s = 0; s < PTX_NIR_NSPACES; s++) {
+      if (s == PTX_NIR_GLOBAL || ctx->arenas[s].used <= PTX_NIR_MAX_SPACE_BYTES)
+         continue;
+
+      ptx_nir_fail(ctx, line, "the %s space of %llu bytes is too large for %s %s: "
+                      "the limit is %llu bytes", ptx_nir_space_names[s],
+                   (unsigned long long)ctx->arenas[s].used,
+                   !owner ? "the" : owner->is_entry ? "the kernel" : "the function",
+                   owner ? owner->name : "module",
+                   (unsigned long long)PTX_NIR_MAX_SPACE_BYTES);
+      return false;
+   }
+
+   return true;
+}
