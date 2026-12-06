@@ -11,6 +11,7 @@
  */
 
 #include "ptx_nir.h"
+#include "chips/ptx_chips.h"
 
 #include "compiler/glsl_types.h"
 #include "nak.h"
@@ -29,17 +30,6 @@
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
 #define NVPTX_JSON_SCHEMA_VERSION 2
-
-/* The SMs the compiler is asked for: NAK knows them all. */
-static const struct {
-   unsigned sm;
-   unsigned warps_per_sm;
-} nvptx_sms[] = {
-   { 50, 64 },  { 52, 64 },  { 53, 64 },  { 60, 64 },  { 61, 64 },
-   { 62, 64 },  { 70, 64 },  { 72, 64 },  { 75, 32 },  { 80, 64 },
-   { 86, 48 },  { 87, 48 },  { 89, 48 },  { 90, 64 },  { 100, 64 },
-   { 101, 48 }, { 103, 64 }, { 110, 48 }, { 120, 48 }, { 121, 48 },
-};
 
 /*
  * NAK asks its user for where the graphics sample tables and the printf
@@ -364,17 +354,13 @@ compile_kernel(void *ctx, const struct ptx_module *m,
    return rc;
 }
 
-/* The warps of an SM the table knows, or 0. */
+/* The warps of an SM the registry knows, or 0. */
 static unsigned
 warps_of_sm(unsigned sm)
 {
-   unsigned i;
+   const struct ptx_chip *chip = ptx_chip_find(&ptx_chip_registry_default, sm);
 
-   for (i = 0; i < sizeof(nvptx_sms) / sizeof(nvptx_sms[0]); i++) {
-      if (nvptx_sms[i].sm == sm)
-         return nvptx_sms[i].warps_per_sm;
-   }
-   return 0;
+   return chip ? chip->max_warps_per_sm : 0;
 }
 
 /* The command line: 0 to go on, else the exit status (the usage is shown). */
@@ -453,12 +439,13 @@ main(int argc, char **argv)
 
    warps = warps_of_sm(sm);
    if (!warps) {
+      const struct ptx_chip *chip;
       unsigned i;
 
       fprintf(stderr, "nvptx-compile: the SM %u is not known to the compiler; "
               "the SMs it knows are:", sm);
-      for (i = 0; i < sizeof(nvptx_sms) / sizeof(nvptx_sms[0]); i++)
-         fprintf(stderr, " %u", nvptx_sms[i].sm);
+      for (i = 0; (chip = ptx_chip_at(&ptx_chip_registry_default, i)); i++)
+         fprintf(stderr, " %u", chip->sm);
       fprintf(stderr, " (for example --sm 120 for SM 12.0)\n");
       return 1;
    }

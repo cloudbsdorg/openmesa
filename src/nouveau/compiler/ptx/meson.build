@@ -110,10 +110,37 @@ test(
   workdir : meson.current_source_dir() / 'tests' / 'data',
 )
 
+# CloudBSD fork: the SM registry of nvptx-compile, one file per family
+# (chips/ptx_chips.h): the tool and its test build the same list.
+ptx_chips_sources = files(
+  'chips/chips.c',
+  'chips/sm5x.c',
+  'chips/sm6x.c',
+  'chips/sm7x.c',
+  'chips/sm8x.c',
+  'chips/sm9x.c',
+  'chips/sm10x.c',
+  'chips/sm11x.c',
+  'chips/sm12x.c',
+)
+
+nvptx_chips_test = executable(
+  'ptx_chips_test',
+  [files('tests/ptx_chips_test.c'), ptx_chips_sources],
+  dependencies : [idep_mesautil],
+  include_directories : include_directories('.'),
+)
+
+test(
+  'nvptx_chips',
+  nvptx_chips_test,
+  suite : ['nvptx'],
+)
+
 # CloudBSD fork: the PTX compiler of native CUDA, the helper libcuda starts.
 nvptx_compile = executable(
   'nvptx-compile',
-  files('nvptx_compile.c'),
+  [files('nvptx_compile.c'), ptx_chips_sources],
   link_with : libnvptx_nir,
   dependencies : [idep_nak, idep_nir, idep_nvidia_headers, idep_mesautil],
   include_directories : [include_directories('.'), inc_src],

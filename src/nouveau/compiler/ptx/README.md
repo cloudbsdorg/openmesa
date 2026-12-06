@@ -253,6 +253,12 @@ supported yet, a `.target` newer than the SM, an SM it does not know,
 parameters over 32764 bytes, a block over 1024 threads, shared memory over
 65535 bytes and a kernel name over 255 bytes.
 
+The SMs the helper knows are rows in `chips/<family>.c` (`chips/ptx_chips.h`
+names the columns: `.sm = PTX_SM(12, 0)`, `.max_warps_per_sm`).  A new SM is a
+row in its family file; a new family is a file, an `extern` declaration and a list entry in
+`chips/chips.c`, and one line in `meson.build`.  `ptx_chips_test` checks that
+the rows are unique, in ascending order, usable and still all there.
+
 NAK knows SM 12.0 (Blackwell, the RTX 5060 Ti): the encoder, the latencies
 and the legalization all have it, so nothing is missing for 120.  The code
 has not run on a device yet.  A block whose size is set at launch is compiled
