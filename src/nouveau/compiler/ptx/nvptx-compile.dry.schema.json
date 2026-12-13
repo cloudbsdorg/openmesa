@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "nvptx-compile --dry --json",
+  "description": "The dry run of nvptx-compile: the instruction forms a module uses and which of them the NIR builder has no lowering for. The answer is about the opcode of a form; a form of an opcode the builder lowers may still be refused by a build.",
+  "type": "object",
+  "required": ["schema_version", "sm", "unlowered_forms", "forms"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1, "description": "The version of this document." },
+    "sm": { "type": "integer", "minimum": 50, "description": "The shader model the report was asked for (major times ten plus minor)." },
+    "unlowered_forms": { "type": "integer", "minimum": 0, "description": "How many of the forms have an opcode the NIR builder has no lowering for; a form used many times counts once." },
+    "forms": {
+      "type": "array",
+      "description": "The instruction forms the module uses, each one once, in the order of the first use.",
+      "items": {
+        "type": "object",
+        "required": ["name", "opcode", "count", "first_line", "lowered"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "description": "The opcode and its modifiers, joined with a dot (for example ld.global.b32)." },
+          "opcode": { "type": "string", "description": "The opcode alone (for example ld)." },
+          "count": { "type": "integer", "minimum": 1, "description": "How many times the module uses the form." },
+          "first_line": { "type": "integer", "minimum": 1, "description": "The line of the first use of the form." },
+          "lowered": { "type": "boolean", "description": "Whether the NIR builder has a lowering of the opcode; false means a build refuses the instruction." }
+        }
+      }
+    }
+  }
+}

@@ -84,6 +84,15 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
 /* The ABI of the constant buffer of a launch is in ptx_launch.h. */
 
 /*
+ * Does the builder have a lowering of this opcode?  The answer is about
+ * the opcode, not about the form: a form of an opcode the builder lowers
+ * may still be refused (a state space a load does not name, a type the
+ * builder has no value for).
+ */
+bool
+ptx_nir_op_lowered(const char *opcode);
+
+/*
  * div.rn.f32 as NIR: the IEEE quotient of a and d (32-bit values), correctly
  * rounded to nearest even for every input, from fused multiply-adds and one
  * reciprocal.  The result is the bits of the quotient.  rcp makes the

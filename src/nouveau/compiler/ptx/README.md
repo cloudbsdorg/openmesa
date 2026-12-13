@@ -26,8 +26,10 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `ptx_nir.h` | the NIR builder: ptx_to_nir, ptx_to_nir_ex, ptx_nir_lower, ptx_to_nak_nir |
 | `ptx_launch.h` | the ABI of the constant buffer of a launch (installed for libcuda) |
 | `nvptx_compile.c` | the tool nvptx-compile: PTX in, NAK code or JSON out |
+| `report.c` | the reports of the tool: the JSON string and the dry run |
 | `nvptx-compile.1` | the man page of the tool |
 | `nvptx-compile.schema.json` | the JSON Schema of `nvptx-compile --json` |
+| `nvptx-compile.dry.schema.json` | the JSON Schema of `nvptx-compile --dry --json` |
 | `meson.build` | the libraries libnvptx and libnvptx_nir, the tool and the tests |
 | `frontend/ptx_lex.c` | the lexer: ptx_lex_init and ptx_lex_next |
 | `frontend/lex_chars.c` | the lexer: errors, character classes, comments and white space |
@@ -45,6 +47,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `frontend/ptx_parse_private.h` | what the files of the parser share |
 | `frontend/ptx_print.c` | the printer: a module back to canonical PTX text |
 | `frontend/ptx_layout.c` | sizes, alignments and the layout of the parameters |
+| `frontend/ops.c` | the instruction forms a module uses (the dry run) |
 | `middle/build.c` | the NIR builder: ptx_to_nir and the design of the builder (read first) |
 | `middle/ptx_nir_private.h` | what the files of the builder share |
 | `middle/util.c` | errors, the types of values, scopes and symbols |
@@ -308,6 +311,24 @@ output, a refusal as exit status 1 with the diagnostic on standard error.
 supported yet, a `.target` newer than the SM, an SM it does not know,
 parameters over 32764 bytes, a block over 1024 threads, shared memory over
 65535 bytes and a kernel name over 255 bytes.
+
+`nvptx-compile --dry` is the survey: it reads the module and reports the
+instruction forms it uses.  The first line names the SM, the number of forms
+and the number of them without a NIR lowering; then one line per form: the
+form's name, how many times the module uses it, the line of its first use,
+and whether the builder has a lowering of its opcode.  `--dry --json` writes
+the same report as JSON (`nvptx-compile.dry.schema.json`, schema version 1).
+A dry run builds nothing, so it answers for a module the compiler would
+refuse and it does not check the PTX target against the device; a report of
+forms the builder cannot lower exits 0, because the report is the answer.
+
+The answer is about the *opcode*: a form of an opcode the builder lowers may
+still be refused (a load that names no state space, a type the builder has no
+value for), and the dry run does not build, so it does not find those.  A
+compiler run finds the first of them.
+
+The build and the dry run ask one lookup, `ptx_nir_find_lowering`, so the two
+cannot disagree about which opcode the builder lowers.
 
 The SMs the helper knows are rows in `chips/<family>.c`.  `chips/ptx_chips.h`
 names the columns: `.sm = PTX_SM(12, 0)` is `--sm 120`, and `.max_warps_per_sm`

@@ -10,6 +10,7 @@
  * make NIR, and NAK makes the code.  See nvptx-compile(1).
  */
 
+#include "report.h"
 #include "ptx_nir.h"
 #include "chips/ptx_chips.h"
 
@@ -55,14 +56,16 @@ static void
 usage(FILE *f)
 {
    fprintf(f,
-           "usage: nvptx-compile --sm <major*10+minor> [--json]\n"
+           "usage: nvptx-compile --sm <major*10+minor> [--json] [--dry]\n"
            "       nvptx-compile --help\n"
            "Reads PTX on standard input.  Writes the code of every kernel on\n"
            "standard output (NVPTXIMG 1, see nvptx-compile(1)), or with --json\n"
            "the description of the kernels (schema version %d) without the\n"
-           "code.  Exit status 0 is success, 1 a refusal (the diagnostic is on\n"
-           "standard error), 2 a wrong command line.\n",
-           NVPTX_JSON_SCHEMA_VERSION);
+           "code.  With --dry the module is read and the instruction forms it\n"
+           "uses are reported (schema version %d with --json) and no code is\n"
+           "written.  Exit status 0 is success, 1 a refusal (the diagnostic is\n"
+           "on standard error), 2 a wrong command line.\n",
+           NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION);
 }
 
 static bool
@@ -156,21 +159,6 @@ target_runs_on(const struct ptx_module *m, unsigned sm, char *why, size_t n)
       return false;
    }
    return true;
-}
-
-static void
-json_string(FILE *f, const char *s)
-{
-   fputc('"', f);
-   for (; *s; s++) {
-      if (*s == '"' || *s == '\\')
-         fprintf(f, "\\%c", *s);
-      else if ((unsigned char)*s < 0x20)
-         fprintf(f, "\\u%04x", *s);
-      else
-         fputc(*s, f);
-   }
-   fputc('"', f);
 }
 
 static void
@@ -365,18 +353,21 @@ warps_of_sm(unsigned sm)
 
 /* The command line: 0 to go on, else the exit status (the usage is shown). */
 static int
-parse_args(int argc, char **argv, unsigned *sm, bool *json)
+parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry)
 {
    bool have_sm = false;
    int i;
 
    *json = false;
+   *dry = false;
    for (i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
          usage(stdout);
          return -1;
       } else if (!strcmp(argv[i], "--json")) {
          *json = true;
+      } else if (!strcmp(argv[i], "--dry")) {
+         *dry = true;
       } else if (!strcmp(argv[i], "--sm") && i + 1 < argc) {
          if (!parse_sm(argv[++i], sm)) {
             fprintf(stderr, "nvptx-compile: '%s' is not an SM number\n",
@@ -423,7 +414,7 @@ int
 main(int argc, char **argv)
 {
    unsigned sm = 0, warps, i, nk = 0;
-   bool json;
+   bool json, dry;
    char *text = NULL, why[256];
    size_t len = 0;
    void *ctx;
@@ -432,7 +423,7 @@ main(int argc, char **argv)
    struct nv_device_info dev;
    struct nak_compiler *nak;
    struct kernel *k;
-   int rc = parse_args(argc, argv, &sm, &json);
+   int rc = parse_args(argc, argv, &sm, &json, &dry);
 
    if (rc)
       return rc < 0 ? 0 : rc;
@@ -462,7 +453,13 @@ main(int argc, char **argv)
    m = ptx_parse(ctx, text, len, &diag);
    if (!m)
       rc = refuse("%u:%u: %s", diag.line, diag.col, diag.msg);
-   else if (!target_runs_on(m, sm, why, sizeof(why)))
+   else if (dry) {
+      /*
+       * The dry run builds nothing: it reports the instruction forms the
+       * module uses and which of them the builder has no lowering for.
+       */
+      rc = dry_run(ctx, m, sm, json);
+   } else if (!target_runs_on(m, sm, why, sizeof(why)))
       rc = refuse("%s", why);
    else {
       memset(&dev, 0, sizeof(dev));

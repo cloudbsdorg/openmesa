@@ -6,6 +6,7 @@
 libnvptx = static_library(
   'nvptx',
   files(
+    'frontend/ops.c',
     'frontend/parse_core.c',
     'frontend/parse_declarations.c',
     'frontend/parse_directives.c',
@@ -177,7 +178,7 @@ test(
 # CloudBSD fork: the PTX compiler of native CUDA, the helper libcuda starts.
 nvptx_compile = executable(
   'nvptx-compile',
-  [files('nvptx_compile.c'), ptx_chips_sources],
+  [files('nvptx_compile.c', 'report.c'), ptx_chips_sources],
   link_with : libnvptx_nir,
   dependencies : [idep_nak, idep_nir, idep_nvidia_headers, idep_mesautil],
   include_directories : [include_directories('.'), inc_src],

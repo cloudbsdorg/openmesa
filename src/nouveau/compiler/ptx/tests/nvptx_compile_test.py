@@ -420,5 +420,95 @@ good_doc["schema_version"] = 3
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
 
+# ---- the dry run -------------------------------------------------------------
+# The dry run reports the instruction forms a module uses and which of them
+# the builder has no lowering for.  It builds nothing, so it answers for a
+# module the builder refuses.  The classification is of the opcode, so the
+# tests use an opcode the builder can never lower (a made-up one) and
+# opcodes it lowers; the day an opcode is added to the builder, no test here
+# has to change.
+DRY = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+       "\t.reg .b32 %r<2>;\n"
+       "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, 0;\n\tmov.u32 %r2, 0;\n"
+       "\tfoo.bar %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], DRY)
+check(rc == 0 and err == "", "the dry run of a module succeeds", "rc=%d %s" % (rc, err))
+check(not out.startswith(b"NVPTXIMG"), "the dry run writes no code", out[:40])
+lines = out.decode(errors="replace").splitlines()
+check(lines and lines[0] == "sm 120: instruction forms 4, without a NIR lowering 1",
+      "the dry run names the sm and counts the forms", lines[:1])
+mov_lines = [l for l in lines if l.startswith("mov.u32 ")]
+check(len(mov_lines) == 1 and mov_lines[0].startswith("mov.u32 2 uses, line ") and
+      mov_lines[0].endswith("the opcode has a NIR lowering"),
+      "the dry run counts the uses of a form", mov_lines)
+check(any(l.startswith("foo.bar ") and l.endswith("the opcode has no NIR lowering")
+          for l in lines),
+      "the dry run names a form the builder cannot lower", lines)
+check(any(l.startswith("ld.param.u64 1 use, line ") and
+          l.endswith("the opcode has a NIR lowering") for l in lines),
+      "the dry run names a form the builder lowers", lines)
+check(any(l.startswith("ret 1 use, line ") for l in lines),
+      "the dry run names the end of the function", lines)
+
+# A module the builder refuses: the dry run still answers.
+rc, out, err = run(["--sm", "120", "--dry"],
+                    HEADER + ".visible .entry k()\n{\n\t.reg .pred %p<2>;\n"
+                    "\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n")
+check(rc == 0 and "vote.sync.all.pred" in out.decode(errors="replace"),
+      "the dry run of a module the builder refuses still answers", out[:200])
+
+# The documented limit: the answer is about the opcode, so a form of a
+# lowered opcode that a build refuses is reported as lowered.  This pins the
+# limitation the README and the man page state.
+NOSPACE = HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+NOSPACE += "\t.reg .b32 %r<2>;\n\tld.param.u64 %rd1, [p];\n\tld.b32 %r1, [%rd1];\n\tret;\n}\n"
+rc, out, err = run(["--sm", "120", "--dry"], NOSPACE)
+check(rc == 0 and "ld.b32 1 use" in out.decode(errors="replace") and
+      "the opcode has a NIR lowering" in out.decode(errors="replace"),
+      "the dry run answers about the opcode of a form", out[:200])
+rc, out, err = run(["--sm", "120"], NOSPACE)
+check(rc == 1 and "does not name the state space" in err,
+      "a build refuses the form the dry run reported as lowered", err)
+
+# The SM is checked before the report: a dry run of an unknown SM is refused,
+# so the report cannot name an SM the schema does not take.
+rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)
+check(rc == 1 and out == b"" and "the SM 10 is not known" in err,
+      "a dry run of an unknown SM is refused", "rc=%d %r" % (rc, err))
+
+# The JSON of the dry run.
+rc, js, err = run(["--sm", "120", "--dry", "--json"], DRY)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc.get("schema_version") == 1 and doc.get("sm") == 120,
+      "the dry run --json has the schema version and the sm", js[:120])
+dry_schema = json.load(open(os.path.join(data, "..", "..",
+                                         "nvptx-compile.dry.schema.json")))
+check(validate(doc, dry_schema) is None, "the dry run --json follows its schema",
+      validate(doc, dry_schema))
+forms = {f["name"]: f for f in doc.get("forms", [])}
+check(forms.get("mov.u32", {}).get("count") == 2 and
+      forms.get("mov.u32", {}).get("lowered") is True and
+      forms.get("foo.bar", {}).get("lowered") is False and
+      doc.get("unlowered_forms") == 1,
+      "the dry run --json names the forms and the unlowered ones", doc)
+
+
+def described(schema, path="$"):
+    """Every property of a schema says what it is (the dry report is read by
+    people who did not write it)."""
+    for k, v in schema.get("properties", {}).items():
+        if not v.get("description"):
+            return path + "." + k + " has no description"
+        e = described(v, path + "." + k)
+        if e:
+            return e
+    if isinstance(schema.get("items"), dict):
+        return described(schema["items"], path + "[]")
+    return None
+
+
+check(described(dry_schema) is None, "every property of the dry schema says what it is",
+      described(dry_schema))
+
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

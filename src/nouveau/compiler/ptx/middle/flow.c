@@ -86,27 +86,77 @@ static const struct {
 static bool
 lower_unguarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   const char *op = insn->opcode;
-   const struct ptx_nir_op *arith;
+   struct ptx_nir_lowering lowering;
+
+   if (!ptx_nir_find_lowering(insn->opcode, &lowering)) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s is not supported yet",
+                   insn->opcode);
+      return false;
+   }
+
+   switch (lowering.kind) {
+   case PTX_NIR_LOWERING_INSN:
+      return lowering.insn(ctx, insn);
+   case PTX_NIR_LOWERING_RET:
+      return lower_return(ctx);
+   case PTX_NIR_LOWERING_ARITH:
+      return ptx_nir_lower_arith(ctx, insn, lowering.arith);
+   }
+
+   /* Every kind returns above; this line keeps the compiler quiet. */
+   return false;
+}
+
+/*
+ * The one place that knows which opcode the builder lowers, and how.  The
+ * build and the dry run both ask it, so the two cannot disagree.
+ */
+bool
+ptx_nir_find_lowering(const char *opcode, struct ptx_nir_lowering *out)
+{
    unsigned i, j;
 
    for (i = 0; i < ARRAY_SIZE(ptx_nir_insns); i++) {
       for (j = 0; j < ARRAY_SIZE(ptx_nir_insns[i].names) &&
                   ptx_nir_insns[i].names[j]; j++) {
-         if (!strcmp(op, ptx_nir_insns[i].names[j]))
-            return ptx_nir_insns[i].lower(ctx, insn);
+         if (!strcmp(opcode, ptx_nir_insns[i].names[j])) {
+            out->kind = PTX_NIR_LOWERING_INSN;
+            out->insn = ptx_nir_insns[i].lower;
+            return true;
+         }
       }
    }
 
-   arith = ptx_nir_arith_of_name(op);
-   if (arith)
-      return ptx_nir_lower_arith(ctx, insn, arith);
+   if (!strcmp(opcode, "ret")) {
+      out->kind = PTX_NIR_LOWERING_RET;
+      return true;
+   }
 
-   if (!strcmp(op, "ret"))
-      return lower_return(ctx);
+   out->arith = ptx_nir_arith_of_name(opcode);
+   if (out->arith) {
+      out->kind = PTX_NIR_LOWERING_ARITH;
+      return true;
+   }
 
-   ptx_nir_fail(ctx, insn->line, "the instruction %s is not supported yet", op);
    return false;
+}
+
+/*
+ * Does the builder have a lowering of this opcode?  The dry run of the
+ * compiler asks it about every instruction form a module uses, so that the
+ * forms the builder cannot lower are known without a build.
+ *
+ * The answer is about the opcode, not about the form: a form of an opcode
+ * the builder lowers may still be refused (a state space a load does not
+ * name, a type the builder has no value for).  The dry run does not find
+ * those; a compiler run does.
+ */
+bool
+ptx_nir_op_lowered(const char *opcode)
+{
+   struct ptx_nir_lowering lowering;
+
+   return ptx_nir_find_lowering(opcode, &lowering);
 }
 
 /*

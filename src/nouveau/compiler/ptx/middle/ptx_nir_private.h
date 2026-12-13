@@ -218,6 +218,29 @@ struct ptx_nir_wg {
 /* The most functions that are inlined into one another. */
 #define PTX_NIR_MAX_CALL_DEPTH 64
 
+/* How the builder lowers an opcode: by a lowering of its own, by the end of
+ * a function, or by the arithmetic table. */
+enum ptx_nir_lowering_kind {
+   PTX_NIR_LOWERING_INSN,
+   PTX_NIR_LOWERING_RET,
+   PTX_NIR_LOWERING_ARITH,
+};
+
+/* The lowering of one opcode. */
+struct ptx_nir_lowering {
+   enum ptx_nir_lowering_kind kind;
+   bool (*insn)(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+   const struct ptx_nir_op *arith;
+};
+
+/*
+ * The lowering of an opcode, or false when the builder has none.  This is
+ * the one place that knows which opcode the builder lowers and how: the
+ * build and the dry run both ask it.
+ */
+bool
+ptx_nir_find_lowering(const char *opcode, struct ptx_nir_lowering *out);
+
 extern const char *const ptx_nir_space_names[PTX_NIR_NSPACES];
 
 void
