@@ -289,39 +289,16 @@ bool
 ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_ty ty;
-   struct ptx_nir_reg *reg;
    nir_def *a, *b, *p, *r;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true) ||
        !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
 
-   if (insn->operands[3].kind != PTX_OPERAND_REG) {
-      ptx_nir_fail(ctx, insn->line, "the predicate of selp is not a register");
+   /* The predicate operand is a .pred register, with the ISA's '!'. */
+   p = ptx_nir_predicate_value(ctx, &insn->operands[3], insn);
+   if (!p)
       return false;
-   }
-
-   reg = ptx_nir_find_reg(ctx, insn->operands[3].name);
-   if (!reg) {
-      ptx_nir_fail(ctx, insn->line, "the register %s is not declared",
-                   insn->operands[3].name);
-      return false;
-   }
-
-   /* The predicate operand is a .pred register: any other register would be
-    * read as a value and its width would not be the width of the compare. */
-   if (reg->type != PTX_TYPE_PRED) {
-      ptx_nir_fail(ctx, insn->line, "the operand %s of selp is a %s: selp takes "
-                            "a .pred register", insn->operands[3].name,
-                   ptx_type_name(reg->type));
-      return false;
-   }
-
-   p = nir_load_var(&ctx->b, reg->var);
-   if (insn->operands[3].neg)
-      p = nir_ieq(&ctx->b, p, nir_imm_int(&ctx->b, 0));
-   else
-      p = nir_ine(&ctx->b, p, nir_imm_int(&ctx->b, 0));
 
    a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
    b = ptx_nir_operand_value(ctx, &insn->operands[2], &ty, insn);

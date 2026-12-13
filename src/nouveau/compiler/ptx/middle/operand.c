@@ -140,6 +140,47 @@ reg_holds_ty(const struct ptx_nir_reg *reg, const struct ptx_nir_ty *ty)
    }
 }
 
+/*
+ * The value of a predicate operand: a .pred register, which the builder keeps
+ * as a 32-bit value of 0 or 1, with the ISA's '!' (a negated predicate)
+ * applied.  The instruction is named in a diagnostic.
+ */
+nir_def *
+ptx_nir_predicate_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
+                        const struct ptx_insn *insn)
+{
+   struct ptx_nir_reg *reg;
+   nir_def *p;
+
+   if (op->kind != PTX_OPERAND_REG) {
+      ptx_nir_fail(ctx, insn->line, "the predicate of %s is not a register",
+                   insn->opcode);
+      return NULL;
+   }
+
+   reg = ptx_nir_find_reg(ctx, op->name);
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is not declared", op->name);
+      return NULL;
+   }
+
+   /*
+    * A predicate is a .pred register: any other register would be read as a
+    * value and its width would not be the width of a predicate.
+    */
+   if (reg->type != PTX_TYPE_PRED) {
+      ptx_nir_fail(ctx, insn->line, "the operand %s of %s is a %s: %s takes a "
+                            ".pred register", op->name, insn->opcode,
+                   ptx_type_name(reg->type), insn->opcode);
+      return NULL;
+   }
+
+   p = nir_load_var(&ctx->b, reg->var);
+   if (op->neg)
+      return nir_ieq(&ctx->b, p, nir_imm_int(&ctx->b, 0));
+   return nir_ine(&ctx->b, p, nir_imm_int(&ctx->b, 0));
+}
+
 /* The value of an operand. */
 nir_def *
 ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,

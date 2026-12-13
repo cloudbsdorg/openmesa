@@ -205,9 +205,13 @@ static uint64_t
 ev_lane(struct ev *e, nir_def *d, unsigned lane)
 {
    struct ev o = { .lane = lane };
+   uint64_t v;
 
    memcpy(o.in, e->in, sizeof(o.in));
-   return ev_def(&o, d);
+   v = ev_def(&o, d);
+   if (o.bad)
+      e->bad = true;
+   return v;
 }
 
 /* The ballot of a predicate over the 32 lanes of a warp. */
@@ -287,6 +291,26 @@ ev_redux(struct ev *e, nir_intrinsic_instr *i)
    return acc;
 }
 
+/* The value of one component of a def. */
+static uint64_t
+ev_def_component(struct ev *e, nir_def *d, unsigned comp)
+{
+   nir_instr *instr = nir_def_instr(d);
+
+   if (instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
+
+      /*
+       * The invocation id of a block has three components: the lane of the
+       * warp is the x one, and the others are zero for the one-warp kernels
+       * of the tests.
+       */
+      if (i->intrinsic == nir_intrinsic_load_local_invocation_id)
+         return comp == 0 ? e->lane : 0;
+   }
+   return ev_def(e, d);
+}
+
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d)
 {
@@ -300,8 +324,7 @@ ev_def_uncached(struct ev *e, nir_def *d)
    if (instr->type == nir_instr_type_intrinsic) {
       nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
 
-      if (i->intrinsic == nir_intrinsic_load_subgroup_invocation ||
-          i->intrinsic == nir_intrinsic_load_local_invocation_id)
+      if (i->intrinsic == nir_intrinsic_load_subgroup_invocation)
          return e->lane;
       if (i->intrinsic == nir_intrinsic_ballot)
          return ev_ballot(e, i->src[0].ssa);
@@ -340,7 +363,8 @@ ev_def_uncached(struct ev *e, nir_def *d)
          if (bit_size == 0 &&
              !nir_alu_type_get_type_size(nir_op_infos[alu->op].input_types[i]))
             bit_size = s->bit_size;
-         src[i][0] = cv_make(ev_def(e, s), s->bit_size);
+         src[i][0] = cv_make(ev_def_component(e, s, alu->src[i].swizzle[0]),
+                             s->bit_size);
          srcs[i] = src[i];
       }
       if (e->bad)

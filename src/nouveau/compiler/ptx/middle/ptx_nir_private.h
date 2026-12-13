@@ -323,6 +323,13 @@ nir_def *
 ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
                       const struct ptx_nir_ty *ty, const struct ptx_insn *insn);
 
+/*
+ * The value of a predicate operand, with the ISA's '!' applied.
+ */
+nir_def *
+ptx_nir_predicate_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
+                        const struct ptx_insn *insn);
+
 nir_def *
 ptx_nir_address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
                       const struct ptx_insn *insn);
