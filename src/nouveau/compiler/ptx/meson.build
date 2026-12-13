@@ -108,6 +108,7 @@ nvptx_features_test = executable(
     files('tests/features/rcp.c'),
     files('tests/features/select.c'),
     files('tests/features/sync.c'),
+    files('tests/features/vote.c'),
     ptx_test_util_sources,
   ],
   link_with : libnvptx_nir,

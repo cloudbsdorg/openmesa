@@ -237,8 +237,24 @@ rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tmov.u32 
 check(rc == 1 and err.split(": ", 1)[1].count(":") >= 2, "refusal: bad PTX names line and column", err)
 refused("empty input", ["--sm", "120"], "", 1, "nvptx-compile: ")
 refused("unsupported op", ["--sm", "120"],
-        HEADER + ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n", 1,
-        "the instruction vote is not supported yet")
+        HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n", 1,
+        "the instruction foo is not supported yet")
+
+# vote.sync and redux.sync: the NIR builder lowers them and NAK encodes the
+# vote and the reduction, the bitwise reductions included.
+VOTE = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+        "\t.reg .b32 %r<8>;\n\t.reg .pred %p<3>;\n\tld.param.u64 %rd1, [p];\n"
+        "\tmov.u32 %r1, %tid.x;\n\tsetp.lt.u32 %p1, %r1, 8;\n"
+        "\tvote.sync.ballot.b32 %r2, %p1, 0xffffffff;\n"
+        "\tvote.sync.all.pred %p2, %p1, 0xffffffff;\n"
+        "\tredux.sync.add.s32 %r3, %r1, 0xffffffff;\n"
+        "\tredux.sync.and.b32 %r4, %r2, 0xffffffff;\n"
+        "\tredux.sync.or.b32 %r5, %r2, 0xffffffff;\n"
+        "\tredux.sync.xor.b32 %r6, %r2, 0xffffffff;\n"
+        "\tst.global.b32 [%rd1], %r6;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], VOTE)
+check(rc == 0 and out.startswith(b"NVPTXIMG"),
+      "the vote and the reductions compile through NAK", "rc=%d %s" % (rc, err))
 refused("bar.arrive", ["--sm", "120"],
         HEADER + ".visible .entry k()\n{\n\tbar.arrive 0, 64;\n\tret;\n}\n", 1,
         "bar.arrive is not supported")
@@ -452,9 +468,8 @@ check(any(l.startswith("ret 1 use, line ") for l in lines),
 
 # A module the builder refuses: the dry run still answers.
 rc, out, err = run(["--sm", "120", "--dry"],
-                    HEADER + ".visible .entry k()\n{\n\t.reg .pred %p<2>;\n"
-                    "\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n")
-check(rc == 0 and "vote.sync.all.pred" in out.decode(errors="replace"),
+                    HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n")
+check(rc == 0 and "foo.bar" in out.decode(errors="replace"),
       "the dry run of a module the builder refuses still answers", out[:200])
 
 # The documented limit: the answer is about the opcode, so a form of a

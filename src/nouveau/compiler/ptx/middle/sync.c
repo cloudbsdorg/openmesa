@@ -285,3 +285,391 @@ ptx_nir_lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                                nir_shuffle(bld, a, nir_bcsel(bld, ok, j, lane)),
                                insn->line);
 }
+
+/*
+ * The type of a predicate: a 32-bit value of 0 or 1, as a .pred register
+ * holds it.
+ */
+static const struct ptx_nir_ty ptx_nir_ty_pred = { 32, false, false,
+                                                   PTX_TYPE_PRED };
+/* The untyped 32-bit type of a member mask and of a ballot. */
+static const struct ptx_nir_ty ptx_nir_ty_b32 = { 32, false, false,
+                                                  PTX_TYPE_B32 };
+
+/* The modes of vote.sync. */
+enum ptx_nir_vote_mode { VOTE_ALL, VOTE_ANY, VOTE_UNI, VOTE_BALLOT };
+
+/* The destination of an instruction is a predicate register. */
+static bool
+dest_pred(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+          const char *what)
+{
+   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->operands[0].name);
+
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is not declared",
+                   insn->operands[0].name);
+      return false;
+   }
+   if (reg->type != PTX_TYPE_PRED) {
+      ptx_nir_fail(ctx, insn->line, "the destination %s is a %s: %s needs a "
+                            ".pred destination", insn->operands[0].name,
+                   ptx_type_name(reg->type), what);
+      return false;
+   }
+   return true;
+}
+
+/*
+ * The destination of an instruction is a 32-bit register that is neither a
+ * predicate nor a float: the ballot and the reductions are 32-bit values.
+ */
+static bool
+dest_32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, const char *what)
+{
+   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->operands[0].name);
+
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is not declared",
+                   insn->operands[0].name);
+      return false;
+   }
+   if (reg->ty.bits != 32 || reg->type == PTX_TYPE_PRED || reg->ty.is_float) {
+      ptx_nir_fail(ctx, insn->line, "the destination %s is a %s: %s needs a "
+                            "32-bit integer destination",
+                   insn->operands[0].name, ptx_type_name(reg->type), what);
+      return false;
+   }
+   return true;
+}
+
+/* What a vote or a redux names in its modifiers. */
+struct ptx_nir_form {
+   bool sync;
+   const char *name; /* the mode of a vote, the operation of a redux */
+   unsigned index;   /* the index of name in the names it was given */
+   struct ptx_nir_ty ty;
+   bool have_type;
+};
+
+/*
+ * The modifiers of a vote or a redux: the .sync flag, the mode or the
+ * operation, and the type.  Both instructions take the same shape of
+ * modifiers, so the walk is here once: the caller gives the names it takes,
+ * the word for one of them ("mode" or "operation") and the list it names in
+ * a diagnostic.  A modifier that is neither .sync, a type nor one of the
+ * names is refused; a second name or a second type is refused too.
+ */
+static bool
+form_walk(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+          const char *what, const char *const *names, unsigned nnames,
+          const char *choices, struct ptx_nir_form *form)
+{
+   unsigned i, k;
+
+   memset(form, 0, sizeof(*form));
+   form->ty = ptx_nir_ty_b32;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      const char *m = insn->modifiers[i];
+
+      if (!strcmp(m, "sync")) {
+         form->sync = true;
+         continue;
+      }
+      if (ptx_nir_ty_of_modifier(m, &form->ty)) {
+         if (form->have_type) {
+            ptx_nir_fail(ctx, insn->line, "the type .%s of the instruction %s is "
+                                  "given twice", ptx_type_name(form->ty.type),
+                       insn->opcode);
+            return false;
+         }
+         form->have_type = true;
+         continue;
+      }
+      for (k = 0; k < nnames; k++) {
+         if (!strcmp(m, names[k]))
+            break;
+      }
+      if (k == nnames) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction %s is "
+                               "not supported: %s", m, insn->opcode, choices);
+         return false;
+      }
+      if (form->name) {
+         ptx_nir_fail(ctx, insn->line, "the %s .%s of the instruction %s is "
+                               "already given", what, m, insn->opcode);
+         return false;
+      }
+      form->name = names[k];
+      form->index = k;
+   }
+   return true;
+}
+
+/* The modes of vote.sync. */
+static const char *const ptx_nir_vote_modes[] = { "all", "any", "uni", "ballot" };
+
+/* The mode and the type of a vote, from its modifiers. */
+static bool
+vote_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+          unsigned *mode_out, struct ptx_nir_ty *ty)
+{
+   struct ptx_nir_form form;
+
+   if (!form_walk(ctx, insn, "mode", ptx_nir_vote_modes,
+                  ARRAY_SIZE(ptx_nir_vote_modes),
+                  "the modes are .all, .any, .uni and .ballot", &form))
+      return false;
+
+   if (!form.sync) {
+      ptx_nir_fail(ctx, insn->line, "the instruction vote needs .sync");
+      return false;
+   }
+   if (!form.name) {
+      ptx_nir_fail(ctx, insn->line, "the instruction vote needs a mode (.all, "
+                            ".any, .uni or .ballot)");
+      return false;
+   }
+   if (!form.have_type) {
+      if (form.index == VOTE_BALLOT)
+         ptx_nir_fail(ctx, insn->line, "the instruction vote.sync.ballot needs "
+                               "the type .b32");
+      else
+         ptx_nir_fail(ctx, insn->line, "the instruction vote.sync.%s needs the "
+                               "type .pred", form.name);
+      return false;
+   }
+   if (form.index == VOTE_BALLOT ? form.ty.type != PTX_TYPE_B32
+                                 : form.ty.type != PTX_TYPE_PRED) {
+      ptx_nir_fail(ctx, insn->line, "the type .%s of the instruction vote is not "
+                            "the type of vote.sync.%s: .ballot takes .b32 and "
+                            "the others .pred", ptx_type_name(form.ty.type),
+                            form.name);
+      return false;
+   }
+
+   *mode_out = form.index;
+   *ty = form.ty;
+   return true;
+}
+
+/*
+ * vote.sync.{all,any,uni}.pred d, a, membermask and
+ * vote.sync.ballot.b32 d, a, membermask: the vote of a predicate over the
+ * lanes of the member mask.
+ *
+ * The ISA: every thread in the member mask takes part, and the result is
+ * defined for those threads.  The ballot holds the predicate of every lane
+ * in the mask and a zero bit for every lane outside it; .all is true when
+ * every lane in the mask votes true, .any when one does, and .uni when the
+ * masked lanes all vote the same.  NIR's ballot is the ballot of the warp,
+ * so the mask is applied to it: the bit of a lane outside the mask is
+ * cleared, and the reductions are the reductions of the masked ballot.
+ */
+bool
+ptx_nir_lower_vote(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   nir_builder *b = &ctx->b;
+   struct ptx_nir_ty ty = ptx_nir_ty_b32;
+   unsigned mode;
+   nir_def *a, *mask, *pred, *masked, *r;
+
+   if (!vote_form(ctx, insn, &mode, &ty))
+      return false;
+
+   if (!ptx_nir_check_form(ctx, insn, 3, true))
+      return false;
+
+   if (mode == VOTE_BALLOT) {
+      if (!dest_32(ctx, insn, "vote.sync.ballot"))
+         return false;
+   } else {
+      char what[32];
+
+      snprintf(what, sizeof(what), "vote.sync.%s", ptx_nir_vote_modes[mode]);
+      if (!dest_pred(ctx, insn, what))
+         return false;
+   }
+
+   a = ptx_nir_operand_value(ctx, &insn->operands[1], &ptx_nir_ty_pred, insn);
+   mask = ptx_nir_operand_value(ctx, &insn->operands[2], &ptx_nir_ty_b32, insn);
+   if (!a || !mask)
+      return false;
+
+   pred = nir_ine(b, a, nir_imm_int(b, 0));
+   masked = nir_iand(b, nir_ballot(b, 1, 32, pred), mask);
+
+   switch (mode) {
+   case VOTE_ALL:
+      r = nir_b2i32(b, nir_ieq(b, masked, mask));
+      break;
+   case VOTE_ANY:
+      r = nir_b2i32(b, nir_ine(b, masked, nir_imm_int(b, 0)));
+      break;
+   case VOTE_UNI:
+      r = nir_b2i32(b, nir_ior(b, nir_ieq(b, masked, mask),
+                               nir_ieq_imm(b, masked, 0)));
+      break;
+   default: /* ballot */
+      r = masked;
+      break;
+   }
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}
+
+/* The operations of redux.sync, and the NIR operation of each. */
+static const struct {
+   bool bitwise; /* the type must be .b32 */
+   nir_op signed_op, unsigned_op;
+} ptx_nir_redux_ops[] = {
+   { false, nir_op_iadd, nir_op_iadd },
+   { false, nir_op_imin, nir_op_umin },
+   { false, nir_op_imax, nir_op_umax },
+   { true, nir_op_iand, nir_op_iand },
+   { true, nir_op_ior, nir_op_ior },
+   { true, nir_op_ixor, nir_op_ixor },
+};
+
+/* The value a lane outside the member mask gives a reduction. */
+static uint32_t
+redux_identity(const char *op, bool is_signed)
+{
+   if (!strcmp(op, "add") || !strcmp(op, "or") || !strcmp(op, "xor"))
+      return 0;
+   if (!strcmp(op, "and"))
+      return UINT32_MAX;
+   if (!strcmp(op, "min"))
+      return is_signed ? (uint32_t)INT32_MAX : UINT32_MAX;
+   /* max */
+   return is_signed ? (uint32_t)INT32_MIN : 0;
+}
+
+/* The names of the operations of redux.sync, in the order of the table. */
+static const char *const ptx_nir_redux_names[] = {
+   "add", "min", "max", "and", "or", "xor",
+};
+
+/*
+ * The operation and the type of a redux, from its modifiers: .sync, one of
+ * .add/.min/.max/.and/.or/.xor and a 32-bit type.  The operation must match
+ * the type: .and, .or and .xor take .b32, .add, .min and .max .s32 or .u32.
+ */
+static bool
+redux_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+           const char **op_out, nir_op *alu_out, struct ptx_nir_ty *ty)
+{
+   struct ptx_nir_form form;
+   const char *op;
+   bool bitwise;
+
+   if (!form_walk(ctx, insn, "operation", ptx_nir_redux_names,
+                  ARRAY_SIZE(ptx_nir_redux_names),
+                  "the operations are .add, .min, .max, .and, .or and .xor",
+                  &form))
+      return false;
+
+   if (!form.sync) {
+      ptx_nir_fail(ctx, insn->line, "the instruction redux needs .sync");
+      return false;
+   }
+   if (!form.name) {
+      ptx_nir_fail(ctx, insn->line, "the instruction redux needs an operation "
+                            "(.add, .min, .max, .and, .or or .xor)");
+      return false;
+   }
+
+   op = form.name;
+   bitwise = ptx_nir_redux_ops[form.index].bitwise;
+
+   if (!form.have_type) {
+      if (bitwise)
+         ptx_nir_fail(ctx, insn->line, "the instruction redux.sync.%s needs the "
+                               "type .b32", op);
+      else
+         ptx_nir_fail(ctx, insn->line, "the instruction redux.sync.%s needs the "
+                               "type .s32 or .u32", op);
+      return false;
+   }
+   if (form.ty.is_float) {
+      ptx_nir_fail(ctx, insn->line, "the instruction redux does not take a float "
+                            "type");
+      return false;
+   }
+   if (form.ty.bits != 32) {
+      ptx_nir_fail(ctx, insn->line, "the instruction redux takes a 32-bit type, "
+                            "not .%s", ptx_type_name(form.ty.type));
+      return false;
+   }
+   if (bitwise && form.ty.type != PTX_TYPE_B32) {
+      ptx_nir_fail(ctx, insn->line, "the type .%s of the instruction redux is "
+                            "not the type of %s: .and, .or and .xor take .b32",
+                   ptx_type_name(form.ty.type), op);
+      return false;
+   }
+   if (!bitwise && form.ty.type != PTX_TYPE_S32 && form.ty.type != PTX_TYPE_U32) {
+      ptx_nir_fail(ctx, insn->line, "the type .%s of the instruction redux is "
+                            "not the type of %s: .add, .min and .max take .s32 "
+                            "or .u32", ptx_type_name(form.ty.type), op);
+      return false;
+   }
+
+   *op_out = op;
+   *alu_out = form.ty.is_signed ? ptx_nir_redux_ops[form.index].signed_op
+                                : ptx_nir_redux_ops[form.index].unsigned_op;
+   *ty = form.ty;
+   return true;
+}
+
+/*
+ * redux.sync.{add,min,max}.{s32,u32} d, a, membermask and
+ * redux.sync.{and,or,xor}.b32 d, a, membermask: the reduction of a over the
+ * lanes of the member mask.
+ *
+ * The ISA: the result is the sum, the least, the greatest or the bitwise
+ * combination of a over the lanes in the mask.  NIR's reduce is the
+ * reduction of the warp, so a lane outside the mask gives the identity of
+ * the operation and the reduction is the reduction of the masked lanes.
+ */
+bool
+ptx_nir_lower_redux(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   nir_builder *b = &ctx->b;
+   struct ptx_nir_ty ty = ptx_nir_ty_b32;
+   const char *op;
+   nir_op alu_op;
+   nir_def *a, *mask, *lane, *bit, *in_mask, *val;
+
+   if (!redux_form(ctx, insn, &op, &alu_op, &ty))
+      return false;
+
+   if (!ptx_nir_check_form(ctx, insn, 3, true))
+      return false;
+
+   {
+      char what[32];
+
+      snprintf(what, sizeof(what), "redux.sync.%s", op);
+      if (!dest_32(ctx, insn, what))
+         return false;
+   }
+
+   a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   mask = ptx_nir_operand_value(ctx, &insn->operands[2], &ptx_nir_ty_b32, insn);
+   if (!a || !mask)
+      return false;
+
+   /* The lane is in the mask when its bit of the mask is set. */
+   lane = lane_id(ctx);
+   bit = nir_iand(b, nir_ushr(b, mask, nir_iand_imm(b, lane, 31)),
+                  nir_imm_int(b, 1));
+   in_mask = nir_ine(b, bit, nir_imm_int(b, 0));
+   val = nir_bcsel(b, in_mask, a,
+                   nir_imm_intN_t(b, redux_identity(op, ty.is_signed), 32));
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name,
+                               nir_reduce(b, val, .reduction_op = alu_op),
+                               insn->line);
+}
+

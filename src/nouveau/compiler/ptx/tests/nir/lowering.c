@@ -260,8 +260,8 @@ test_lowering_errors(void)
                      "the module has no kernel named nothing", 4);
 
    check_lower_error_at("lower error: a builder error comes through",
-                     ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n", "k",
-                     "the instruction vote is not supported yet", 6);
+                     ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n", "k",
+                     "the instruction foo is not supported yet", 6);
 
    /* A shader of two kernels is not what the lowering takes. */
    m = ptx_parse(ctx,

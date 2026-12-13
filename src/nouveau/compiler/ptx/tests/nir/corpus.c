@@ -125,9 +125,9 @@ test_corpus(void)
 static void
 test_errors(void)
 {
-   check_error("error: a vote",
-               ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n",
-               "the instruction vote is not supported yet");
+   check_error("error: an instruction the builder does not lower",
+               ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n",
+               "the instruction foo is not supported yet");
 
    check_error("error: a call of a function that is not there",
                ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n",

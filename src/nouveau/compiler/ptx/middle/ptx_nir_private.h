@@ -431,6 +431,12 @@ bool
 ptx_nir_lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool
+ptx_nir_lower_vote(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_redux(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
 ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 nir_block *

@@ -79,6 +79,8 @@ static const struct {
    { { "membar", "fence" }, ptx_nir_lower_fence },
    { { "atom", "red" }, ptx_nir_lower_atom },
    { { "shfl" }, ptx_nir_lower_shfl },
+   { { "vote" }, ptx_nir_lower_vote },
+   { { "redux" }, ptx_nir_lower_redux },
    { { "call" }, ptx_nir_lower_call },
    { { "neg" }, ptx_nir_lower_neg },
    { { "selp" }, ptx_nir_lower_selp },

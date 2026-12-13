@@ -56,7 +56,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
-| `middle/sync.c` | bar, membar, fence and shfl |
+| `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
 | `middle/atomic.c` | atom and red |
 | `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |
 | `middle/body.c` | the body of a function: declarations, labels and statements |
@@ -262,7 +262,8 @@ deeper is refused with the limit.
 
 ## What slice 2 does not cover yet
 
-- the vector types, the warp-level instructions other than `shfl.sync`, and
+- the vector types, the warp-level instructions other than `shfl.sync`,
+  `vote.sync` and `redux.sync`, and
   the rest of the ISA: each is refused with a message that names it.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
@@ -280,7 +281,12 @@ deeper is refused with the limit.
   32 and 64 bits; `add.f32`) become NIR atomics; `.acquire`, `.release` and
   `.acq_rel` add a fence after, before or around.  `shfl.sync.{up,down,bfly,idx}.b32`
   follows the ISA (clamp, segment mask, out-of-range lanes keep their value);
-  the member mask is assumed to name the running threads.  `and`, `or`,
+  the member mask is assumed to name the running threads.  `vote.sync.{all,any,uni}.pred`
+  and `vote.sync.ballot.b32` are a NIR ballot with the member mask applied to
+  it, so the ballot of the masked lanes and their all, any and uni reductions
+  follow the ISA; `redux.sync.{add,min,max}.{s32,u32}` and
+  `redux.sync.{and,or,xor}.b32` are a NIR reduce of the masked lanes, with the
+  identity of the operation for the lanes outside the mask.  `and`, `or`,
   `xor`, `not`, `shl` and `shr` follow the ISA, including counts of the width
   or more.
 - `.func` calls are inlined where they stand.  The `.param` objects of the

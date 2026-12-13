@@ -31,6 +31,7 @@ main(void)
    run_bitfield();
    run_rcp();
    run_mem();
+   run_vote();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

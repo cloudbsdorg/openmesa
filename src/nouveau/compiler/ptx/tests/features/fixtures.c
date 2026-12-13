@@ -46,6 +46,19 @@ refused(const char *name, const char *body, const char *entry, const char *msg)
    ralloc_free(ctx);
 }
 
+/* A refusal of a kernel of one instruction, with the registers the tests use. */
+void
+refused_insn(const char *name, const char *insn, const char *msg)
+{
+   char *body = ralloc_asprintf(
+      NULL, ".visible .entry k()\n{\n\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<4>;\n"
+            "\t.reg .pred %%p<3>;\n\t.reg .f32 %%f<3>;\n\t.reg .b64 %%q<3>;\n"
+            "\t%s\n\tret;\n}\n", insn);
+
+   refused(name, body, "k", msg);
+   ralloc_free(body);
+}
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry)
 {
@@ -187,10 +200,120 @@ ev_def(struct ev *e, nir_def *d)
    return v;
 }
 
+/* The value of the def in another lane of the warp. */
+static uint64_t
+ev_lane(struct ev *e, nir_def *d, unsigned lane)
+{
+   struct ev o = { .lane = lane };
+
+   memcpy(o.in, e->in, sizeof(o.in));
+   return ev_def(&o, d);
+}
+
+/* The ballot of a predicate over the 32 lanes of a warp. */
+static uint64_t
+ev_ballot(struct ev *e, nir_def *pred)
+{
+   uint64_t bits = 0;
+   unsigned lane;
+
+   for (lane = 0; lane < 32; lane++) {
+      if (ev_lane(e, pred, lane))
+         bits |= 1ull << lane;
+   }
+   return bits;
+}
+
+/* The identity of a reduction of the warp. */
+static uint64_t
+ev_redux_identity(nir_op op)
+{
+   switch (op) {
+   case nir_op_iand:
+      return 0xffffffffu;
+   case nir_op_imin:
+      return 0x7fffffffu;
+   case nir_op_imax:
+      return 0x80000000u;
+   case nir_op_umin:
+      return 0xffffffffu;
+   case nir_op_iadd:
+   case nir_op_ior:
+   case nir_op_ixor:
+   case nir_op_umax:
+      return 0;
+   default:
+      return 0;
+   }
+}
+
+/* One lane of a reduction of the warp, combined into the value so far. */
+static uint64_t
+ev_redux_combine(struct ev *e, nir_op op, uint64_t a, uint64_t b)
+{
+   switch (op) {
+   case nir_op_iadd:
+      return (uint32_t)(a + b);
+   case nir_op_iand:
+      return a & b;
+   case nir_op_ior:
+      return a | b;
+   case nir_op_ixor:
+      return a ^ b;
+   case nir_op_imin:
+      return (int32_t)a < (int32_t)b ? a : b;
+   case nir_op_imax:
+      return (int32_t)a > (int32_t)b ? a : b;
+   case nir_op_umin:
+      return (uint32_t)a < (uint32_t)b ? a : b;
+   case nir_op_umax:
+      return (uint32_t)a > (uint32_t)b ? a : b;
+   default:
+      e->bad = true;
+      return a;
+   }
+}
+
+/* The reduction of the warp: every lane's value, combined. */
+static uint64_t
+ev_redux(struct ev *e, nir_intrinsic_instr *i)
+{
+   nir_op op = nir_intrinsic_reduction_op(i);
+   uint64_t acc = ev_redux_identity(op);
+   unsigned lane;
+
+   for (lane = 0; lane < 32; lane++)
+      acc = ev_redux_combine(e, op, acc, ev_lane(e, i->src[0].ssa, lane));
+   return acc;
+}
+
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d)
 {
    nir_instr *instr = nir_def_instr(d);
+
+   /*
+    * The intrinsics are asked before the width is checked: a system value
+    * of three components (the invocation id) is read by a swizzle that takes
+    * one of them, and the swizzle evaluates its source as one value.
+    */
+   if (instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
+
+      if (i->intrinsic == nir_intrinsic_load_subgroup_invocation ||
+          i->intrinsic == nir_intrinsic_load_local_invocation_id)
+         return e->lane;
+      if (i->intrinsic == nir_intrinsic_ballot)
+         return ev_ballot(e, i->src[0].ssa);
+      if (i->intrinsic == nir_intrinsic_reduce)
+         return ev_redux(e, i);
+      if (i->intrinsic == nir_intrinsic_ldc_nv &&
+          nir_src_is_const(i->src[1]) &&
+          nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
+         return e->in[nir_src_as_uint(i->src[1]) / 4];
+      e->bad = true;
+      return 0;
+   }
 
    if (d->num_components != 1) {
       e->bad = true;
@@ -200,19 +323,6 @@ ev_def_uncached(struct ev *e, nir_def *d)
    switch (instr->type) {
    case nir_instr_type_load_const:
       return cv_get(nir_instr_as_load_const(instr)->value[0], d->bit_size);
-
-   case nir_instr_type_intrinsic: {
-      nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
-
-      if (i->intrinsic == nir_intrinsic_load_subgroup_invocation)
-         return e->lane;
-      if (i->intrinsic == nir_intrinsic_ldc_nv &&
-          nir_src_is_const(i->src[1]) &&
-          nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
-         return e->in[nir_src_as_uint(i->src[1]) / 4];
-      e->bad = true;
-      return 0;
-   }
 
    case nir_instr_type_alu: {
       nir_alu_instr *alu = nir_instr_as_alu(instr);

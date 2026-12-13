@@ -48,6 +48,14 @@ lower_full(void *ctx, const char *body, const char *entry,
 void
 refused(const char *name, const char *body, const char *entry, const char *msg);
 
+/*
+ * A refusal of a kernel of one instruction, with the registers the tests
+ * use: a 64-bit address, a 32-bit value, a predicate, a float and a 64-bit
+ * value.
+ */
+void
+refused_insn(const char *name, const char *insn, const char *msg);
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 
@@ -103,5 +111,8 @@ run_rcp(void);
 
 void
 run_mem(void);
+
+void
+run_vote(void);
 
 #endif
