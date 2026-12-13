@@ -80,6 +80,11 @@ static const struct {
    { { "atom", "red" }, ptx_nir_lower_atom },
    { { "shfl" }, ptx_nir_lower_shfl },
    { { "call" }, ptx_nir_lower_call },
+   { { "neg" }, ptx_nir_lower_neg },
+   { { "selp" }, ptx_nir_lower_selp },
+   { { "bfe" }, ptx_nir_lower_bfe },
+   { { "dp4a" }, ptx_nir_lower_dot },
+   { { "rcp" }, ptx_nir_lower_rcp },
 };
 
 /* The instruction of a statement, without its guard. */

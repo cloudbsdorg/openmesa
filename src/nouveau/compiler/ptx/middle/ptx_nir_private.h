@@ -321,6 +321,21 @@ ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 bool
 ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+bool
+ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_bfe(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_dot(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 const struct ptx_nir_op *
 ptx_nir_arith_of_name(const char *name);
 

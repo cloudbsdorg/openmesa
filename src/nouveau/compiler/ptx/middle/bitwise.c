@@ -278,3 +278,111 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }
+
+/*
+ * selp: the value a when the predicate holds and b when it does not.  A
+ * predicate is a .pred register, which the builder keeps as a 32-bit value of
+ * 0 or 1: the guard of an instruction reads it the same way.  The operand may
+ * carry a '!' (the ISA's negated predicate), which selects the other way.
+ */
+bool
+ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty ty;
+   struct ptx_nir_reg *reg;
+   nir_def *a, *b, *p, *r;
+
+   if (!ptx_nir_check_form(ctx, insn, 4, true) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+      return false;
+
+   if (insn->operands[3].kind != PTX_OPERAND_REG) {
+      ptx_nir_fail(ctx, insn->line, "the predicate of selp is not a register");
+      return false;
+   }
+
+   reg = ptx_nir_find_reg(ctx, insn->operands[3].name);
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is not declared",
+                   insn->operands[3].name);
+      return false;
+   }
+
+   /* The predicate operand is a .pred register: any other register would be
+    * read as a value and its width would not be the width of the compare. */
+   if (reg->type != PTX_TYPE_PRED) {
+      ptx_nir_fail(ctx, insn->line, "the operand %s of selp is a %s: selp takes "
+                            "a .pred register", insn->operands[3].name,
+                   ptx_type_name(reg->type));
+      return false;
+   }
+
+   p = nir_load_var(&ctx->b, reg->var);
+   if (insn->operands[3].neg)
+      p = nir_ieq(&ctx->b, p, nir_imm_int(&ctx->b, 0));
+   else
+      p = nir_ine(&ctx->b, p, nir_imm_int(&ctx->b, 0));
+
+   a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   b = ptx_nir_operand_value(ctx, &insn->operands[2], &ty, insn);
+   if (!a || !b)
+      return false;
+
+   r = nir_build_alu3(&ctx->b, nir_op_bcsel, p, a, b);
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}
+
+/*
+ * bfe: the bit field of a, at a position and of a length.  The ISA lets the
+ * field run past the width of the register; NIR's field takes only the ones
+ * that fit, so the builder lowers the form whose position and length are
+ * constants inside the width and refuses the others, rather than build a
+ * value the ISA does not give.
+ */
+bool
+ptx_nir_lower_bfe(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty ty;
+   int64_t pos, len;
+   nir_def *base, *r;
+
+   if (!ptx_nir_check_form(ctx, insn, 4, true) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+      return false;
+
+   if (ty.is_float || ty.bits != 32) {
+      ptx_nir_fail(ctx, insn->line, "the instruction bfe takes a 32-bit integer: "
+                            "the type %s is not supported yet", ptx_type_name(ty.type));
+      return false;
+   }
+
+   if (insn->operands[2].kind != PTX_OPERAND_IMM_INT ||
+       insn->operands[3].kind != PTX_OPERAND_IMM_INT) {
+      ptx_nir_fail(ctx, insn->line, "the bit field of bfe is not constant");
+      return false;
+   }
+
+   pos = insn->operands[2].imm;
+   len = insn->operands[3].imm;
+   /* Compare without adding: pos + len overflows for a hostile position. */
+   if (pos < 0 || len < 0 || pos > (int64_t)ty.bits ||
+       len > (int64_t)ty.bits - pos) {
+      ptx_nir_fail(ctx, insn->line, "the bit field of bfe is not supported yet: "
+                            "its position %lld and length %lld run past the %u "
+                            "bits of the register", (long long)pos,
+                   (long long)len, ty.bits);
+      return false;
+   }
+
+   base = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   if (!base)
+      return false;
+
+   r = nir_build_alu3(&ctx->b,
+                      ty.is_signed ? nir_op_ibitfield_extract
+                                   : nir_op_ubitfield_extract,
+                      base, nir_imm_int(&ctx->b, (int32_t)pos),
+                      nir_imm_int(&ctx->b, (int32_t)len));
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}

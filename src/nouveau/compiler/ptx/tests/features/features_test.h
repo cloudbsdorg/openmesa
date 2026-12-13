@@ -17,6 +17,7 @@
 #include "ptx_test_util.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -62,6 +63,14 @@ count_functions(nir_shader *shader);
 uint64_t
 ev_def(struct ev *e, nir_def *d);
 
+/*
+ * The value a kernel stores to the address of its parameter, or false when
+ * the kernel is refused or the value cannot be computed.
+ */
+bool
+eval_stored(void *ctx, const char *body, const char *entry,
+            struct ptx_diag *diag, uint64_t *value);
+
 uint32_t
 f2u(float f);
 
@@ -79,5 +88,17 @@ run_fma(void);
 
 void
 run_calls(void);
+
+void
+run_select_neg(void);
+
+void
+run_dot(void);
+
+void
+run_bitfield(void);
+
+void
+run_rcp(void);
 
 #endif

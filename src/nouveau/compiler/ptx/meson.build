@@ -38,6 +38,7 @@ libnvptx_nir = static_library(
     'middle/call.c',
     'middle/callgraph.c',
     'middle/div.c',
+    'middle/dot.c',
     'middle/flow.c',
     'middle/layout.c',
     'middle/lower.c',
@@ -96,11 +97,15 @@ nvptx_nir_test = executable(
 nvptx_features_test = executable(
   'ptx_features_test',
   [
+    files('tests/features/bitfield.c'),
     files('tests/features/bits_div.c'),
     files('tests/features/calls.c'),
+    files('tests/features/dot.c'),
     files('tests/features/fixtures.c'),
     files('tests/features/fma.c'),
     files('tests/features/ptx_features_test.c'),
+    files('tests/features/rcp.c'),
+    files('tests/features/select.c'),
     files('tests/features/sync.c'),
     ptx_test_util_sources,
   ],

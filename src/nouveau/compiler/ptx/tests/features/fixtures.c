@@ -133,6 +133,40 @@ cv_make(uint64_t x, unsigned bits)
    return v;
 }
 
+/*
+ * The value a kernel stores to the address of its parameter: the kernel is
+ * built and lowered, and the stored value is computed with the evaluator.
+ * Returns false when the kernel is refused or a value cannot be computed.
+ */
+bool
+eval_stored(void *ctx, const char *body, const char *entry,
+            struct ptx_diag *diag, uint64_t *value)
+{
+   nir_shader *s;
+   nir_intrinsic_instr *st;
+   struct ev e = { 0 };
+
+   /* The failure print of a caller reads diag.msg: it is never left as it
+    * was found. */
+   memset(diag, 0, sizeof(*diag));
+
+   s = lower_full(ctx, body, entry, NULL, diag);
+   st = s ? find_intr(s, nir_intrinsic_store_global, 0) : NULL;
+   if (!st) {
+      if (!diag->msg[0])
+         snprintf(diag->msg, sizeof(diag->msg),
+                  "no store to the parameter of the kernel");
+      return false;
+   }
+
+   *value = ev_def(&e, st->src[0].ssa);
+   if (e.bad) {
+      snprintf(diag->msg, sizeof(diag->msg), "the value cannot be computed");
+      return false;
+   }
+   return true;
+}
+
 uint64_t
 ev_def(struct ev *e, nir_def *d)
 {

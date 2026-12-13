@@ -26,6 +26,10 @@ main(void)
    run_bits_div();
    run_fma();
    run_calls();
+   run_select_neg();
+   run_dot();
+   run_bitfield();
+   run_rcp();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();
