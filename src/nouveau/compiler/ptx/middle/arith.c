@@ -37,12 +37,18 @@ ptx_nir_arith_of_name(const char *name)
  * into the variable of its space, so the conversion does not change the
  * value, and the space of an address is named by the instruction that reads
  * or writes it.
+ *
+ * CloudBSD fork: the builder remembers the state space an address names.  A
+ * cvta names it in its modifier; a mov copies it from the address it copies;
+ * the value of an object is the space the object lives in.
  */
 bool
 ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_ty ty;
    nir_def *value;
+   enum ptx_nir_space space = PTX_NIR_NSPACES;
+   unsigned i;
 
    if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
@@ -51,7 +57,26 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!value)
       return false;
 
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line);
+   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line))
+      return false;
+
+   /* Only a 64-bit value is an address. */
+   if (ty.bits != 64)
+      return true;
+
+   if (!strcmp(insn->opcode, "cvta")) {
+      for (i = 0; i < insn->nmodifiers; i++) {
+         if (ptx_nir_space_of_modifier(insn->modifiers[i], &space))
+            break;
+      }
+   } else {
+      space = ptx_nir_operand_space(ctx, &insn->operands[1]);
+   }
+
+   if (space != PTX_NIR_NSPACES)
+      ptx_nir_set_reg_space(ctx, insn->operands[0].name, space);
+
+   return true;
 }
 
 /* The result of an arithmetic operation of the module. */
@@ -291,6 +316,31 @@ check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
           (!op->is_mad || check_fmad_form(ctx, insn, ty));
 }
 
+/*
+ * CloudBSD fork: an address plus or minus an offset is still an address of
+ * the same state space, so an add or a sub of a 64-bit integer keeps the
+ * space of an operand that names one.  Any other arithmetic makes it
+ * unknown.
+ */
+static void
+propagate_address_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                        const struct ptx_nir_ty *dst_ty)
+{
+   bool is_add = !strcmp(insn->opcode, "add");
+   bool is_sub = !strcmp(insn->opcode, "sub");
+   enum ptx_nir_space space;
+
+   if (dst_ty->is_float || dst_ty->bits != 64 || (!is_add && !is_sub))
+      return;
+
+   space = ptx_nir_operand_space(ctx, &insn->operands[1]);
+   if (space == PTX_NIR_NSPACES && is_add)
+      space = ptx_nir_operand_space(ctx, &insn->operands[2]);
+
+   if (space != PTX_NIR_NSPACES)
+      ptx_nir_set_reg_space(ctx, insn->operands[0].name, space);
+}
+
 /* The arithmetic of the module: add, sub, mul, mad, fma, div and rem. */
 bool
 ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -346,7 +396,11 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       r = mad_result(ctx, insn, op, &ty, &dst_ty, a, b, c);
    }
 
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line))
+      return false;
+
+   propagate_address_space(ctx, insn, &dst_ty);
+   return true;
 }
 
 /*

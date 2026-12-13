@@ -151,6 +151,31 @@ The builder turns the tree of a module into NIR.  The model:
   all 64 bits.  The spaces are the parameter space (the arguments of the
   kernels and the parameters of the functions), the global space, the shared
   space and the local space;
+- a load or a store may leave the state space out, when the address is a
+  generic pointer.  The builder then takes the space the address names:
+  - a `cvta` names it, an object of the module lives in the space it was
+    declared in, and an `add` or a `sub` of an address keeps its space;
+  - a 64-bit value loaded from the parameters of an **entry kernel** is
+    assumed global: the launch passes global pointers, and a kernel cannot be
+    given a shared or a local pointer.  The parameters of a call are objects of
+    local memory, so their space is tracked as any other value.  A hand-written
+    `.param` of an entry kernel that held a shared or a local pointer would be
+    miscompiled;
+  - a pointer spilled to the local memory and loaded back keeps the space it
+    was stored with.  The builder assumes that stores through different bases
+    of the stack do not overlap, which is what a compiler's stack layout does;
+    a hand-written kernel that overlapped them could read a stale space;
+  - the tracking is straight-line: a register written on more than one path may
+    carry the space of the last path the builder lowered, and a pointer spilled
+    before a loop whose base changes inside it may keep a stale space.  A
+    compiler's PTX does neither.  Merging the state at a join and a loop header
+    (a space only where every incoming path agrees) is owed; it is a known
+    limit of this slice;
+  - an address whose space is not known is refused;
+  - a load may name a type smaller than the register it writes (the value is
+    extended, with sign extension for a signed type and zero extension for an
+    unsigned or bit type), and a store may write a type smaller than the source
+    register (the low bits are written);
 - the parameters and the objects a function declares belong to that
   function: its parameters start at offset zero of the parameter space and
   another function may use the same names.  Each space is as large as the

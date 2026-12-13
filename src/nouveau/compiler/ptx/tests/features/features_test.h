@@ -101,4 +101,7 @@ run_bitfield(void);
 void
 run_rcp(void);
 
+void
+run_mem(void);
+
 #endif

@@ -460,8 +460,8 @@ check(rc == 0 and "vote.sync.all.pred" in out.decode(errors="replace"),
 # The documented limit: the answer is about the opcode, so a form of a
 # lowered opcode that a build refuses is reported as lowered.  This pins the
 # limitation the README and the man page state.
-NOSPACE = HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
-NOSPACE += "\t.reg .b32 %r<2>;\n\tld.param.u64 %rd1, [p];\n\tld.b32 %r1, [%rd1];\n\tret;\n}\n"
+NOSPACE = HEADER + ".visible .entry k()\n{\n\t.reg .b64 %rd<3>;\n"
+NOSPACE += "\t.reg .b32 %r<2>;\n\tld.b32 %r1, [%rd2];\n\tret;\n}\n"
 rc, out, err = run(["--sm", "120", "--dry"], NOSPACE)
 check(rc == 0 and "ld.b32 1 use" in out.decode(errors="replace") and
       "the opcode has a NIR lowering" in out.decode(errors="replace"),

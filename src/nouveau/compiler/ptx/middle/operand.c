@@ -311,7 +311,69 @@ ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
    }
 
    nir_store_var(&ctx->b, reg->var, value, 1);
+
+   /*
+    * CloudBSD fork: an ordinary write makes the value's state space unknown,
+    * and an address based on this register no longer names the memory the
+    * pointers spilled through it were stored in.  The instructions that keep
+    * an address (cvta, mov, add, sub, a load) set the space again after this.
+    */
+   reg->space = PTX_NIR_NSPACES;
+   ptx_nir_spill_forget(ctx, reg->var);
    return true;
+}
+
+/*
+ * The object of a name, or NULL: the alias of a call's parameter first, then
+ * the scope of the statement being built.
+ */
+const struct ptx_nir_symbol *
+ptx_nir_find_symbol(struct ptx_nir_ctx *ctx, const char *name)
+{
+   const struct ptx_nir_symbol *sym;
+
+   sym = ctx->aliases ? ptx_nir_hash_find(ctx->aliases, name) : NULL;
+   if (!sym)
+      sym = ptx_nir_scope_find(ctx->scope ? ctx->scope : ctx->symbols, name);
+
+   return sym;
+}
+
+/*
+ * CloudBSD fork: the state space an operand names, when the builder knows it.
+ * A register keeps the space of the address it holds; an object of the module
+ * lives in the space it was declared in.
+ */
+enum ptx_nir_space
+ptx_nir_operand_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *op)
+{
+   if (!op)
+      return PTX_NIR_NSPACES;
+
+   if (op->kind == PTX_OPERAND_REG) {
+      struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, op->name);
+
+      return reg ? reg->space : PTX_NIR_NSPACES;
+   }
+
+   if (op->kind == PTX_OPERAND_SYMBOL) {
+      const struct ptx_nir_symbol *sym = ptx_nir_find_symbol(ctx, op->name);
+
+      return sym ? sym->space : PTX_NIR_NSPACES;
+   }
+
+   return PTX_NIR_NSPACES;
+}
+
+/* Give a register the state space of the address it now holds. */
+void
+ptx_nir_set_reg_space(struct ptx_nir_ctx *ctx, const char *name,
+                      enum ptx_nir_space space)
+{
+   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, name);
+
+   if (reg)
+      reg->space = space;
 }
 
 /* Widen a value to the given width. */

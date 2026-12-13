@@ -38,7 +38,6 @@ bind_formals(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    for (i = 0; i < n; i++) {
       const struct ptx_operand *arg = &list->elems[i];
       const struct ptx_nir_symbol *actual;
-      struct ptx_nir_symbol *sym;
       uint64_t size;
       unsigned align;
 
@@ -68,9 +67,12 @@ bind_formals(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
          return false;
       }
 
-      sym = rzalloc(ctx->mem_ctx, struct ptx_nir_symbol);
-      *sym = *actual;
-      _mesa_hash_table_insert(aliases, formals[i].name, sym);
+      /*
+       * CloudBSD fork: the formal is the caller's object itself, so the
+       * builder's record of the space of the value stored in it (the spill
+       * map) is the same object for the caller and the callee.
+       */
+      _mesa_hash_table_insert(aliases, formals[i].name, (void *)actual);
    }
 
    return true;

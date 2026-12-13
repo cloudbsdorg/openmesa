@@ -42,6 +42,7 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->var = var;
       reg->ty = ty;
       reg->type = decl->type;
+      reg->space = PTX_NIR_NSPACES;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 

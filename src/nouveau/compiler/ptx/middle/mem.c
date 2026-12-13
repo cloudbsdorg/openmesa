@@ -10,21 +10,19 @@
 
 #include "ptx_nir_private.h"
 
-/* The state space the modifiers of an instruction name. */
-static bool
-space_of_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-              const char *verbs, enum ptx_nir_space *space)
+/* The state space a modifier of the instruction names, or NSPACES. */
+static enum ptx_nir_space
+modifier_space(const struct ptx_insn *insn)
 {
+   enum ptx_nir_space space;
    unsigned i;
 
    for (i = 0; i < insn->nmodifiers; i++) {
-      if (ptx_nir_space_of_modifier(insn->modifiers[i], space))
-         return true;
+      if (ptx_nir_space_of_modifier(insn->modifiers[i], &space))
+         return space;
    }
 
-   ptx_nir_fail(ctx, insn->line, "the instruction %s does not name the state space "
-                         "it %s", insn->opcode, verbs);
-   return false;
+   return PTX_NIR_NSPACES;
 }
 
 /*
@@ -39,11 +37,277 @@ ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base)
    if (!base || base->kind != PTX_OPERAND_SYMBOL)
       return NULL;
 
-   sym = ctx->aliases ? ptx_nir_hash_find(ctx->aliases, base->name) : NULL;
-   if (!sym)
-      sym = ptx_nir_scope_find(ctx->scope ? ctx->scope : ctx->symbols, base->name);
+   sym = ptx_nir_find_symbol(ctx, base->name);
 
    return sym && sym->is_param ? sym : NULL;
+}
+
+/*
+ * The base of an address as the spill map knows it: the variable of a
+ * register or the object of the module.  NULL when the base is neither.
+ */
+static const void *
+address_base(struct ptx_nir_ctx *ctx, const struct ptx_operand *base)
+{
+   if (!base)
+      return NULL;
+
+   if (base->kind == PTX_OPERAND_REG) {
+      struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, base->name);
+
+      return reg ? reg->var : NULL;
+   }
+
+   if (base->kind == PTX_OPERAND_SYMBOL)
+      return ptx_nir_find_symbol(ctx, base->name);
+
+   return NULL;
+}
+
+/* Forget the pointers spilled through the address based on a variable. */
+void
+ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base)
+{
+   unsigned i, n = 0;
+
+   for (i = 0; i < ctx->nspills; i++) {
+      if (ctx->spills[i].base == base)
+         continue;
+      ctx->spills[n++] = ctx->spills[i];
+   }
+   ctx->nspills = n;
+}
+
+/*
+ * Remember the space of the value stored at an address of the local memory.
+ * A store over the same bytes of the same base replaces the entry; a load
+ * that the map does not cover is unknown, never guessed.
+ *
+ * CloudBSD fork: the map assumes that two stores through different bases do
+ * not overlap.  That is what the PTX of a compiler does with the stack: each
+ * spill has its own slot, and a dynamic store into an array is laid out
+ * beside the slots, not over them.  A hand-written kernel that stored
+ * through two bases that overlap could get a stale space; it is a known
+ * limit of this slice.
+ */
+static void
+spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+             unsigned bytes, enum ptx_nir_space space)
+{
+   unsigned i, n = 0;
+
+   if (!base)
+      return;
+
+   for (i = 0; i < ctx->nspills; i++) {
+      const struct ptx_nir_spill *s = &ctx->spills[i];
+
+      if (s->base == base &&
+          s->offset < offset + bytes && offset < s->offset + s->bytes)
+         continue;
+      ctx->spills[n++] = *s;
+   }
+   ctx->nspills = n;
+
+   ctx->spills = reralloc(ctx->mem_ctx, ctx->spills, struct ptx_nir_spill,
+                          ctx->nspills + 1);
+   ctx->spills[ctx->nspills++] = (struct ptx_nir_spill){
+      .base = base,
+      .offset = offset,
+      .bytes = bytes,
+      .space = space,
+   };
+}
+
+/* The space of the value stored at an address, or NSPACES. */
+static enum ptx_nir_space
+spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+             unsigned bytes)
+{
+   unsigned i;
+
+   if (!base)
+      return PTX_NIR_NSPACES;
+
+   for (i = 0; i < ctx->nspills; i++) {
+      const struct ptx_nir_spill *s = &ctx->spills[i];
+
+      if (s->base == base && s->bytes == bytes && s->offset == offset)
+         return s->space;
+   }
+
+   return PTX_NIR_NSPACES;
+}
+
+/*
+ * CloudBSD fork: the value a store writes.  The ISA lets the source register
+ * be wider than the type of the instruction: the low bits are written.  A
+ * register narrower than the type is refused, and so is a float register
+ * written as a narrower type (the builder has no half-float type).
+ */
+static nir_def *
+store_value(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+            const struct ptx_nir_ty *ty)
+{
+   const struct ptx_operand *op = &insn->operands[1];
+   struct ptx_nir_ty src_ty;
+   struct ptx_nir_reg *reg;
+
+   if (op->kind != PTX_OPERAND_REG)
+      return ptx_nir_operand_value(ctx, op, ty, insn);
+
+   if (!ptx_nir_reg_ty(ctx, op->name, &src_ty, insn->line))
+      return NULL;
+
+   if (src_ty.bits < ty->bits) {
+      ptx_nir_fail(ctx, insn->line, "the register %s holds %u bits: the "
+                            "instruction %s writes %u bits; declare the register "
+                            "wider or store a narrower type", op->name, src_ty.bits,
+                   insn->opcode, ty->bits);
+      return NULL;
+   }
+
+   if (src_ty.bits == ty->bits)
+      return ptx_nir_operand_value(ctx, op, ty, insn);
+
+   if (src_ty.is_float) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is a %s: a store of a float "
+                            "register as a smaller type is not supported yet; "
+                            "convert it with cvt first", op->name,
+                   ptx_type_name(src_ty.type));
+      return NULL;
+   }
+
+   if (ty->is_float) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s writes %s from the "
+                            "register %s of type %s: declare the register as %s "
+                            "or use mov to reinterpret it first", insn->opcode,
+                   ptx_type_name(ty->type), op->name, ptx_type_name(src_ty.type),
+                   ptx_type_name(ty->type));
+      return NULL;
+   }
+
+   reg = ptx_nir_find_reg(ctx, op->name);
+   return nir_u2uN(&ctx->b, nir_load_var(&ctx->b, reg->var), ty->bits);
+}
+
+/*
+ * The state space of an access: the modifier the instruction names, or the
+ * space the address names.  An address whose space is neither is refused.
+ */
+static bool
+access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+             const struct ptx_operand *addr_op, const char *verbs,
+             enum ptx_nir_space *space)
+{
+   *space = modifier_space(insn);
+   if (*space != PTX_NIR_NSPACES)
+      return true;
+
+   *space = ptx_nir_operand_space(ctx, addr_op->base);
+   if (*space != PTX_NIR_NSPACES)
+      return true;
+
+   if (addr_op->base) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s does not name the state "
+                            "space it %s, and the address %s does not name one: "
+                            "write .global, .shared or .local, or take the address "
+                            "from a cvta, an object or a 64-bit ld.param",
+                   insn->opcode, verbs, addr_op->base->name);
+   } else {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s does not name the state "
+                            "space it %s, and the address does not name one: "
+                            "write .global, .shared or .local, or take the address "
+                            "from a cvta, an object or a 64-bit ld.param",
+                   insn->opcode, verbs);
+   }
+   return false;
+}
+
+/*
+ * CloudBSD fork: a load may name a type smaller than the register it writes
+ * (ld.s32 into a .b64 register): the ISA extends the value to the register,
+ * with sign extension for a signed type and zero extension for an unsigned or
+ * bit type.  A load of more bits than the register holds is refused.  A
+ * 64-bit value loaded from the kernel's parameters is a global address (the
+ * launch passes global pointers), and a value loaded back from the local
+ * memory keeps the space it was stored with.
+ */
+static bool
+lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+           enum ptx_nir_space space, nir_def *addr, const void *base,
+           uint64_t offset, const struct ptx_nir_ty *ty)
+{
+   struct ptx_nir_ty dst_ty;
+   unsigned bytes = (ty->bits + 7) / 8;
+   enum ptx_nir_space prov = PTX_NIR_NSPACES;
+   nir_def *value;
+
+   if (!ptx_nir_reg_ty(ctx, insn->operands[0].name, &dst_ty, insn->line))
+      return false;
+   if (dst_ty.bits < ty->bits) {
+      ptx_nir_fail(ctx, insn->line, "the register %s holds %u bits: the "
+                            "instruction %s loads %u bits; declare the register "
+                            "wider or load a narrower type", insn->operands[0].name,
+                   dst_ty.bits, insn->opcode, ty->bits);
+      return false;
+   }
+
+   /*
+    * CloudBSD fork: read the space of the value before the destination is
+    * written, so that a load through its own destination (ld.b64 %rd, [%rd])
+    * keeps the space the destination was stored with.
+    */
+   if (space == PTX_NIR_PARAM && ty->bits == 64)
+      prov = PTX_NIR_GLOBAL;
+   else if (space == PTX_NIR_LOCAL)
+      prov = spill_lookup(ctx, base, offset, bytes);
+
+   value = nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty));
+   if (dst_ty.bits > ty->bits)
+      value = ptx_nir_widen(ctx, value, ty, dst_ty.bits);
+
+   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line))
+      return false;
+
+   ptx_nir_set_reg_space(ctx, insn->operands[0].name, prov);
+
+   return true;
+}
+
+/*
+ * CloudBSD fork: the parameters of a kernel are the ones of the launch: they
+ * are read only.  The builder refuses the store with the line of the
+ * instruction, which the lowering cannot give: the NIR it lowers does not
+ * carry the line of the statement it came from.  A store to the local memory
+ * records the space of its value, so that a pointer spilled to the stack and
+ * loaded back keeps it.
+ */
+static bool
+lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+            enum ptx_nir_space space, nir_def *addr, const void *base,
+            uint64_t offset, const struct ptx_nir_ty *ty)
+{
+   unsigned bytes = (ty->bits + 7) / 8;
+   nir_def *value;
+
+   value = store_value(ctx, insn, ty);
+   if (!value)
+      return false;
+
+   if (space == PTX_NIR_PARAM) {
+      ptx_nir_fail(ctx, insn->line, "a store to the parameter space is not supported "
+                            "yet");
+      return false;
+   }
+
+   nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
+
+   if (space == PTX_NIR_LOCAL)
+      spill_record(ctx, base, offset, bytes,
+                   ptx_nir_operand_space(ctx, &insn->operands[1]));
+
+   return true;
 }
 
 /*
@@ -53,6 +317,12 @@ ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base)
  * way round: a load reads the address in its second operand and writes the
  * value in its first, a store writes the address in its first operand and
  * reads the value in its second.
+ *
+ * CloudBSD fork: the state space may be named by a modifier, as the ISA
+ * writes it, or left out when the address is generic.  The builder then takes
+ * the space the address names (a cvta, an object, a pointer loaded from the
+ * kernel's parameters, an address plus an offset); an address whose space is
+ * not known is refused rather than guessed.
  */
 bool
 ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
@@ -61,50 +331,40 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    enum ptx_nir_space space;
    bool is_load = !strcmp(insn->opcode, "ld");
    unsigned addr_operand = is_load ? 1 : 0;
+   const struct ptx_operand *addr_op;
    const char *verb = is_load ? "read" : "write";
    const char *verbs = is_load ? "reads" : "writes";
-   nir_def *addr, *value;
+   const void *base;
+   uint64_t offset;
+   nir_def *addr;
 
-   if (!ptx_nir_check_form(ctx, insn, 2, is_load) || !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
-       !space_of_insn(ctx, insn, verbs, &space))
+   if (!ptx_nir_check_form(ctx, insn, 2, is_load) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
 
-   if (insn->operands[addr_operand].kind != PTX_OPERAND_ADDRESS) {
+   addr_op = &insn->operands[addr_operand];
+   if (addr_op->kind != PTX_OPERAND_ADDRESS) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s does not %s an address",
                    insn->opcode, verb);
       return false;
    }
 
+   if (!access_space(ctx, insn, addr_op, verbs, &space))
+      return false;
+
    /* CloudBSD fork: a parameter of a call is an object of local memory. */
-   if (space == PTX_NIR_PARAM &&
-       ptx_nir_param_object(ctx, insn->operands[addr_operand].base))
+   if (space == PTX_NIR_PARAM && ptx_nir_param_object(ctx, addr_op->base))
       space = PTX_NIR_LOCAL;
 
-   addr = ptx_nir_address_value(ctx, &insn->operands[addr_operand], insn);
+   addr = ptx_nir_address_value(ctx, addr_op, insn);
    if (!addr)
       return false;
 
-   if (is_load) {
-      value = nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, &ty));
-      return ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line);
-   }
+   base = address_base(ctx, addr_op->base);
+   offset = (uint64_t)addr_op->offset;
 
-   value = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
-   if (!value)
-      return false;
+   if (is_load)
+      return lower_load(ctx, insn, space, addr, base, offset, &ty);
 
-   /*
-    * CloudBSD fork: the parameters of a kernel are the ones of the launch:
-    * they are read only.  The builder refuses the store with the line of
-    * the instruction, which the lowering cannot give: the NIR it lowers
-    * does not carry the line of the statement it came from.
-    */
-   if (space == PTX_NIR_PARAM) {
-      ptx_nir_fail(ctx, insn->line, "a store to the parameter space is not supported "
-                            "yet");
-      return false;
-   }
-
-   nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, &ty), value, 1);
-   return true;
+   return lower_store(ctx, insn, space, addr, base, offset, &ty);
 }

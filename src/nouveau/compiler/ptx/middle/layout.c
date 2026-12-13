@@ -122,6 +122,7 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
    sym = rzalloc(ctx->mem_ctx, struct ptx_nir_symbol);
    sym->size = size;
    sym->is_param = decl->space == PTX_SPACE_PARAM;
+   sym->space = space;
    if (dynamic) {
       ctx->dyn = reralloc(ctx->mem_ctx, ctx->dyn, struct ptx_nir_symbol *,
                           ctx->ndyn + 1);
@@ -200,6 +201,7 @@ layout_formals(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout)
       sym = rzalloc(ctx->mem_ctx, struct ptx_nir_symbol);
       sym->size = size;
       sym->is_param = true;
+      sym->space = PTX_NIR_LOCAL;
       sym->offset = take_room(&ctx->arenas[PTX_NIR_LOCAL], size, align);
       _mesa_hash_table_insert(layout->formals, decl->name, sym);
    }

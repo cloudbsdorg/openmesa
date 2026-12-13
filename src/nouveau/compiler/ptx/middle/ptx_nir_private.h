@@ -60,6 +60,15 @@ struct ptx_nir_reg {
    nir_variable *var;
    struct ptx_nir_ty ty;
    enum ptx_type type; /* the type the declaration named */
+
+   /*
+    * CloudBSD fork: the state space the value in the register names, when the
+    * builder knows it (a cvta, an address plus an offset, a pointer loaded
+    * from the kernel's parameters), or PTX_NIR_NSPACES when it does not.
+    * Every ordinary write clears it; only the instructions that keep an
+    * address set it.
+    */
+   enum ptx_nir_space space;
 };
 
 /* One object of the module: a shared or a local array. */
@@ -67,6 +76,19 @@ struct ptx_nir_symbol {
    uint64_t offset;
    uint64_t size;  /* the bytes the object takes */
    bool is_param;  /* a .param object of a call: it lives in local memory */
+   enum ptx_nir_space space; /* the state space the object lives in */
+};
+
+/*
+ * CloudBSD fork: a pointer spilled to the local memory.  The builder
+ * remembers the space of the value stored at an address of the local memory,
+ * so that a pointer loaded back keeps the space it names.
+ */
+struct ptx_nir_spill {
+   const void *base; /* the variable or object the address is based on */
+   uint64_t offset;
+   unsigned bytes;   /* the width of the value stored */
+   enum ptx_nir_space space; /* the space the value names, or NSPACES */
 };
 
 /*
@@ -172,6 +194,13 @@ struct ptx_nir_ctx {
    unsigned ndyn;
    unsigned dyn_align;
    struct ptx_nir_out *out;
+
+   /*
+    * CloudBSD fork: the pointers spilled to the local memory, so that a
+    * generic address loaded back from the stack keeps its state space.
+    */
+   struct ptx_nir_spill *spills;
+   unsigned nspills;
 };
 
 /*
@@ -277,6 +306,10 @@ ptx_nir_scope_create(struct ptx_nir_ctx *ctx, struct ptx_nir_scope *parent);
 struct ptx_nir_symbol *
 ptx_nir_scope_find(const struct ptx_nir_scope *scope, const char *name);
 
+/* The object of a name in the call's aliases or in the scope, or NULL. */
+const struct ptx_nir_symbol *
+ptx_nir_find_symbol(struct ptx_nir_ctx *ctx, const char *name);
+
 void
 ptx_nir_remember_decl(struct ptx_nir_ctx *ctx, const char *name, unsigned line);
 
@@ -301,6 +334,22 @@ ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
 bool
 ptx_nir_reg_ty(struct ptx_nir_ctx *ctx, const char *name, struct ptx_nir_ty *ty,
                unsigned line);
+
+/*
+ * CloudBSD fork: the state space of an operand, when the builder knows it: a
+ * register whose value came from a cvta or an address, or an object of a
+ * state space.  PTX_NIR_NSPACES when it does not know.
+ */
+enum ptx_nir_space
+ptx_nir_operand_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *op);
+
+void
+ptx_nir_set_reg_space(struct ptx_nir_ctx *ctx, const char *name,
+                      enum ptx_nir_space space);
+
+/* Forget the pointers spilled through the address based on a variable. */
+void
+ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base);
 
 bool
 ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
