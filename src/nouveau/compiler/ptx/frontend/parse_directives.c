@@ -239,23 +239,43 @@ ptx_parse_perf_number(struct ptx_parser *p, unsigned *value,
 /*
  * The end of a performance directive: a semicolon always ends it.  Between
  * the parameter list and the body the semicolon may be left out, as clang
- * writes the directives: then another directive or the body's '{' follows.
- * Inside a body a missing semicolon is an error.
+ * writes the directives: then another directive, .noreturn or the body's '{'
+ * follows.  Inside a body a missing semicolon is an error.
  */
 static bool
 perf_directive_end(struct ptx_parser *p, bool in_header)
 {
-   if (ptx_is_punct(p, ";"))
-      return ptx_next(p);
+   if (ptx_is_punct(p, ";")) {
+      const struct ptx_token *nx;
+
+      if (!in_header)
+         return ptx_next(p);
+
+      /*
+       * In the header a ';' is the directive's when another directive,
+       * .noreturn or the body's '{' follows it, and the function's prototype
+       * terminator otherwise.  Only the first is consumed here.
+       */
+      nx = ptx_peek(p);
+      if (nx && nx->kind == PTX_TOKEN_DOTWORD &&
+          (ptx_is_perf_directive(nx->text) || !strcmp(nx->text, ".noreturn")))
+         return ptx_next(p);
+      if (nx && nx->kind == PTX_TOKEN_PUNCT && !strcmp(nx->text, "{"))
+         return ptx_next(p);
+      return true;
+   }
 
    if (!in_header)
       return ptx_error(p, &p->tok, "expected ';'");
 
-   if (p->tok.kind == PTX_TOKEN_DOTWORD && ptx_is_perf_directive(p->tok.text))
+   if (p->tok.kind == PTX_TOKEN_DOTWORD &&
+       (ptx_is_perf_directive(p->tok.text) ||
+        !strcmp(p->tok.text, ".noreturn")))
       return true;
 
    if (!ptx_is_punct(p, "{"))
-      return ptx_error(p, &p->tok, "expected ';'");
+      return ptx_error(p, &p->tok, "expected ';', '{', a performance "
+                        "directive or .noreturn");
 
    return true;
 }

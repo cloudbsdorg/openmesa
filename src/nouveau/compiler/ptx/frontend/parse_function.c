@@ -219,6 +219,36 @@ ptx_parse_body(struct ptx_parser *p, struct ptx_func *f)
    return true;
 }
 
+/*
+ * The attributes between the parameter list and the body: the performance
+ * directives and .noreturn, in either order.
+ */
+static bool
+parse_func_attrs(struct ptx_parser *p, struct ptx_func *f)
+{
+   for (;;) {
+      if (ptx_is_dotword(p, ".noreturn")) {
+         if (f->is_entry)
+            return ptx_error(p, &p->tok, ".noreturn applies to .func only");
+         if (f->noreturn)
+            return ptx_error(p, &p->tok, "duplicate .noreturn on function %s: "
+                               "remove one", f->name);
+         f->noreturn = true;
+         if (!ptx_next(p))
+            return false;
+         continue;
+      }
+      if (p->tok.kind == PTX_TOKEN_DOTWORD &&
+          ptx_is_perf_directive(p->tok.text)) {
+         if (!ptx_parse_perf_directives(p, f, true))
+            return false;
+         continue;
+      }
+      break;
+   }
+   return true;
+}
+
 /* Read one function of the module. */
 bool
 ptx_parse_func(struct ptx_parser *p)
@@ -271,8 +301,11 @@ ptx_parse_func(struct ptx_parser *p)
          return false;
    }
 
-   /* The performance directives stand between the parameters and the body. */
-   if (!ptx_parse_perf_directives(p, &f, true))
+   /*
+    * The performance directives and .noreturn stand between the parameter
+    * list and the body, in either order.
+    */
+   if (!parse_func_attrs(p, &f))
       return false;
 
    if (ptx_is_punct(p, "{")) {

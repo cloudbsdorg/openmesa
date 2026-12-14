@@ -512,6 +512,15 @@ dry_initializer("the dry run reports the vsub4 form", "\t.reg .b32 %r<5>;\n",
                 "vsub4.u32.u32.u32 %r1, %r2, %r3, %r4;", "vsub4.u32.u32.u32")
 dry_initializer("the dry run reports the trap form", "", "trap;", "trap 1 use")
 
+# A build refuses a declaration with an initializer, because the builder
+# cannot emit its values yet; the dry run above only reads the tree.
+INIT = (HEADER + ".const .align 1 .b8 kv[4] = {1, 2, 3, 4};\n"
+        ".visible .entry k()\n{\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], INIT)
+check(rc == 1 and "initializer of kv: not supported yet" in err and
+      "remove the initializer" not in err,
+      "a build refuses an initializer and says why", err[:200])
+
 BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
        "\tbrx.idx %r1, $L_brx_0;\n"
        "$L_brx_0: .branchtargets\n\t$L0,\n\t$L1;\n"
@@ -519,6 +528,28 @@ BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
 rc, out, err = run(["--sm", "120", "--dry"], BRX)
 check(rc == 0 and "brx.idx" in out.decode(errors="replace"),
       "the dry run reports the brx.idx form", err[:200])
+
+# .noreturn stands between the parameter list and the body, so the modules of
+# fattn and fattn-mma reach the dry run: ldmatrix and cp.async are behind it.
+LDMATRIX = (HEADER + ".func f()\n.noreturn;\n"
+            ".visible .entry k()\n{\n\t.reg .b32 %r<5>;\n"
+            "\t.reg .b64 %rd<2>;\n"
+            "\tldmatrix.sync.aligned.m8n8.x4.b16 "
+            "{%r1, %r2, %r3, %r4}, [%rd1];\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], LDMATRIX)
+check(rc == 0 and "ldmatrix.sync.aligned.m8n8.x4.b16" in
+      out.decode(errors="replace"),
+      "the dry run reports the ldmatrix form", err[:200])
+
+CPASYNC = (HEADER + ".func f()\n.noreturn;\n"
+           ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+           "\t.reg .b64 %rd<2>;\n"
+           "\tcp.async.cg.shared.global [%r1], [%rd1], 16;\n"
+           "\tcp.async.wait_all;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], CPASYNC)
+check(rc == 0 and "cp.async.cg.shared.global" in out.decode(errors="replace") and
+      "cp.async.wait_all" in out.decode(errors="replace"),
+      "the dry run reports the cp.async forms", err[:200])
 
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.

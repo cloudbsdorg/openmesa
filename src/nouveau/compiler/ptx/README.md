@@ -84,6 +84,9 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
   `.visible`, `.extern` and `.weak` linkage, the parameter and the return
   parameter lists, the `.maxntid`, `.reqntid`, `.minnctapersm`, `.maxnreg`
   and `.pragma` directives, which clang writes without a semicolon);
+- `.noreturn`, between a function's parameter list and its body, before `;`
+  or `{`: it is kept on the function and printed back, and the builder does
+  not lower anything from it;
 - the arrays: an array has a size ("name[1024]") or none at all ("name[]"),
   whose size is set at launch or at link time.  The second form is the
   dynamic shared memory of CUDA, which clang writes as

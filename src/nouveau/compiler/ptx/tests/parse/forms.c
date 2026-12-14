@@ -121,6 +121,23 @@ check_body_error(const char *name, const char *body, const char *msg)
    check_parse_error(name, text, msg);
 }
 
+/* The module is refused with the message, at the line. */
+static void
+check_body_error_at(const char *name, const char *body, const char *msg,
+                    unsigned line)
+{
+   char text[512];
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m;
+
+   snprintf(text, sizeof(text), "%s%s", header, body);
+   m = parse_text(ctx, text, strlen(text), &diag);
+   check(m == NULL && diag.line == line && strstr(diag.msg, msg) != NULL,
+         name, "got '%s' at %u", m ? "a module" : diag.msg, diag.line);
+   ralloc_free(ctx);
+}
+
 /*
  * The initializer of a module declaration: the values, in source order.  The
  * corpus's modules carry them for the constant tables of the quantized
@@ -192,10 +209,10 @@ test_initializer_errors(void)
                     ".const .align 1 .b8 kv[4] = {1, 2,};\n"
                     ".visible .entry k0()\n{\n\tret;\n}\n",
                     "expected a value after ','");
-   check_body_error("too many values for the array are refused",
-                    ".const .align 1 .b8 kv[2] = {1, 2, 3};\n"
-                    ".visible .entry k0()\n{\n\tret;\n}\n",
-                    "has 3 values: the array holds 2");
+   check_body_error_at("the too many values error names the declaration's line",
+                       ".const .align 1 .b8 kv[2] = {1, 2, 3};\n"
+                       ".visible .entry k0()\n{\n\tret;\n}\n",
+                       "has 3 values: the array holds 2", 4);
    check_body_error("an empty .branchtargets is refused",
                     ".visible .entry k()\n{\n$L: .branchtargets;\n\tret;\n}\n",
                     "expected a label after .branchtargets");
@@ -259,6 +276,96 @@ test_perf_directives(void)
          "the directives keep their values", "%s",
          m ? "the function is not as written" : diag.msg);
    ralloc_free(ctx);
+
+   /* In the header a directive is followed by ';', another directive or
+    * '{'; anything else is refused with that choice. */
+   snprintf(text, sizeof(text),
+            "%s.visible .entry k() .maxntid 256 foo\n{\n\tret;\n}\n", header);
+   check_parse_error("a header directive followed by something else is refused",
+                     text, "expected ';', '{', a performance directive or .noreturn");
+}
+
+/*
+ * .noreturn stands between the parameter list and the body, on a prototype
+ * or on a function with a body.  fattn, fattn-mma and the mmq instances
+ * carry it, and their ldmatrix, cp.async, mma and vsub4 are behind it.
+ */
+static void
+test_noreturn(void)
+{
+   static const char body[] =
+      ".func f()\n.noreturn;\n"
+      ".func g()\n.noreturn\n{\n\tret;\n}\n"
+      ".visible .entry k()\n{\n\tret;\n}\n";
+   static const char both[] =
+      ".func f() .maxntid 256 .noreturn;\n"
+      ".func g() .noreturn .maxntid 128;\n"
+      ".visible .entry k()\n{\n\tret;\n}\n";
+   char text[512];
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m;
+
+   snprintf(text, sizeof(text), "%s%s", header, body);
+   m = parse_round_trip("the round trip of .noreturn", text, ctx, &diag);
+   check(m && m->nfuncs == 3 && m->funcs[0].noreturn && !m->funcs[0].has_body &&
+         m->funcs[1].noreturn && m->funcs[1].has_body && !m->funcs[2].noreturn,
+         ".noreturn is kept on a prototype and on a body", "%s",
+         m ? "the functions are not as written" : diag.msg);
+
+   /* .noreturn and a performance directive stand in either order. */
+   snprintf(text, sizeof(text), "%s%s", header, both);
+   m = parse_round_trip("the round trip of .noreturn and a directive", text,
+                        ctx, &diag);
+   check(m && m->nfuncs == 3 && m->funcs[0].noreturn &&
+         m->funcs[0].nmaxntid == 1 && m->funcs[0].maxntid[0] == 256 &&
+         m->funcs[1].noreturn && m->funcs[1].maxntid[0] == 128,
+         ".noreturn and a directive stand in either order", "%s",
+         m ? "the functions are not as written" : diag.msg);
+   ralloc_free(ctx);
+
+   check_body_error("a function takes .noreturn once",
+                    ".func f()\n.noreturn\n.noreturn;\n"
+                    ".visible .entry k()\n{\n\tret;\n}\n",
+                    "duplicate .noreturn on function f: remove one");
+   check_body_error("a .entry takes no .noreturn",
+                    ".visible .entry k() .noreturn\n{\n\tret;\n}\n",
+                    ".noreturn applies to .func only");
+}
+
+/* ldmatrix is in fattn and fattn-mma, whose modules carry .noreturn. */
+static void
+test_ldmatrix(void)
+{
+   static const char body[] =
+      ".func f()\n.noreturn;\n"
+      ".visible .entry k()\n{\n"
+      "\t.reg .b32 %r<5>;\n\t.reg .b64 %rd<2>;\n"
+      "\tldmatrix.sync.aligned.m8n8.x4.b16 {%r1, %r2, %r3, %r4}, [%rd1];\n"
+      "\tret;\n}\n";
+   char text[sizeof(header) + sizeof(body)];
+
+   snprintf(text, sizeof(text), "%s%s", header, body);
+   check_round_trip("the round trip of ldmatrix with .noreturn", text,
+                    strlen(text));
+}
+
+/* cp.async is in fattn, whose module carries .noreturn. */
+static void
+test_cpasync(void)
+{
+   static const char body[] =
+      ".func f()\n.noreturn;\n"
+      ".visible .entry k()\n{\n"
+      "\t.reg .b32 %r<2>;\n\t.reg .b64 %rd<2>;\n"
+      "\tcp.async.cg.shared.global [%r1], [%rd1], 16;\n"
+      "\tcp.async.wait_all;\n"
+      "\tret;\n}\n";
+   char text[sizeof(header) + sizeof(body)];
+
+   snprintf(text, sizeof(text), "%s%s", header, body);
+   check_round_trip("the round trip of cp.async with .noreturn", text,
+                    strlen(text));
 }
 
 /*
@@ -298,6 +405,9 @@ run_forms(void)
    test_initializer();
    test_initializer_errors();
    test_perf_directives();
+   test_noreturn();
+   test_ldmatrix();
+   test_cpasync();
    test_brx_idx();
    test_vset4();
    test_vsub4();

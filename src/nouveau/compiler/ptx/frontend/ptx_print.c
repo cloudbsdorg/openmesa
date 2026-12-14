@@ -324,6 +324,9 @@ print_func(FILE *f, const struct ptx_func *fn)
 
    print_perf_directives(f, fn);
 
+   if (fn->noreturn)
+      fputs(".noreturn\n", f);
+
    if (!fn->has_body) {
       fputs(";\n", f);
       return;

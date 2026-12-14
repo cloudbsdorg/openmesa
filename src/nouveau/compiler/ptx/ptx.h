@@ -299,6 +299,7 @@ struct ptx_func {
    struct ptx_stmt *stmts;
    unsigned nstmts;
    bool has_body; /* false for a prototype, which ends in ';' */
+   bool noreturn; /* the function carries .noreturn; kept, not lowered */
    const char *pragma;
    unsigned maxntid[3];
    unsigned nmaxntid;

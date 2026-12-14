@@ -125,7 +125,7 @@ ptx_parse_decl_suffix(struct ptx_parser *p, struct ptx_decl *d)
 static bool
 ptx_parse_initializer(struct ptx_parser *p, struct ptx_decl *d)
 {
-   const struct ptx_token *at = &p->tok;
+   struct ptx_token at = p->tok;
    struct ptx_dyn vals;
    struct ptx_operand v;
 
@@ -169,7 +169,7 @@ ptx_parse_initializer(struct ptx_parser *p, struct ptx_decl *d)
    }
 
    if (!d->unsized && d->count && vals.n > d->count)
-      return ptx_error(p, at, "the initializer of %s has %u values: the array "
+      return ptx_error(p, &at, "the initializer of %s has %u values: the array "
                         "holds %u", d->name, vals.n, d->count);
 
    d->init = vals.data;

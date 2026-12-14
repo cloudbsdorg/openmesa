@@ -75,8 +75,8 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
     * has one is refused rather than made with an object that holds zero.
     */
    if (decl->has_init) {
-      ptx_nir_fail(ctx, line, "the initializer of %s is not used yet: the "
-                            "builder cannot emit its values", decl->name);
+      ptx_nir_fail(ctx, line, "initializer of %s: not supported yet; the "
+                            "module cannot be compiled", decl->name);
       return false;
    }
 
