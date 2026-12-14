@@ -4231,6 +4231,19 @@ impl SM70Op for OpExit {
     }
 }
 
+impl SM70Op for OpTrap {
+    fn legalize(&mut self, _b: &mut LegalizeBuilder) {
+        // Nothing to do
+    }
+
+    fn encode(&self, e: &mut SM70Encoder<'_>) {
+        /* The BPT with the TRAP mode and the immediate 1 (SPEC.md 3.2). */
+        e.set_opcode(0x95c);
+        e.set_bit(34, true);
+        e.set_field(84..86, 0b11_u8);
+    }
+}
+
 impl SM70Op for OpWarpSync {
     fn legalize(&mut self, _b: &mut LegalizeBuilder) {
         // Nothing to do
@@ -4770,6 +4783,7 @@ macro_rules! sm70_op_match {
             Op::BSync($x) => $y,
             Op::Bra($x) => $y,
             Op::Exit($x) => $y,
+            Op::Trap($x) => $y,
             Op::WarpSync($x) => $y,
             Op::Bar($x) => $y,
             Op::CS2R($x) => $y,

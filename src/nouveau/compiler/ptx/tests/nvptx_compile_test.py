@@ -436,6 +436,114 @@ good_doc["schema_version"] = 3
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
 
+# ---- the trap: the BPT of the vector T130 and its tail -----------------------
+# SPEC.md 3.2 gives the word of the BPT with the TRAP mode, the immediate 1 and
+# the always-true guard; T130 is the vector of every target from 75 upward.
+# The control bits (105 to 127) are the scheduler's choice (3.2), so the tests
+# compare bits 0 to 104 and the guard bits of the instruction.
+BPT_BITS = (0x0000795c, 0x00000004, 0x00300000, 0x00000000)
+TRUE_PRED = 7
+
+
+def words(code):
+    return [int.from_bytes(code[i:i + 4], "little") for i in range(0, len(code), 4)]
+
+
+def instruction(code, off):
+    """Bits 0 to 104 of the instruction at off: the four words with the
+    control bits (105 to 127) cleared."""
+    w = words(code[off:off + 16])
+    return (w[0], w[1], w[2], w[3] & 0x1ff)
+
+
+def opcode(code, off):
+    return int.from_bytes(code[off:off + 2], "little") & 0xfff
+
+
+def guard_bits(code, off):
+    return (int.from_bytes(code[off:off + 4], "little") >> 12) & 0xf
+
+
+def bpt_at(code):
+    return [off for off in range(0, len(code) - 15, 16)
+            if instruction(code, off) == BPT_BITS]
+
+
+def trap_module(target):
+    return (".version 9.0\n.target sm_%s\n.address_size 64\n" % target +
+            ".visible .entry k()\n{\n\ttrap;\n}\n")
+
+
+# S19: the trap as the last statement is the BPT.TRAP and a branch to itself.
+for sm in (120, 90):
+    rc, out, err = run(["--sm", str(sm)], trap_module(sm))
+    entries = parse_frame(out) if rc == 0 else err
+    check(rc == 0 and isinstance(entries, list), "trap compiles for sm_%d" % sm, err)
+    if not isinstance(entries, list):
+        continue
+    code = entries[0][1]
+    at = bpt_at(code)
+    check(len(at) == 1 and instruction(code, at[0]) == BPT_BITS,
+          "trap encodes the BPT of the vector T130 on sm_%d" % sm,
+          [instruction(code, o) for o in at])
+    check(at and guard_bits(code, at[0]) == TRUE_PRED,
+          "the trap is unguarded: the always-true predicate on sm_%d" % sm,
+          at and guard_bits(code, at[0]))
+    check(len(code) == 32 and at == [0] and opcode(code, 16) == 0x947,
+          "trap as the last statement is the BPT and a branch after it on sm_%d"
+          % sm, [hex(w) for w in words(code)])
+
+# S20 and S28: brkpt is the same BPT.TRAP and the following code, no tail.
+BRKPT = (".version 9.0\n.target sm_120\n.address_size 64\n"
+         ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+         "\t.reg .b32 %r<2>;\n\tld.param.u64 %rd1, [p];\n\tbrkpt;\n"
+         "\tmov.b32 %r1, 7;\n\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], BRKPT)
+entries = parse_frame(out) if rc == 0 else err
+check(rc == 0 and isinstance(entries, list), "brkpt compiles", err)
+if isinstance(entries, list):
+    code = entries[0][1]
+    at = bpt_at(code)
+    check(len(at) == 1 and instruction(code, at[0]) == BPT_BITS,
+          "brkpt encodes the BPT of the vector T130",
+          [instruction(code, o) for o in at])
+    check(at and at[0] + 16 < len(code) and opcode(code, at[0] + 16) != 0x947,
+          "brkpt is followed by the code after it, with no tail",
+          at and [hex(opcode(code, at[0] + 16))])
+
+# S27 (r2): a conditional brkpt that continues needs the assembler's
+# convergence region, which this item does not implement: the form is refused
+# rather than emitted in another shape.
+GUARDED_BRKPT = (".version 9.0\n.target sm_120\n.address_size 64\n"
+                 ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+                 "\t.reg .b32 %r<3>;\n\t.reg .pred %p<2>;\n"
+                 "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+                 "\tsetp.ne.b32 %p1, %r1, 0;\n\t@%p1 brkpt;\n"
+                 "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+refused("a guarded brkpt needs the convergence region", ["--sm", "120"],
+        GUARDED_BRKPT, 1, "the conditional brkpt needs the convergence region")
+
+# S21: a trap guarded at run time is not a guarded BPT: a branch skips it and
+# the BPT itself is unguarded.
+GUARDED = (".version 9.0\n.target sm_120\n.address_size 64\n"
+           ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+           "\t.reg .b32 %r<2>;\n\t.reg .pred %p<2>;\n"
+           "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+           "\tsetp.ne.b32 %p1, %r1, 0;\n\t@%p1 trap;\n"
+           "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], GUARDED)
+entries = parse_frame(out) if rc == 0 else err
+check(rc == 0 and isinstance(entries, list), "a guarded trap compiles", err)
+if isinstance(entries, list):
+    code = entries[0][1]
+    at = bpt_at(code)
+    check(len(at) == 1 and guard_bits(code, at[0]) == TRUE_PRED,
+          "a guarded trap is never a guarded BPT", [instruction(code, o) for o in at])
+    check(at and any(opcode(code, o) == 0x947
+                     for o in range(0, at[0], 16)),
+          "a branch skips the trap", at and [hex(opcode(code, o))
+                                             for o in range(0, at[0], 16)])
+
 # ---- the dry run -------------------------------------------------------------
 # The dry run reports the instruction forms a module uses and which of them
 # the builder has no lowering for.  It builds nothing, so it answers for a
@@ -514,8 +622,7 @@ dry_initializer("the dry run reports the vset4 form", "\t.reg .b32 %r<5>;\n",
                 "vset4.u32.u32.ne %r1, %r2, %r3, %r4;", "vset4.u32.u32.ne", True)
 dry_initializer("the dry run reports the vsub4 form", "\t.reg .b32 %r<5>;\n",
                 "vsub4.u32.u32.u32 %r1, %r2, %r3, %r4;", "vsub4.u32.u32.u32", True)
-dry_initializer("the dry run reports the trap form", "", "trap;", "trap 1 use",
-                False)
+dry_initializer("the dry run reports the trap form", "", "trap;", "trap", True)
 
 # A build refuses a declaration with an initializer, because the builder
 # cannot emit its values yet; the dry run above only reads the tree.

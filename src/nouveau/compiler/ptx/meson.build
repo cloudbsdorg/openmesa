@@ -116,6 +116,7 @@ nvptx_features_test = executable(
     files('tests/features/rcp.c'),
     files('tests/features/select.c'),
     files('tests/features/sync.c'),
+    files('tests/features/trap.c'),
     files('tests/features/video.c'),
     files('tests/features/vote.c'),
     ptx_test_util_sources,
