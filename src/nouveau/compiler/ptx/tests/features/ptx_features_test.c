@@ -35,6 +35,7 @@ main(void)
    run_brx();
    run_video();
    run_half();
+   run_minmax();
    run_matrix();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);

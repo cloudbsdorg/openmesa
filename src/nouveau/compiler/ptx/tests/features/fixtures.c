@@ -252,6 +252,29 @@ ev_def(struct ev *e, nir_def *d)
  * belongs to the caller's context.  Returns true when the value is right.
  */
 bool
+eval_case64(const char *body, const char *entry, uint64_t want,
+            unsigned *shown, const char *what, ...)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag = { 0 };
+   uint64_t got = 0;
+   bool stored = eval_stored(ctx, body, entry, &diag, &got);
+   bool ok = stored && got == want;
+   va_list ap;
+
+   if (!ok && (*shown)++ < PTX_TEST_MAX_FAILURES) {
+      printf("# ");
+      va_start(ap, what);
+      vprintf(what, ap);
+      va_end(ap);
+      printf(": got %#llx want %#llx (%s)\n", (unsigned long long)got,
+             (unsigned long long)want, stored ? "wrong value" : diag.msg);
+   }
+   ralloc_free(ctx);
+   return ok;
+}
+
+bool
 eval_case(const char *body, const char *entry, uint64_t want,
           unsigned *shown, const char *what, ...)
 {

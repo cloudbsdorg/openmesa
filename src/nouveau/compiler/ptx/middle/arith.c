@@ -15,13 +15,15 @@
  * of the integers truncate toward zero, so a signed rem is irem, not imod.
  */
 static const struct ptx_nir_op ptx_nir_ariths[] = {
-   { "add", nir_op_fadd, nir_op_iadd, nir_op_iadd, false, false, false },
-   { "sub", nir_op_fsub, nir_op_isub, nir_op_isub, false, false, false },
-   { "mul", nir_op_fmul, nir_op_imul, nir_op_imul, false, false, true },
-   { "mad", nir_op_ffma, 0, 0, false, true, true },
-   { "fma", nir_op_ffma, 0, 0, false, true, false },
-   { "div", nir_op_fdiv, nir_op_idiv, nir_op_udiv, false, false, false },
-   { "rem", 0, nir_op_irem, nir_op_umod, false, false, false },
+   { "add", nir_op_fadd, nir_op_iadd, nir_op_iadd, false, false, false, false },
+   { "sub", nir_op_fsub, nir_op_isub, nir_op_isub, false, false, false, false },
+   { "mul", nir_op_fmul, nir_op_imul, nir_op_imul, false, false, true, false },
+   { "mad", nir_op_ffma, 0, 0, false, true, true, true },
+   { "fma", nir_op_ffma, 0, 0, false, true, false, true },
+   { "div", nir_op_fdiv, nir_op_idiv, nir_op_udiv, false, false, false, true },
+   { "rem", 0, nir_op_irem, nir_op_umod, false, false, false, false },
+   { "min", nir_op_fmin, nir_op_imin, nir_op_umin, false, false, false, false },
+   { "max", nir_op_fmax, nir_op_imax, nir_op_umax, false, false, false, false },
 };
 
 /* The arithmetic operation a PTX opcode names, or NULL when it names none. */
@@ -111,6 +113,11 @@ arith_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
    return nir_build_alu2(&ctx->b, op->unsigned_op, a, b);
 }
 
+/* The forms of min and max: the widths and the modifiers. */
+static bool
+check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  const struct ptx_nir_ty *ty);
+
 /*
  * Does the instruction ask for a form the operation has?  The .hi and .lo
  * halves exist for the integer mul and mad only, and a float has no rem.
@@ -148,6 +155,72 @@ check_arith_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       ptx_nir_fail(ctx, insn->line, "the instruction %s has no form for floats",
                    insn->opcode);
       return false;
+   }
+
+   /*
+    * The flush to zero of the denormals is modelled by div.rn and by the
+    * fused mad only; the other float operations would drop it, which changes
+    * the result of a denormal operand.
+    */
+   if (ty->is_float && !op->models_ftz && ptx_nir_has_modifier(insn, "ftz")) {
+      ptx_nir_fail(ctx, insn->line, "the modifier ftz of the instruction %s is "
+                            "not supported by this compiler: only div.rn and "
+                            "the fused mad flush the denormals; remove .ftz to "
+                            "compile with the denormals kept", insn->opcode);
+      return false;
+   }
+
+   return check_minmax_form(ctx, insn, ty);
+}
+
+/* The forms of min and max: the widths and the modifiers. */
+static bool
+check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  const struct ptx_nir_ty *ty)
+{
+   /*
+    * The integers are 32 bits and the floats 32 or 64 (NAK's IMNMX takes
+    * 32-bit integers and its FMNMX and DMNMX the floats).
+    */
+   if (!strcmp(insn->opcode, "min") || !strcmp(insn->opcode, "max")) {
+      if (ty->is_float && ty->bits != 32 && ty->bits != 64) {
+         ptx_nir_fail(ctx, insn->line, "%s of f%u is not supported by this "
+                               "compiler: f32 and f64 are", insn->opcode,
+                      ty->bits);
+         return false;
+      }
+      if (!ty->is_float && ty->bits != 32) {
+         ptx_nir_fail(ctx, insn->line, "%s of %u-bit integers is not supported "
+                               "by this compiler: s32 and u32 are",
+                      insn->opcode, ty->bits);
+         return false;
+      }
+      /*
+       * .relu clamps to zero, .NaN makes a NaN win and .xorsign.abs xors the
+       * sign, and none of the three is modelled.
+       */
+      if (ptx_nir_has_modifier(insn, "relu")) {
+         ptx_nir_fail(ctx, insn->line, "the relu form of %s is not supported by "
+                               "this compiler: the plain form does not clamp "
+                               "to zero; remove .relu only if that is "
+                               "acceptable", insn->opcode);
+         return false;
+      }
+      if (ptx_nir_has_modifier(insn, "NaN") ||
+          ptx_nir_has_modifier(insn, "nan")) {
+         ptx_nir_fail(ctx, insn->line, "the NaN form of %s is not supported by "
+                               "this compiler: the plain form returns the "
+                               "non-NaN operand; remove .NaN only if that is "
+                               "acceptable", insn->opcode);
+         return false;
+      }
+      if (ptx_nir_has_modifier(insn, "xorsign")) {
+         ptx_nir_fail(ctx, insn->line, "the xorsign form of %s is not supported "
+                               "by this compiler: the plain form does not xor "
+                               "the sign; remove .xorsign only if that is "
+                               "acceptable", insn->opcode);
+         return false;
+      }
    }
 
    return true;

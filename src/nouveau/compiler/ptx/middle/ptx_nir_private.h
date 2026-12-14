@@ -232,6 +232,7 @@ struct ptx_nir_op {
    bool swap;
    bool is_mad;
    bool has_hi;
+   bool models_ftz; /* the float form flushes the denormals itself */
 };
 
 /* How a kernel names its work group size. */

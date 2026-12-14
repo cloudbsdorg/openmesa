@@ -193,19 +193,25 @@ The builder turns the tree of a module into NIR.  The model:
 - the registers of a function are NIR variables of the mode
   `nir_var_function_temp`.  They hold the value of the register until the
   next instruction writes to it;
-- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`, `setp`,
+- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`,
+  `min`, `max`, `setp`,
   `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
   (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
   The result of an operation has the width of the register it goes into.
   `mul.hi` keeps the high half of the product and `mad.hi` adds `c` to that
   high half, `div` and `rem` of integers truncate toward zero, and a float
-  has no `rem`;
+  has no `rem`.  `min` and `max` are the smaller and the larger of their
+  operands, of `s32`, `u32`, `f32` and `f64`; the plain forms return the
+  non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
+  `.relu` forms are refused, as are the 16- and 64-bit integer forms;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is
   therefore marked exact, so that a pass of NIR cannot change the value:
   the algebraic pass of NIR rewrites `(a*b) + (a*c)` into `a*(b+c)` for an
-  operation that is not marked exact;
+  operation that is not marked exact.  The flush to zero of the denormals
+  (`.ftz`) is modelled by `div.rn` and by the fused `mad` only; the other
+  float operations refuse it, rather than drop the flush;
 - `fma` takes `.f32` and `.f64` and, as the ISA says, needs a rounding mode:
   `.rn` builds one fused `ffma`, marked exact so that no pass splits it into
   a multiply and an add.  `.rz`, `.rm` and `.rp` are refused (NIR has no
@@ -219,8 +225,8 @@ The builder turns the tree of a module into NIR.  The model:
   `fma.rn`: the ISA gives `mad` the rounding mode `.rn` alone (`mad.rnd`),
   and without it the product is rounded to the precision of the type before
   the addition, which is two roundings, so `mad` of floats without `.rn` is
-  refused.  The `f16` forms of `mad` are refused as well (the builder has no
-  half-float type);
+  refused.  The `f16` forms of `mad` are refused as well (this compiler builds `mad`
+  for `f32` and `f64` only);
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;

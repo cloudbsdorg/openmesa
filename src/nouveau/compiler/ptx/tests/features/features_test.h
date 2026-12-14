@@ -99,6 +99,11 @@ bool
 eval_case(const char *body, const char *entry, uint64_t want,
           unsigned *shown, const char *what, ...);
 
+/* The same for a 64-bit value: the whole of it is compared. */
+bool
+eval_case64(const char *body, const char *entry, uint64_t want,
+            unsigned *shown, const char *what, ...);
+
 uint32_t
 f2u(float f);
 
@@ -143,6 +148,9 @@ run_video(void);
 
 void
 run_half(void);
+
+void
+run_minmax(void);
 
 void
 run_matrix(void);
