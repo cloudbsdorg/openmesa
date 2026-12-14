@@ -140,6 +140,20 @@ reg_holds_ty(const struct ptx_nir_reg *reg, const struct ptx_nir_ty *ty)
    }
 }
 
+/* The destination register of an instruction, or NULL with a diagnostic. */
+struct ptx_nir_reg *
+ptx_nir_dest_reg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->operands[0].name);
+
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the destination %s is not declared: declare "
+                            "it with .reg", insn->operands[0].name);
+      return NULL;
+   }
+   return reg;
+}
+
 /*
  * The value of a predicate operand: a .pred register, which the builder keeps
  * as a 32-bit value of 0 or 1, with the ISA's '!' (a negated predicate)

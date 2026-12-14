@@ -51,12 +51,22 @@ void
 refused_insn(const char *name, const char *insn, const char *msg)
 {
    char *body = ralloc_asprintf(
-      NULL, ".visible .entry k()\n{\n\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<4>;\n"
+      NULL, ".visible .entry k()\n{\n\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<5>;\n"
             "\t.reg .pred %%p<3>;\n\t.reg .f32 %%f<3>;\n\t.reg .b64 %%q<3>;\n"
             "\t%s\n\tret;\n}\n", insn);
 
    refused(name, body, "k", msg);
    ralloc_free(body);
+}
+
+/* The refusals of a table. */
+void
+refused_table(const struct ptx_refusal *bad, unsigned n)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++)
+      refused_insn(bad[i].name, bad[i].insn, bad[i].msg);
 }
 
 nir_shader *
@@ -198,6 +208,34 @@ ev_def(struct ev *e, nir_def *d)
       e->bad = true;
    }
    return v;
+}
+
+/*
+ * One case of a feature test: build the kernel of the body, evaluate the
+ * value it stores, compare it with the reference and print a wrong one (the
+ * first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
+ * belongs to the caller's context.  Returns true when the value is right.
+ */
+bool
+eval_case(const char *body, const char *entry, uint64_t want,
+          unsigned *shown, const char *what, ...)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   uint64_t got = 0;
+   bool ok = eval_stored(ctx, body, entry, &diag, &got) && got == want;
+   va_list ap;
+
+   if (!ok && (*shown)++ < PTX_TEST_MAX_FAILURES) {
+      printf("# ");
+      va_start(ap, what);
+      vprintf(what, ap);
+      va_end(ap);
+      printf(": got %#llx want %#llx (%s)\n", (unsigned long long)got,
+             (unsigned long long)want, diag.msg);
+   }
+   ralloc_free(ctx);
+   return ok;
 }
 
 /* The value of the def in another lane of the warp. */

@@ -35,11 +35,11 @@ test_ballot(void)
    static const uint32_t masks[] = { 0xffffffffu, 0x0000ffffu, 0xffff0000u,
                                      0x5a5a5a5au, 0x00000000u };
    unsigned ki, mi, bad = 0, n = 0;
+   unsigned shown = 0;
 
    for (ki = 0; ki < ARRAY_SIZE(ks); ki++) {
       for (mi = 0; mi < ARRAY_SIZE(masks); mi++) {
          void *ctx = ralloc_context(NULL);
-         struct ptx_diag diag;
          uint32_t want = ref_lane_bits(ks[ki]) & masks[mi];
          char *body = ralloc_asprintf(
             ctx, ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<2>;\n"
@@ -50,15 +50,12 @@ test_ballot(void)
                  "\tvote.sync.ballot.b32 %%r2, %%p1, 0x%08x;\n"
                  "\tst.global.b32 [%%rd1], %%r2;\n\tret;\n}\n",
             ks[ki], masks[mi]);
-         uint64_t got = 0;
 
          n++;
-         if (!eval_stored(ctx, body, "k", &diag, &got) ||
-             (uint32_t)got != want) {
-            if (bad++ < 5)
-               printf("# vote.sync.ballot.b32 lt=%u mask=%#x: got %#x want %#x (%s)\n",
-                      ks[ki], masks[mi], (uint32_t)got, want, diag.msg);
-         }
+         if (!eval_case(body, "k", want, &shown,
+                        "vote.sync.ballot.b32 lt=%u mask=%#x", ks[ki],
+                        masks[mi]))
+            bad++;
          ralloc_free(ctx);
       }
    }
@@ -76,13 +73,13 @@ test_vote(void)
    static const uint32_t masks[] = { 0xffffffffu, 0x0000ffffu, 0xffff0000u,
                                      0x5a5a5a5au, 0x00000000u };
    unsigned mi, ki, si, ni, bad = 0, n = 0;
+   unsigned shown = 0;
 
    for (mi = 0; mi < ARRAY_SIZE(modes); mi++) {
       for (ki = 0; ki < ARRAY_SIZE(ks); ki++) {
          for (si = 0; si < ARRAY_SIZE(masks); si++) {
             for (ni = 0; ni < 2; ni++) {
                void *ctx = ralloc_context(NULL);
-               struct ptx_diag diag;
                uint32_t bits = ref_lane_bits(ks[ki]);
                uint32_t want;
                char *body;
@@ -109,18 +106,12 @@ test_vote(void)
                        "\tselp.b32 %%r2, 1, 0, %%p2;\n"
                        "\tst.global.b32 [%%rd1], %%r2;\n\tret;\n}\n",
                   ks[ki], modes[mi], ni ? "!" : "", masks[si]);
-               {
-                  uint64_t got = 0;
 
-                  n++;
-                  if (!eval_stored(ctx, body, "k", &diag, &got) ||
-                      (uint32_t)got != want) {
-                     if (bad++ < 5)
-                        printf("# vote.sync.%s.pred lt=%u mask=%#x%s: got %u want %u (%s)\n",
-                               modes[mi], ks[ki], masks[si], ni ? " !" : "",
-                               (uint32_t)got, want, diag.msg);
-                  }
-               }
+               n++;
+               if (!eval_case(body, "k", want, &shown,
+                              "vote.sync.%s.pred lt=%u mask=%#x%s", modes[mi],
+                              ks[ki], masks[si], ni ? " !" : ""))
+                  bad++;
                ralloc_free(ctx);
             }
          }
@@ -190,11 +181,11 @@ test_redux(void)
    static const uint32_t masks[] = { 0xffffffffu, 0x0000ffffu, 0xffff0000u,
                                      0x5a5a5a5au, 0x00000000u };
    unsigned fi, mi, bad = 0, n = 0;
+   unsigned shown = 0;
 
    for (fi = 0; fi < ARRAY_SIZE(forms); fi++) {
       for (mi = 0; mi < ARRAY_SIZE(masks); mi++) {
          void *ctx = ralloc_context(NULL);
-         struct ptx_diag diag;
          uint64_t acc = 0;
          bool started = false;
          const char *value_insn;
@@ -237,18 +228,11 @@ test_redux(void)
                  "\tredux.sync.%s %%r3, %%r2, 0x%08x;\n"
                  "\tst.global.b32 [%%rd1], %%r3;\n\tret;\n}\n",
             value_insn, forms[fi].form, masks[mi]);
-         {
-            uint64_t got = 0;
 
-            n++;
-            if (!eval_stored(ctx, body, "k", &diag, &got) ||
-                (uint32_t)got != want) {
-               if (bad++ < 5)
-                  printf("# redux.sync.%s mask=%#x: got %#x want %#x (%s)\n",
-                         forms[fi].form, masks[mi], (uint32_t)got, want,
-                         diag.msg);
-            }
-         }
+         n++;
+         if (!eval_case(body, "k", want, &shown, "redux.sync.%s mask=%#x",
+                        forms[fi].form, masks[mi]))
+            bad++;
          ralloc_free(ctx);
       }
    }
@@ -372,9 +356,7 @@ test_evaluator_failure(void)
 static void
 test_vote_refusals(void)
 {
-   static const struct {
-      const char *name, *insn, *msg;
-   } bad[] = {
+   static const struct ptx_refusal bad[] = {
       { "vote without .sync is refused",
         "vote.all.pred %p1, %p2, 0xffffffff;", "needs .sync" },
       { "vote.sync with a mode it does not know is refused",
@@ -434,10 +416,7 @@ test_vote_refusals(void)
         "vote.sync.all.pred.b32 %p1, %p2, 0xffffffff;",
         ".pred is given, then .b32" },
    };
-   unsigned i;
-
-   for (i = 0; i < ARRAY_SIZE(bad); i++)
-      refused_insn(bad[i].name, bad[i].insn, bad[i].msg);
+   refused_table(bad, ARRAY_SIZE(bad));
 }
 
 void

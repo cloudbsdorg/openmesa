@@ -56,6 +56,17 @@ refused(const char *name, const char *body, const char *entry, const char *msg);
 void
 refused_insn(const char *name, const char *insn, const char *msg);
 
+/* One row of a table of refusals: the check, the instruction and the message. */
+struct ptx_refusal {
+   const char *name;
+   const char *insn;
+   const char *msg;
+};
+
+/* The refusals of a table. */
+void
+refused_table(const struct ptx_refusal *bad, unsigned n);
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 
@@ -78,6 +89,19 @@ ev_def(struct ev *e, nir_def *d);
 bool
 eval_stored(void *ctx, const char *body, const char *entry,
             struct ptx_diag *diag, uint64_t *value);
+
+/* The most failure diagnostics one test group prints. */
+#define PTX_TEST_MAX_FAILURES 5
+
+/*
+ * One case of a feature test: build the kernel of the body, evaluate the
+ * value it stores, compare it with the reference and print a wrong one (the
+ * first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
+ * belongs to the caller's context.  Returns true when the value is right.
+ */
+bool
+eval_case(const char *body, const char *entry, uint64_t want,
+          unsigned *shown, const char *what, ...);
 
 uint32_t
 f2u(float f);
@@ -117,5 +141,8 @@ run_vote(void);
 
 void
 run_brx(void);
+
+void
+run_video(void);
 
 #endif

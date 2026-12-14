@@ -80,6 +80,8 @@ static const struct {
    { { "atom", "red" }, ptx_nir_lower_atom },
    { { "shfl" }, ptx_nir_lower_shfl },
    { { "brx" }, ptx_nir_lower_brx_idx },
+   { { "vsub4" }, ptx_nir_lower_vsub4 },
+   { { "vset4" }, ptx_nir_lower_vset4 },
    { { "vote" }, ptx_nir_lower_vote },
    { { "redux" }, ptx_nir_lower_redux },
    { { "call" }, ptx_nir_lower_call },
@@ -202,13 +204,15 @@ ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    }
 
    if (insn->operands[1].kind != PTX_OPERAND_SYMBOL) {
-      ptx_nir_fail(ctx, insn->line, "the target list of brx.idx is not a label");
+      ptx_nir_fail(ctx, insn->line, "the target list of brx.idx is not a label: "
+                            "use a label that declares a .branchtargets list");
       return false;
    }
 
    targets = ptx_nir_label_targets(ctx, insn->operands[1].name);
    if (!targets) {
-      ptx_nir_fail(ctx, insn->line, "the label %s has no .branchtargets",
+      ptx_nir_fail(ctx, insn->line, "the label %s has no .branchtargets: add a "
+                            ".branchtargets declaration to it",
                    insn->operands[1].name);
       return false;
    }
@@ -222,8 +226,9 @@ ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       nir_block *next;
 
       if (!target) {
-         ptx_nir_fail(ctx, insn->line, "the branch target %s is not defined",
-                      targets->names[i]);
+         ptx_nir_fail(ctx, insn->line, "the branch target %s is not defined: "
+                               "define it or remove it from the .branchtargets "
+                               "list", targets->names[i]);
          return false;
       }
 

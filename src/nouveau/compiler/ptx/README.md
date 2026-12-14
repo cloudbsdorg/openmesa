@@ -299,9 +299,16 @@ deeper is refused with the limit.
   identity of the operation for the lanes outside the mask.  `brx.idx` is a
   chain of comparisons of the index against each position of the
   `.branchtargets` list of its second operand (the label), from position 0
-  up: index 0 goes to the first target, 1 to the second, and so on; the ISA
-  leaves an index at or past the end of the list undefined, so the chain
-  falls through.  `and`, `or`,
+  up: index 0 goes to the first target, 1 to the second, and so on; for an
+  index at or past the end of the list, the ISA leaves the behaviour
+  undefined, and this implementation falls through to the code after the
+  instruction.  `vsub4.u32.u32.u32 d, a, b, c` and
+  `vset4.u32.u32.{eq,ne} d, a, b, c` take the ISA's default form: the mask
+  .b3210 selects all four bytes and the default .asel/.bsel pair corresponding
+  bytes of a and b, so c, the merge source, is unused.  `vsub4` is the four
+  byte differences, byte by byte and without a borrow between them, and
+  `vset4.{eq,ne}` is the four byte comparisons, one or zero per byte.  The
+  other forms are refused with the modifier named.  `and`, `or`,
   `xor`, `not`, `shl` and `shr` follow the ISA, including counts of the width
   or more.
 - `.func` calls are inlined where they stand.  The `.param` objects of the

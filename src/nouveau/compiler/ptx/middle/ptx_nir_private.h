@@ -333,6 +333,10 @@ nir_def *
 ptx_nir_predicate_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
                         const struct ptx_insn *insn);
 
+/* The destination register of an instruction, or NULL with a diagnostic. */
+struct ptx_nir_reg *
+ptx_nir_dest_reg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 nir_def *
 ptx_nir_address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
                       const struct ptx_insn *insn);
@@ -448,6 +452,12 @@ ptx_nir_lower_redux(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool
 ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_vsub4(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_vset4(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 /* The .branchtargets of a label, or NULL when it has none. */
 const struct ptx_branchtargets *

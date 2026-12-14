@@ -82,6 +82,10 @@ test_brx_idx(void)
            "$ts: .branchtargets $Lnowhere;\n"
            "\tbrx.idx %r1, $ts;\n\tret;\n}\n", "k",
            "is not defined");
+   refused("brx.idx with a numeric target is refused",
+           ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+           "\tbrx.idx %r1, 0;\n\tret;\n}\n", "k",
+           "use a label that declares a .branchtargets list");
    refused("brx.idx with a modifier it does not know is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
            "$ts: .branchtargets $L0;\n"

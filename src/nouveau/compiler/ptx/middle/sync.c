@@ -299,26 +299,12 @@ static const struct ptx_nir_ty ptx_nir_ty_b32 = { 32, false, false,
 /* The modes of vote.sync. */
 enum ptx_nir_vote_mode { VOTE_ALL, VOTE_ANY, VOTE_UNI, VOTE_BALLOT };
 
-/* The destination register of an instruction, or NULL with a diagnostic. */
-static struct ptx_nir_reg *
-dest_reg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
-{
-   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->operands[0].name);
-
-   if (!reg) {
-      ptx_nir_fail(ctx, insn->line, "the destination %s is not declared: declare "
-                            "it with .reg", insn->operands[0].name);
-      return NULL;
-   }
-   return reg;
-}
-
 /* The destination of an instruction is a predicate register. */
 static bool
 dest_pred(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
           const char *op, const char *name)
 {
-   struct ptx_nir_reg *reg = dest_reg(ctx, insn);
+   struct ptx_nir_reg *reg = ptx_nir_dest_reg(ctx, insn);
 
    if (!reg)
       return false;
@@ -339,7 +325,7 @@ static bool
 dest_32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
         const char *op, const char *name)
 {
-   struct ptx_nir_reg *reg = dest_reg(ctx, insn);
+   struct ptx_nir_reg *reg = ptx_nir_dest_reg(ctx, insn);
 
    if (!reg)
       return false;
