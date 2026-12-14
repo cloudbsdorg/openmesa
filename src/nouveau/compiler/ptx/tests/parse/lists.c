@@ -232,7 +232,7 @@ test_float_literals(void)
    ralloc_free(ctx);
 }
 
-/* The performance directives end with a semicolon. */
+/* Inside a body the performance directives end with a semicolon. */
 static void
 test_perf_directives(void)
 {

@@ -87,7 +87,13 @@ enum ptx_linkage {
  * An array may have no size of its own: ".extern .shared .align 16 .b8
  * smem[]" is the dynamic shared memory of CUDA, whose size is set at launch
  * or at link time.  Such an array carries the unsized flag and a count of 0.
+ *
+ * A declaration may carry an initializer: ".const .b8 k[4] = {0, 1, 2, 3}".
+ * Its values are kept in the order of the source, one operand each; the
+ * builder does not use them yet.
  */
+struct ptx_operand;
+
 struct ptx_decl {
    enum ptx_linkage linkage;
    enum ptx_space space;
@@ -99,6 +105,9 @@ struct ptx_decl {
    bool unsized;         /* the array's size is set at launch or link time */
    unsigned param_count; /* the <N> of %r<N>, 0 when not parameterized */
    bool is_ptr;          /* the .ptr attribute of a parameter */
+   struct ptx_operand *init; /* the values of an initializer, in source order */
+   unsigned ninit;       /* the number of values */
+   bool has_init;        /* the declaration has an initializer, even an empty one */
    unsigned line;
 };
 
@@ -163,10 +172,9 @@ struct ptx_operand {
 
 /* The largest number of modifiers one instruction may have.  The tensor-core
  * instructions of the ISA carry the most: mma.sync has nine (sync, aligned,
- * the shape, the two layouts and four types), and the tcgen05 forms add their
- * kind and scale words.  Sixteen holds every form of PTX 9.x that the corpus
- * of llama.cpp uses; a form that carries more is refused with "too many
- * modifiers".
+ * the shape, the two layouts and four types), the longest form of the
+ * corpus.  Sixteen leaves room for the tcgen05 forms' kind and scale words;
+ * a form that carries more is refused with "too many modifiers".
  */
 #define PTX_MAX_MODIFIERS 16
 
@@ -255,12 +263,21 @@ enum ptx_stmt_kind {
    PTX_STMT_SCOPE,
 };
 
+/* The .branchtargets of a label: the labels a brx.idx may branch to. */
+struct ptx_branchtargets {
+   const char **names;
+   unsigned nnames;
+};
+
 /* One statement of a function body. */
 struct ptx_stmt {
    enum ptx_stmt_kind kind;
    unsigned line;
    union {
-      const char *label; /* a PTX_STMT_LABEL */
+      struct {
+         const char *name;                  /* the label */
+         struct ptx_branchtargets *targets; /* the .branchtargets, NULL when none */
+      } label; /* a PTX_STMT_LABEL */
       struct ptx_insn insn;
       struct ptx_decl decl;
       struct {

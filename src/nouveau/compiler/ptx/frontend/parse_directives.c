@@ -237,13 +237,38 @@ ptx_parse_perf_number(struct ptx_parser *p, unsigned *value,
 }
 
 /*
+ * The end of a performance directive: a semicolon always ends it.  Between
+ * the parameter list and the body the semicolon may be left out, as clang
+ * writes the directives: then another directive or the body's '{' follows.
+ * Inside a body a missing semicolon is an error.
+ */
+static bool
+perf_directive_end(struct ptx_parser *p, bool in_header)
+{
+   if (ptx_is_punct(p, ";"))
+      return ptx_next(p);
+
+   if (!in_header)
+      return ptx_error(p, &p->tok, "expected ';'");
+
+   if (p->tok.kind == PTX_TOKEN_DOTWORD && ptx_is_perf_directive(p->tok.text))
+      return true;
+
+   if (!ptx_is_punct(p, "{"))
+      return ptx_error(p, &p->tok, "expected ';'");
+
+   return true;
+}
+
+/*
  * Read the performance directives of a function.  They belong to the
  * function and not to its statement list, wherever they stand: the PTX ISA
  * puts them between the parameter list and the body, and some producers put
  * them inside the body.
  */
 bool
-ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f)
+ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f,
+                          bool in_header)
 {
    /* Time: O(n) Space: O(1) */
    while (p->tok.kind == PTX_TOKEN_DOTWORD &&
@@ -279,10 +304,12 @@ ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f)
             return false;
       }
 
-      /* The directives end with a semicolon. */
-      if (!ptx_is_punct(p, ";"))
-         return ptx_error(p, &p->tok, "expected ';'");
-      if (!ptx_next(p))
+      /*
+       * The directives may stand without a semicolon between the parameter
+       * list and the body, as clang writes them.  Inside a body they end
+       * with one, so a missing semicolon there is an error.
+       */
+      if (!perf_directive_end(p, in_header))
          return false;
    }
 

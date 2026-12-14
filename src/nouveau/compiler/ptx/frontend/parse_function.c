@@ -10,6 +10,58 @@
 
 #include "ptx_parse_private.h"
 
+/*
+ * The .branchtargets of a label: the labels a brx.idx may branch to, one or
+ * more, ended by ';'.  The list is kept with the label.
+ */
+static bool
+ptx_parse_branchtargets(struct ptx_parser *p, struct ptx_stmt *stmt)
+{
+   struct ptx_dyn names;
+
+   /* the .branchtargets */
+   if (!ptx_next(p))
+      return false;
+
+   ptx_dyn_init(&names, p->ctx, sizeof(const char *));
+
+   if (p->tok.kind != PTX_TOKEN_IDENT)
+      return ptx_error(p, &p->tok, "expected a label after .branchtargets");
+
+   while (p->tok.kind == PTX_TOKEN_IDENT) {
+      const char *name = ralloc_strdup(p->ctx, p->tok.text);
+
+      if (!name)
+         return ptx_oom(p);
+      if (!ptx_count_operand(p))
+         return false;
+      if (!ptx_dyn_add(&names, &name))
+         return ptx_oom(p);
+      if (!ptx_next(p))
+         return false;
+      if (ptx_is_punct(p, ",")) {
+         if (!ptx_next(p))
+            return false;
+         if (p->tok.kind != PTX_TOKEN_IDENT)
+            return ptx_error(p, &p->tok, "expected a label after ','");
+         continue;
+      }
+      break;
+   }
+
+   if (!ptx_is_punct(p, ";"))
+      return ptx_error(p, &p->tok, "expected ';'");
+   if (!ptx_next(p))
+      return false;
+
+   stmt->u.label.targets = ralloc(p->ctx, struct ptx_branchtargets);
+   if (!stmt->u.label.targets)
+      return ptx_oom(p);
+   stmt->u.label.targets->names = names.data;
+   stmt->u.label.targets->nnames = names.n;
+   return true;
+}
+
 /* Read one statement of a function body. */
 static bool
 ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
@@ -26,7 +78,7 @@ ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
       if (!strcmp(t->text, ".loc"))
          return ptx_skip_loc(p);
       if (ptx_is_perf_directive(t->text))
-         return ptx_parse_perf_directives(p, f);
+         return ptx_parse_perf_directives(p, f, false);
 
       {
          enum ptx_space space;
@@ -53,12 +105,15 @@ ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
          if (t->kind != PTX_TOKEN_IDENT)
             return ptx_error(p, t, "expected a label");
          stmt.kind = PTX_STMT_LABEL;
-         stmt.u.label = ralloc_strdup(p->ctx, t->text);
-         if (!stmt.u.label)
+         stmt.u.label.name = ralloc_strdup(p->ctx, t->text);
+         if (!stmt.u.label.name)
             return ptx_oom(p);
          if (!ptx_next(p))
             return false;
          if (!ptx_next(p))
+            return false;
+         if (ptx_is_dotword(p, ".branchtargets") &&
+             !ptx_parse_branchtargets(p, &stmt))
             return false;
       } else {
          if (!ptx_parse_insn(p, &stmt.u.insn))
@@ -217,7 +272,7 @@ ptx_parse_func(struct ptx_parser *p)
    }
 
    /* The performance directives stand between the parameters and the body. */
-   if (!ptx_parse_perf_directives(p, &f))
+   if (!ptx_parse_perf_directives(p, &f, true))
       return false;
 
    if (ptx_is_punct(p, "{")) {

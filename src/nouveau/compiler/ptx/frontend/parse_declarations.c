@@ -116,6 +116,68 @@ ptx_parse_decl_suffix(struct ptx_parser *p, struct ptx_decl *d)
    return true;
 }
 
+/*
+ * The initializer of a declaration: "= { value, value, ... }" or a scalar
+ * "= value".  The values are kept in the order of the source, one operand
+ * each.  An empty list is taken; the ISA writes it for an array whose values
+ * are all zero.  A list may not hold more values than the array has elements.
+ */
+static bool
+ptx_parse_initializer(struct ptx_parser *p, struct ptx_decl *d)
+{
+   const struct ptx_token *at = &p->tok;
+   struct ptx_dyn vals;
+   struct ptx_operand v;
+
+   /* the '=' */
+   if (!ptx_next(p))
+      return false;
+
+   ptx_dyn_init(&vals, p->ctx, sizeof(struct ptx_operand));
+
+   if (!ptx_is_punct(p, "{")) {
+      /* A scalar initializer has no braces: ".global .u32 x = 5". */
+      if (!ptx_parse_init_value(p, &v))
+         return false;
+      if (!ptx_count_operand(p))
+         return false;
+      if (!ptx_dyn_add(&vals, &v))
+         return ptx_oom(p);
+   } else {
+      if (!ptx_next(p))
+         return false;
+      while (!ptx_is_punct(p, "}")) {
+         if (!ptx_parse_init_value(p, &v))
+            return false;
+         if (!ptx_count_operand(p))
+            return false;
+         if (!ptx_dyn_add(&vals, &v))
+            return ptx_oom(p);
+         if (ptx_is_punct(p, ",")) {
+            if (!ptx_next(p))
+               return false;
+            if (ptx_is_punct(p, "}"))
+               return ptx_error(p, &p->tok, "expected a value after ','");
+            continue;
+         }
+         break;
+      }
+      if (!ptx_is_punct(p, "}"))
+         return ptx_error(p, &p->tok, "expected '}'");
+      if (!ptx_next(p))
+         return false;
+   }
+
+   if (!d->unsized && d->count && vals.n > d->count)
+      return ptx_error(p, at, "the initializer of %s has %u values: the array "
+                        "holds %u", d->name, vals.n, d->count);
+
+   d->init = vals.data;
+   d->ninit = vals.n;
+   d->has_init = true;
+   return true;
+}
+
 /* Read one declaration. */
 bool
 ptx_parse_decl(struct ptx_parser *p, struct ptx_decl *d, bool in_params)
@@ -149,9 +211,12 @@ ptx_parse_decl(struct ptx_parser *p, struct ptx_decl *d, bool in_params)
    if (!ptx_parse_decl_suffix(p, d))
       return false;
 
-   /* An initializer is not supported yet. */
-   if (ptx_is_punct(p, "="))
-      return ptx_error(p, &p->tok, "initializers are not supported yet");
+   if (ptx_is_punct(p, "=")) {
+      if (in_params)
+         return ptx_error(p, &p->tok, "a parameter takes no initializer");
+      if (!ptx_parse_initializer(p, d))
+         return false;
+   }
 
    if (!in_params) {
       if (!ptx_is_punct(p, ";"))

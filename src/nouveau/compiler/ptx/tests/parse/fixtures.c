@@ -128,7 +128,7 @@ has_label(const struct ptx_module *m, const char *name)
          const struct ptx_stmt *s = &m->funcs[f].stmts[i];
 
          if (s->kind == PTX_STMT_LABEL &&
-             strcmp(s->u.label, name) == 0)
+             strcmp(s->u.label.name, name) == 0)
             return true;
       }
    }

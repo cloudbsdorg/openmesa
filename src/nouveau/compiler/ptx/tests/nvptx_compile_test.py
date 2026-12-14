@@ -497,6 +497,29 @@ check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" in
       out.decode(errors="replace"),
       "the dry run reports the mma.sync form", err[:200])
 
+# The initializer of a module declaration is taken, so the modules of the
+# quantized kernels reach the dry run: vset4 is in mmvq, vsub4 in mmvq and
+# mmq, trap in the modules that carry the constant tables.
+def dry_initializer(name, decls, insn, form):
+    text = (HEADER + ".const .align 1 .b8 kv[4] = {1, 2, 3, 4};\n"
+            ".visible .entry k()\n{\n" + decls + "\t" + insn + "\n\tret;\n}\n")
+    rc, out, err = run(["--sm", "120", "--dry"], text)
+    check(rc == 0 and form in out.decode(errors="replace"), name, err[:200])
+
+dry_initializer("the dry run reports the vset4 form", "\t.reg .b32 %r<5>;\n",
+                "vset4.u32.u32.ne %r1, %r2, %r3, %r4;", "vset4.u32.u32.ne")
+dry_initializer("the dry run reports the vsub4 form", "\t.reg .b32 %r<5>;\n",
+                "vsub4.u32.u32.u32 %r1, %r2, %r3, %r4;", "vsub4.u32.u32.u32")
+dry_initializer("the dry run reports the trap form", "", "trap;", "trap 1 use")
+
+BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+       "\tbrx.idx %r1, $L_brx_0;\n"
+       "$L_brx_0: .branchtargets\n\t$L0,\n\t$L1;\n"
+       "$L0:\n\tret;\n$L1:\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], BRX)
+check(rc == 0 and "brx.idx" in out.decode(errors="replace"),
+      "the dry run reports the brx.idx form", err[:200])
+
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.
 rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)

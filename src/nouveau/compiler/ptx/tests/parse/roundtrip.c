@@ -110,10 +110,6 @@ test_errors(void)
                ".version 9.0\n.visible .entry f()\n{\n\tmov.u32 %r1, %r2\n}\n",
                "expected ';'", 5, 1);
 
-   check_error("error: an initializer",
-               ".version 9.0\n.shared .align 4 .b8 buf[4] = {0};\n",
-               "initializers are not supported yet", 2, 29);
-
    memset(long_id, 'a', 1024);
    long_id[1024] = '\0';
    snprintf(buf, sizeof(buf), ".version 9.0\n%s\n", long_id);

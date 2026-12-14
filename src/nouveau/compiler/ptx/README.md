@@ -83,18 +83,24 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 - the module scope declarations and the functions (`.entry`, `.func`, the
   `.visible`, `.extern` and `.weak` linkage, the parameter and the return
   parameter lists, the `.maxntid`, `.reqntid`, `.minnctapersm`, `.maxnreg`
-  and `.pragma` directives);
+  and `.pragma` directives, which clang writes without a semicolon);
 - the arrays: an array has a size ("name[1024]") or none at all ("name[]"),
   whose size is set at launch or at link time.  The second form is the
   dynamic shared memory of CUDA, which clang writes as
   ".extern .shared .align 16 .b8 smem[];";
+- the initializers: ".const .b8 k[4] = {0, 1, 2, 3}" keeps its values, in the
+  order of the source, one operand each; a scalar ".global .u32 x = 5" is one
+  value, and an empty "= {}" is kept as an initializer with no values.  The
+  builder refuses a declaration that has one, until it can emit the values;
 - the bodies: the declarations, the labels, the nested scopes (kept in the
   tree, because a declaration of PTX lives in the scope it was made in) and
-  the instructions with their guard, their modifiers and their operands;
+  the instructions with their guard, their modifiers and their operands.  A
+  label may name the labels a `brx.idx` may branch to with `.branchtargets`;
+  the list is kept with the label;
 - the operand forms: registers, special registers, symbols, integers in four
   bases, the float literals, the addresses, the vectors and the sink;
-- the errors: an unknown directive, an unsupported version, a missing `;`, an
-  initializer and the rest, each with the line and the column.
+- the errors: an unknown directive, an unsupported version, a missing `;`
+  and the rest, each with the line and the column.
 
 The literals follow the PTX ISA: an integer literal is signed unless its
 magnitude does not fit in `.s64` or it carries the `U` suffix, and a decimal
@@ -118,8 +124,10 @@ The tree of a module has a size, and every limit says what it counts:
 - `PTX_MAX_STMTS_PER_FUNC` (65536) counts the statements of **one function**:
   the count starts again at every function, so a module of many functions may
   hold more statements than that in all;
-- `PTX_MAX_OPERANDS_PER_MODULE` (1048576) counts the instruction operands of
-  **the whole module**: that count never starts again;
+- `PTX_MAX_OPERANDS_PER_MODULE` (1048576) counts the operands of the
+  instructions, the values of the initializers and the names of the
+  `.branchtargets` lists of **the whole module**: that count never starts
+  again;
 - `PTX_MAX_MODULE_NODES` (524288) counts the nodes of the tree of **the whole
   module**: a function, a module declaration, a parameter of a function, a
   statement (an instruction, a declaration or a label) and a nested scope.  The
@@ -137,7 +145,6 @@ compiler holds, so that no real module is refused.
 
 ## What slice 1 does not cover
 
-- initializers (`.shared .b8 buf[4] = {0}` is refused on purpose);
 - NAK: a later slice of #2426.
 
 ## What slice 2 covers

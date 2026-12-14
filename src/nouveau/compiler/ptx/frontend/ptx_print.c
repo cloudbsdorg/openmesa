@@ -142,6 +142,8 @@ print_linkage(FILE *f, enum ptx_linkage linkage)
 static void
 print_decl(FILE *f, const struct ptx_decl *d, unsigned indent, bool semicolon)
 {
+   unsigned i;
+
    print_indent(f, indent);
 
    print_linkage(f, d->linkage);
@@ -162,6 +164,16 @@ print_decl(FILE *f, const struct ptx_decl *d, unsigned indent, bool semicolon)
       fputs("[]", f);
    else if (d->count)
       fprintf(f, "[%u]", d->count);
+   if (d->has_init) {
+      fputs(" = {", f);
+      /* Time: O(n) Space: O(1) */
+      for (i = 0; i < d->ninit; i++) {
+         if (i)
+            fputs(", ", f);
+         print_operand(f, &d->init[i]);
+      }
+      fputc('}', f);
+   }
    if (semicolon)
       fputc(';', f);
 }
@@ -247,7 +259,15 @@ print_stmt(FILE *f, const struct ptx_stmt *stmt, unsigned indent)
    switch (stmt->kind) {
    case PTX_STMT_LABEL:
       print_indent(f, indent);
-      fprintf(f, "%s:\n", stmt->u.label ? stmt->u.label : "");
+      fprintf(f, "%s:", stmt->u.label.name ? stmt->u.label.name : "");
+      if (stmt->u.label.targets) {
+         fputs(" .branchtargets", f);
+         /* Time: O(n) Space: O(1) */
+         for (i = 0; i < stmt->u.label.targets->nnames; i++)
+            fprintf(f, "%s%s", i ? ", " : " ", stmt->u.label.targets->names[i]);
+         fputc(';', f);
+      }
+      fputc('\n', f);
       break;
 
    case PTX_STMT_INSN:

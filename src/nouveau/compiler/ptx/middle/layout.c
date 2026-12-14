@@ -69,6 +69,17 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
    unsigned align = 1;
    bool dynamic = false;
 
+   /*
+    * The initializer of a declaration is kept by the parser and printed back,
+    * but the builder does not emit its values yet: a build of a module that
+    * has one is refused rather than made with an object that holds zero.
+    */
+   if (decl->has_init) {
+      ptx_nir_fail(ctx, line, "the initializer of %s is not used yet: the "
+                            "builder cannot emit its values", decl->name);
+      return false;
+   }
+
    switch (decl->space) {
    case PTX_SPACE_SHARED:
       space = PTX_NIR_SHARED;

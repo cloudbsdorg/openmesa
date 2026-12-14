@@ -159,12 +159,12 @@ make_labels(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
       if (stmt->kind != PTX_STMT_LABEL)
          continue;
 
-      if (ptx_nir_find_label(ctx, stmt->u.label)) {
-         ptx_nir_fail(ctx, stmt->line, "the label %s is defined twice", stmt->u.label);
+      if (ptx_nir_find_label(ctx, stmt->u.label.name)) {
+         ptx_nir_fail(ctx, stmt->line, "the label %s is defined twice", stmt->u.label.name);
          return false;
       }
 
-      _mesa_hash_table_insert(ctx->labels, stmt->u.label,
+      _mesa_hash_table_insert(ctx->labels, stmt->u.label.name,
                               nir_block_create(ctx->impl));
    }
 
@@ -181,7 +181,7 @@ lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
       const struct ptx_stmt *stmt = flat->stmts[i];
 
       if (stmt->kind == PTX_STMT_LABEL) {
-         nir_block *label = ptx_nir_find_label(ctx, stmt->u.label);
+         nir_block *label = ptx_nir_find_label(ctx, stmt->u.label.name);
 
          if (ctx->block) {
             /* The block that ends here falls into the label. */

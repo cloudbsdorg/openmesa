@@ -288,6 +288,29 @@ ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
    }
 }
 
+/*
+ * One value of an initializer: an integer, a float or a symbol.  A register
+ * or a special register is not an initializer value.
+ */
+bool
+ptx_parse_init_value(struct ptx_parser *p, struct ptx_operand *op)
+{
+   struct ptx_token at = p->tok;
+
+   if (!ptx_parse_operand(p, op, false))
+      return false;
+
+   switch (op->kind) {
+   case PTX_OPERAND_IMM_INT:
+   case PTX_OPERAND_IMM_FLOAT:
+   case PTX_OPERAND_SYMBOL:
+      return true;
+   default:
+      return ptx_error(p, &at, "an initializer takes an integer, a float or a "
+                        "symbol");
+   }
+}
+
 /* Read one instruction. */
 bool
 ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
