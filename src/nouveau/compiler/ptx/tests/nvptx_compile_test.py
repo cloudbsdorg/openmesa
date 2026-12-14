@@ -575,6 +575,43 @@ check(any(l.startswith("ldmatrix.sync.aligned.m8n8.x4.b16 ") and
           for l in out.decode(errors="replace").splitlines()),
       "the dry run reports ldmatrix as lowered", out[:200])
 
+# mma lowers to NAK's HMMA and IMMA through the cooperative-matrix intrinsic.
+MMA = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+       "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
+       "\tmma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+       "{%r1, %r2, %r3, %r4}, {%r5, %r6, %r7, %r8}, {%r9, %r10}, "
+       "{%r1, %r2, %r3, %r4};\n"
+       "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA)
+check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" in
+      out.decode(errors="replace"),
+      "the dry run reports the mma form", err[:200])
+check(any(l.startswith("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 ") and
+          l.endswith("the opcode has a NIR lowering")
+          for l in out.decode(errors="replace").splitlines()),
+      "the dry run reports mma as lowered", out[:200])
+
+# The other two forms of the README's table, compiled through the dry run.
+MMA_F16 = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+           "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
+           "\tmma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 "
+           "{%r1, %r2}, {%r5, %r6, %r7, %r8}, {%r9, %r10}, {%r1, %r2};\n"
+           "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA_F16)
+check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16" in
+      out.decode(errors="replace"),
+      "the dry run reports the f16-accumulate mma form", err[:200])
+MMA_S8 = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+          "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
+          "\tmma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+          "{%r1, %r2, %r3, %r4}, {%r5, %r6, %r7, %r8}, {%r9, %r10}, "
+          "{%r1, %r2, %r3, %r4};\n"
+          "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA_S8)
+check(rc == 0 and "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32" in
+      out.decode(errors="replace"),
+      "the dry run reports the integer mma form", err[:200])
+
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.
 rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)

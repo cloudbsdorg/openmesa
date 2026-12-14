@@ -441,6 +441,9 @@ bool
 ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool
+ptx_nir_lower_mma(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
 ptx_nir_kernel_workgroup(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
                          struct ptx_nir_wg *wg);
 

@@ -327,6 +327,28 @@ deeper is refused with the limit.
   two or four 32-bit registers, two 16-bit elements in each.  The other
   shapes and modifiers are refused, and an address that does not name the
   shared space is refused.
+- `mma.sync.aligned.{m16n8k16,m16n8k32}.row.col.{dtype}.{atype}.{btype}.{ctype}`
+  is the warp-level matrix multiply-add.  The operands are written `d, a, b,
+  c`, in the register order the ISA documents, and every register is `.b32`:
+
+  | form | d | a | b | c |
+  | --- | --- | --- | --- | --- |
+  | `m16n8k16 f32.f16.f16.f32` | 4 | 4 | 2 | 4 |
+  | `m16n8k16 f16.f16.f16.f16` | 2 | 4 | 2 | 2 |
+  | `m16n8k32 s32.s8.s8.s32` (and the u8 and mixed forms) | 4 | 4 | 2 | 4 |
+
+  The two registers of `d` and `c` in the f16 form hold two packed f16 values
+  each.  NAK's HMMA (m16n8k16) and IMMA (m16n8k32) take exactly those
+  fragments through the cooperative-matrix muladd intrinsic, whose flags name
+  the shape and the element types, and whose `c` operand's width selects the
+  f32 or f16 accumulate.  The other shapes, layouts, types and `.satfinite`
+  are refused.  Three forms, complete:
+
+  ```
+  mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%r1,%r2,%r3,%r4}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2,%r3,%r4};
+  mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%r1,%r2}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2};
+  mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%r1,%r2,%r3,%r4}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2,%r3,%r4};
+  ```
 - `.func` calls are inlined where they stand.  The `.param` objects of the
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local
