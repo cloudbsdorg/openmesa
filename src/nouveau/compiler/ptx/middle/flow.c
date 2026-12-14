@@ -79,6 +79,7 @@ static const struct {
    { { "membar", "fence" }, ptx_nir_lower_fence },
    { { "atom", "red" }, ptx_nir_lower_atom },
    { { "shfl" }, ptx_nir_lower_shfl },
+   { { "brx" }, ptx_nir_lower_brx_idx },
    { { "vote" }, ptx_nir_lower_vote },
    { { "redux" }, ptx_nir_lower_redux },
    { { "call" }, ptx_nir_lower_call },
@@ -164,6 +165,76 @@ ptx_nir_op_lowered(const char *opcode)
    struct ptx_nir_lowering lowering;
 
    return ptx_nir_find_lowering(opcode, &lowering);
+}
+
+/* The .branchtargets of a label, or NULL when it has none. */
+const struct ptx_branchtargets *
+ptx_nir_label_targets(struct ptx_nir_ctx *ctx, const char *name)
+{
+   return ptx_nir_hash_find(ctx->label_targets, name);
+}
+
+/*
+ * brx.idx{.uni} index, tlist: a branch to the label that the index names in
+ * the .branchtargets list of tlist.  The ISA: the branch is undefined when
+ * the index is not below the length of the list, so the chain of tests ends
+ * in a fall through (the code after the instruction) for such an index.
+ */
+bool
+ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const struct ptx_branchtargets *targets;
+   struct ptx_nir_ty ty32 = { 32, false, false, PTX_TYPE_U32 };
+   nir_def *index;
+   unsigned i;
+
+   if (!ptx_nir_check_form(ctx, insn, 2, false))
+      return false;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      if (strcmp(insn->modifiers[i], "idx") &&
+          strcmp(insn->modifiers[i], "uni")) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction brx "
+                               "is not supported: use brx.idx or brx.idx.uni",
+                      insn->modifiers[i]);
+         return false;
+      }
+   }
+
+   if (insn->operands[1].kind != PTX_OPERAND_SYMBOL) {
+      ptx_nir_fail(ctx, insn->line, "the target list of brx.idx is not a label");
+      return false;
+   }
+
+   targets = ptx_nir_label_targets(ctx, insn->operands[1].name);
+   if (!targets) {
+      ptx_nir_fail(ctx, insn->line, "the label %s has no .branchtargets",
+                   insn->operands[1].name);
+      return false;
+   }
+
+   index = ptx_nir_operand_value(ctx, &insn->operands[0], &ty32, insn);
+   if (!index)
+      return false;
+
+   for (i = 0; i < targets->nnames; i++) {
+      nir_block *target = ptx_nir_find_label(ctx, targets->names[i]);
+      nir_block *next;
+
+      if (!target) {
+         ptx_nir_fail(ctx, insn->line, "the branch target %s is not defined",
+                      targets->names[i]);
+         return false;
+      }
+
+      next = ptx_nir_new_block(ctx);
+      nir_goto_if(&ctx->b, target,
+                  nir_ieq_imm(&ctx->b, index, (int)i), next);
+      ctx->block = next;
+      ctx->b.cursor = nir_after_block(next);
+   }
+
+   return true;
 }
 
 /*

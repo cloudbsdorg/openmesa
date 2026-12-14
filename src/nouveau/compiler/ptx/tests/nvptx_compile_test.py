@@ -528,6 +528,10 @@ BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
 rc, out, err = run(["--sm", "120", "--dry"], BRX)
 check(rc == 0 and "brx.idx" in out.decode(errors="replace"),
       "the dry run reports the brx.idx form", err[:200])
+check(any(l.startswith("brx.idx ") and
+          l.endswith("the opcode has a NIR lowering")
+          for l in out.decode(errors="replace").splitlines()),
+      "the dry run reports brx.idx as lowered", out[:200])
 
 # .noreturn stands between the parameter list and the body, so the modules of
 # fattn and fattn-mma reach the dry run: ldmatrix and cp.async are behind it.

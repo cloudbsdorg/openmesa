@@ -115,4 +115,7 @@ run_mem(void);
 void
 run_vote(void);
 
+void
+run_brx(void);
+
 #endif

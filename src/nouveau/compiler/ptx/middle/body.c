@@ -166,6 +166,9 @@ make_labels(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
 
       _mesa_hash_table_insert(ctx->labels, stmt->u.label.name,
                               nir_block_create(ctx->impl));
+      if (stmt->u.label.targets)
+         _mesa_hash_table_insert(ctx->label_targets, stmt->u.label.name,
+                                 stmt->u.label.targets);
    }
 
    return true;
@@ -242,6 +245,7 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    ctx->scope = layout->scope;
    ctx->regs = _mesa_string_hash_table_create(ctx->mem_ctx);
    ctx->labels = _mesa_string_hash_table_create(ctx->mem_ctx);
+   ctx->label_targets = _mesa_string_hash_table_create(ctx->mem_ctx);
 
    if (!declare_body(ctx, func->stmts, func->nstmts))
       return false;

@@ -100,6 +100,7 @@ nvptx_features_test = executable(
   [
     files('tests/features/bitfield.c'),
     files('tests/features/bits_div.c'),
+    files('tests/features/brx.c'),
     files('tests/features/calls.c'),
     files('tests/features/dot.c'),
     files('tests/features/fixtures.c'),

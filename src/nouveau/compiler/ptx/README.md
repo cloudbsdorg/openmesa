@@ -296,7 +296,12 @@ deeper is refused with the limit.
   it, so the ballot of the masked lanes and their all, any and uni reductions
   follow the ISA; `redux.sync.{add,min,max}.{s32,u32}` and
   `redux.sync.{and,or,xor}.b32` are a NIR reduce of the masked lanes, with the
-  identity of the operation for the lanes outside the mask.  `and`, `or`,
+  identity of the operation for the lanes outside the mask.  `brx.idx` is a
+  chain of comparisons of the index against each position of the
+  `.branchtargets` list of its second operand (the label), from position 0
+  up: index 0 goes to the first target, 1 to the second, and so on; the ISA
+  leaves an index at or past the end of the list undefined, so the chain
+  falls through.  `and`, `or`,
   `xor`, `not`, `shl` and `shr` follow the ISA, including counts of the width
   or more.
 - `.func` calls are inlined where they stand.  The `.param` objects of the

@@ -32,6 +32,7 @@ main(void)
    run_rcp();
    run_mem();
    run_vote();
+   run_brx();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

@@ -170,6 +170,9 @@ struct ptx_nir_ctx {
    /* The labels of the function: the name of a label to its block. */
    struct hash_table *labels;
 
+   /* The .branchtargets of a label: the name to its target list. */
+   struct hash_table *label_targets;
+
    /* The block the builder writes into, or NULL after a jump. */
    nir_block *block;
 
@@ -442,6 +445,13 @@ ptx_nir_lower_vote(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool
 ptx_nir_lower_redux(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+/* The .branchtargets of a label, or NULL when it has none. */
+const struct ptx_branchtargets *
+ptx_nir_label_targets(struct ptx_nir_ctx *ctx, const char *name);
 
 bool
 ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
