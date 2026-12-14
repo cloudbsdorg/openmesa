@@ -337,6 +337,10 @@ ptx_nir_predicate_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
 struct ptx_nir_reg *
 ptx_nir_dest_reg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/* Is a register a 32-bit integer register (not a predicate, not a float)? */
+bool
+ptx_nir_reg_is_int32(const struct ptx_nir_reg *reg);
+
 nir_def *
 ptx_nir_address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
                       const struct ptx_insn *insn);

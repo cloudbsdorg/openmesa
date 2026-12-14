@@ -63,10 +63,6 @@ struct ptx_refusal {
    const char *msg;
 };
 
-/* The refusals of a table. */
-void
-refused_table(const struct ptx_refusal *bad, unsigned n);
-
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 
@@ -95,8 +91,8 @@ eval_stored(void *ctx, const char *body, const char *entry,
 
 /*
  * One case of a feature test: build the kernel of the body, evaluate the
- * value it stores, compare it with the reference and print a wrong one (the
- * first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
+ * 32-bit value it stores, compare it with the reference and print a wrong one
+ * (the first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
  * belongs to the caller's context.  Returns true when the value is right.
  */
 bool

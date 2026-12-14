@@ -59,16 +59,6 @@ refused_insn(const char *name, const char *insn, const char *msg)
    ralloc_free(body);
 }
 
-/* The refusals of a table. */
-void
-refused_table(const struct ptx_refusal *bad, unsigned n)
-{
-   unsigned i;
-
-   for (i = 0; i < n; i++)
-      refused_insn(bad[i].name, bad[i].insn, bad[i].msg);
-}
-
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry)
 {
@@ -212,8 +202,8 @@ ev_def(struct ev *e, nir_def *d)
 
 /*
  * One case of a feature test: build the kernel of the body, evaluate the
- * value it stores, compare it with the reference and print a wrong one (the
- * first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
+ * 32-bit value it stores, compare it with the reference and print a wrong one
+ * (the first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
  * belongs to the caller's context.  Returns true when the value is right.
  */
 bool
@@ -221,9 +211,10 @@ eval_case(const char *body, const char *entry, uint64_t want,
           unsigned *shown, const char *what, ...)
 {
    void *ctx = ralloc_context(NULL);
-   struct ptx_diag diag;
+   struct ptx_diag diag = { 0 };
    uint64_t got = 0;
-   bool ok = eval_stored(ctx, body, entry, &diag, &got) && got == want;
+   bool stored = eval_stored(ctx, body, entry, &diag, &got);
+   bool ok = stored && (uint32_t)got == (uint32_t)want;
    va_list ap;
 
    if (!ok && (*shown)++ < PTX_TEST_MAX_FAILURES) {
@@ -231,8 +222,8 @@ eval_case(const char *body, const char *entry, uint64_t want,
       va_start(ap, what);
       vprintf(what, ap);
       va_end(ap);
-      printf(": got %#llx want %#llx (%s)\n", (unsigned long long)got,
-             (unsigned long long)want, diag.msg);
+      printf(": got %#x want %#x (%s)\n", (uint32_t)got, (uint32_t)want,
+             stored ? "wrong value" : diag.msg);
    }
    ralloc_free(ctx);
    return ok;

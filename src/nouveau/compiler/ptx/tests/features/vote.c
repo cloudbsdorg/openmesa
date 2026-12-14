@@ -416,7 +416,10 @@ test_vote_refusals(void)
         "vote.sync.all.pred.b32 %p1, %p2, 0xffffffff;",
         ".pred is given, then .b32" },
    };
-   refused_table(bad, ARRAY_SIZE(bad));
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(bad); i++)
+      refused_insn(bad[i].name, bad[i].insn, bad[i].msg);
 }
 
 void

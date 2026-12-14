@@ -329,7 +329,7 @@ dest_32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    if (!reg)
       return false;
-   if (reg->ty.bits != 32 || reg->type == PTX_TYPE_PRED || reg->ty.is_float) {
+   if (!ptx_nir_reg_is_int32(reg)) {
       ptx_nir_fail(ctx, insn->line, "the destination %s is a %s: %s.%s needs a "
                             "32-bit integer destination",
                    insn->operands[0].name, ptx_type_name(reg->type), op, name);

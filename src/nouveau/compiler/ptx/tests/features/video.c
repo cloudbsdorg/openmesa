@@ -136,30 +136,43 @@ test_vset4(void)
 static void
 test_video_refusals(void)
 {
-   static const struct ptx_refusal bad[] = {
-      { "vsub4 with .sat is refused", "vsub4.u32.u32.u32.sat %r1, %r2, %r3, %r4;",
-        "the modifier sat" },
-      { "vsub4 with a byte mask is refused",
-        "vsub4.u32.u32.u32.b0 %r1, %r2, %r3, %r4;", "the modifier b0" },
-      { "vset4.lt is refused", "vset4.u32.u32.lt %r1, %r2, %r3, %r4;",
-        "use .eq or .ne instead" },
-      { "vset4 without a comparison is refused",
-        "vset4.u32.u32 %r1, %r2, %r3, %r4;", "needs one comparison" },
-      { "vsub4 with two types is refused",
-        "vsub4.u32.u32 %r1, %r2, %r3, %r4;", "needs 3 32-bit integer types" },
-      { "vsub4 into a .pred register is refused",
-        "vsub4.u32.u32.u32 %p1, %r1, %r2, %r3;",
-        "needs a 32-bit integer destination" },
-      { "vsub4 with a .b32 type is refused",
-        "vsub4.b32.u32.u32 %r1, %r2, %r3, %r4;", "the type .b32" },
-      { "vsub4 with a .pred source is refused",
-        "vsub4.u32.u32.u32 %r1, %p1, %r2, %r3;",
-        "needs a 32-bit integer operand" },
-      { "vset4 with a float source is refused",
-        "vset4.u32.u32.ne %r1, %f1, %r2, %r3;",
-        "needs a 32-bit integer operand" },
+   static const char *const bad[] = {
+      "vsub4.u32.u32.u32.sat %r1, %r2, %r3, %r4;|drop .sat",
+      "vsub4.u32.u32.u32.b0 %r1, %r2, %r3, %r4;|is a byte mask",
+      "vsub4.u32.u32.u32.add %r1, %r2, %r3, %r4;|accumulate form",
+      "vsub4.u32.u32.u32.foo %r1, %r2, %r3, %r4;|is not a modifier",
+      "vsub4.u32.u32.u32.asel %r1, %r2, %r3, %r4;|operand selector",
+      "vset4.u32.u32.lt %r1, %r2, %r3, %r4;|only .eq and .ne are supported",
+      "vset4.u32.u32 %r1, %r2, %r3, %r4;|takes two types and one comparison",
+      "vset4.u32.u32.eq.ne %r1, %r2, %r3, %r4;|takes two types and one comparison",
+      "vset4.s32.u32.eq %r1, %r2, %r3, %r4;|mix .s32 and .u32",
+      "vset4.u32.u32.u32.eq %r1, %r2, %r3, %r4;|takes 2 types",
+      "vsub4.u32.u32 %r1, %r2, %r3, %r4;|takes 3 types, as in vsub4.u32.u32.u32",
+      "vsub4.u32.u32.u32.u32 %r1, %r2, %r3, %r4;|takes 3 types",
+      "vsub4.u32.u32.u32 %p1, %r1, %r2, %r3;|needs a 32-bit integer destination",
+      "vsub4.b32.u32.u32 %r1, %r2, %r3, %r4;|the type .b32",
+      "vsub4.u32.u32.u32 %r1, %p1, %r2, %r3;|needs a 32-bit integer operand",
+      "vsub4.u32.u32.u32 %r1, 0x01010101, %r2, %r3;|with mov first",
+      "vsub4.u32.u32.u32 %r1, [%rd1], %r2, %r3;|with ld first",
+      "vsub4.u32.u32.u32 %r1, %r9, %r2, %r3;|declare it with .reg",
+      "vset4.u32.u32.ne %r1, %f1, %r2, %r3;|needs a 32-bit integer operand",
    };
-   refused_table(bad, ARRAY_SIZE(bad));
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(bad); i++) {
+      char *row = ralloc_strdup(NULL, bad[i]);
+      char *sep = row ? strchr(row, '|') : NULL;
+      char name[160];
+
+      if (!sep) {
+         check(false, bad[i], "the row has no '|'");
+      } else {
+         *sep = '\0';
+         snprintf(name, sizeof(name), "%s is refused", row);
+         refused_insn(name, row, sep + 1);
+      }
+      ralloc_free(row);
+   }
 }
 
 /*
@@ -180,7 +193,7 @@ check_golden(const char *name, const char *insn, uint32_t a, uint32_t b,
            "\tst.global.b32 [%%rd1], %%r4;\n\tret;\n}\n",
       a, b, c, insn);
 
-   check(eval_case(body, "k", want, &shown, "%s", name), name, "");
+   check(eval_case(body, "k", want, &shown, "%s", name), name, "%s", insn);
    ralloc_free(ctx);
 }
 
@@ -198,5 +211,11 @@ run_video(void)
                 "vset4.u32.u32.eq", 0, 0, 0xffffffffu, 0x01010101u);
    check_golden("vset4.ne of 0x01020304 and 0x01020305 is 0x00000001",
                 "vset4.u32.u32.ne", 0x01020304u, 0x01020305u, 0,
+                0x00000001u);
+   check_golden("vsub4.s32.s32.s32 of 0x01020304 and 0x04030201 is 0xfdff0103",
+                "vsub4.s32.s32.s32", 0x01020304u, 0x04030201u, 0,
+                0xfdff0103u);
+   check_golden("vset4.s32.s32.ne of 0x01020304 and 0x01020305 is 0x00000001",
+                "vset4.s32.s32.ne", 0x01020304u, 0x01020305u, 0,
                 0x00000001u);
 }

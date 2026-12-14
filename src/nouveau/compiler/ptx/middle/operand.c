@@ -155,6 +155,18 @@ ptx_nir_dest_reg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 }
 
 /*
+ * Is a register a 32-bit integer register: 32 bits wide, not a predicate and
+ * not a float?  The video instructions and the ballot/reduction destinations
+ * take one.
+ */
+bool
+ptx_nir_reg_is_int32(const struct ptx_nir_reg *reg)
+{
+   return reg->ty.bits == 32 && reg->type != PTX_TYPE_PRED &&
+          !reg->ty.is_float;
+}
+
+/*
  * The value of a predicate operand: a .pred register, which the builder keeps
  * as a 32-bit value of 0 or 1, with the ISA's '!' (a negated predicate)
  * applied.  The instruction is named in a diagnostic.

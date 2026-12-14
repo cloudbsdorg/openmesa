@@ -76,12 +76,12 @@ test_brx_idx(void)
    refused("brx.idx with a label that has no .branchtargets is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
            "\tbrx.idx %r1, $L0;\n$L0:\n\tret;\n}\n", "k",
-           "has no .branchtargets");
+           "add a .branchtargets declaration");
    refused("brx.idx with an undefined target is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
            "$ts: .branchtargets $Lnowhere;\n"
            "\tbrx.idx %r1, $ts;\n\tret;\n}\n", "k",
-           "is not defined");
+           "define it or remove it");
    refused("brx.idx with a numeric target is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
            "\tbrx.idx %r1, 0;\n\tret;\n}\n", "k",
