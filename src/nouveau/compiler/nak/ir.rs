@@ -7258,6 +7258,19 @@ impl DisplayOp for OpExit {
 }
 impl_display_for_op!(OpExit);
 
+/// The trap: the BPT instruction with the TRAP mode.  It ends the program
+/// and raises an error; the back end emits the branch to itself after it.
+#[repr(C)]
+#[derive(Clone, SrcsAsSlice, DstsAsSlice)]
+pub struct OpTrap {}
+
+impl DisplayOp for OpTrap {
+    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "bpt.trap")
+    }
+}
+impl_display_for_op!(OpTrap);
+
 #[repr(C)]
 #[derive(SrcsAsSlice, DstsAsSlice)]
 pub struct OpWarpSync {
@@ -8186,6 +8199,7 @@ pub enum Op {
     Cont(OpCont),
     PCnt(OpPCnt),
     Exit(OpExit),
+    Trap(OpTrap),
     WarpSync(Box<OpWarpSync>),
     Bar(Box<OpBar>),
     TexDepBar(Box<OpTexDepBar>),
@@ -8402,6 +8416,7 @@ impl Op {
             | Op::Annotate(_) => {
                 panic!("Not a hardware opcode")
             }
+            Op::Trap(_) => false,
         }
     }
 
@@ -8410,7 +8425,8 @@ impl Op {
     pub fn no_scoreboard(&self) -> bool {
         matches!(
             self,
-            Op::BClear(_)
+            Op::Trap(_)
+                | Op::BClear(_)
                 | Op::Break(_)
                 | Op::BSSy(_)
                 | Op::BSync(_)
@@ -8587,6 +8603,7 @@ impl Op {
             | Op::ParCopy(_)
             | Op::RegOut(_)
             | Op::Annotate(_) => true,
+            Op::Trap(_) => false,
         }
     }
 }
@@ -8956,6 +8973,7 @@ impl Instr {
             | Op::Cont(_)
             | Op::PCnt(_)
             | Op::Exit(_)
+            | Op::Trap(_)
             | Op::WarpSync(_)
             | Op::Bar(_)
             | Op::TexDepBar(_)
@@ -9098,6 +9116,7 @@ impl Instr {
             | Op::Cont(_)
             | Op::PCnt(_)
             | Op::Exit(_)
+            | Op::Trap(_)
             | Op::WarpSync(_)
             | Op::Bar(_)
             | Op::TexDepBar(_)
@@ -9124,7 +9143,8 @@ impl Instr {
             | Op::Out(_)
             | Op::OutFinal(_)
             | Op::Nanosleep(_)
-            | Op::Annotate(_) => false,
+            | Op::Annotate(_)
+            | Op::Trap(_) => false,
         }
     }
 }

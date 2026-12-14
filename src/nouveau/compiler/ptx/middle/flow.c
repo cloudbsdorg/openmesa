@@ -64,6 +64,51 @@ lower_return(struct ptx_nir_ctx *ctx)
    return true;
 }
 
+/*
+ * trap and brkpt: the BPT instruction with the TRAP mode.  The trap ends the
+ * program, so the block ends and a branch to itself follows it (the tail that
+ * keeps a thread at the trap); the code after it in the PTX is unreachable
+ * and is lowered into a block nothing enters.  brkpt raises the breakpoint
+ * and the code after it continues, with no tail.
+ */
+static bool
+lower_trap(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   bool is_brkpt = !strcmp(insn->opcode, "brkpt");
+   nir_block *loop;
+   unsigned i;
+
+   if (!ptx_nir_check_form(ctx, insn, 0, false))
+      return false;
+
+   /* trap and brkpt take no modifier (PTX ISA: trap; and brkpt;). */
+   for (i = 0; i < insn->nmodifiers; i++) {
+      ptx_nir_fail(ctx, insn->line,
+                   "the modifier %s of the instruction %s is not supported yet",
+                   insn->modifiers[i], insn->opcode);
+      return false;
+   }
+
+   if (is_brkpt) {
+      nir_trap_nv(&ctx->b);
+      return true;
+   }
+
+   /*
+    * The trap and the tail are one block that branches to itself: the BPT
+    * followed by a branch to the BPT.  The block is entered from the code
+    * before it and nothing leaves it.
+    */
+   loop = ptx_nir_new_block(ctx);
+   nir_goto(&ctx->b, loop);
+   ctx->block = loop;
+   ctx->b.cursor = nir_after_block(loop);
+   nir_trap_nv(&ctx->b);
+   nir_goto(&ctx->b, loop);
+   ctx->block = NULL;
+   return true;
+}
+
 /* The instructions that have a lowering of their own, by name. */
 static const struct {
    const char *names[6]; /* the opcodes the lowering takes, NULL ends them */
@@ -92,6 +137,7 @@ static const struct {
    { { "bfe" }, ptx_nir_lower_bfe },
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
+   { { "trap", "brkpt" }, lower_trap },
 };
 
 /* The instruction of a statement, without its guard. */
@@ -290,8 +336,21 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 bool
 ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   if (insn->guard)
+   if (insn->guard) {
+      /*
+       * A conditional brkpt that continues needs the threads that skip it to
+       * come together again around it, which this builder does not build, so
+       * the form is refused rather than emitted in a shape the hardware does
+       * not run as written.
+       */
+      if (!strcmp(insn->opcode, "brkpt")) {
+         ptx_nir_fail(ctx, insn->line, "the conditional brkpt is not supported yet: "
+                       "the threads that skip it must come together again around "
+                       "it, and this compiler does not build that");
+         return false;
+      }
       return lower_guarded(ctx, insn);
+   }
 
    return lower_unguarded(ctx, insn);
 }

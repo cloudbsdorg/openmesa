@@ -190,6 +190,14 @@ impl ShaderModel for ShaderModel70 {
                 }
             }
             Op::Nanosleep(_) => 5,
+            /* The trap: stall 5, 1 on target 90. */
+            Op::Trap(_) => {
+                if self.sm == 90 {
+                    1
+                } else {
+                    5
+                }
+            }
             Op::CCtl(_op) => {
                 // CCTL.C needs 8, CCTL.I needs 11
                 11

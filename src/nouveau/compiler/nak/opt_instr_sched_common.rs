@@ -200,6 +200,7 @@ pub fn side_effect_type(op: &Op) -> SideEffect {
         | Op::PCnt(_)
         | Op::Bra(_)
         | Op::Exit(_)
+        | Op::Trap(_)
         | Op::WarpSync(_) => SideEffect::Barrier,
 
         // We don't model the barrier register yet, so serialize these

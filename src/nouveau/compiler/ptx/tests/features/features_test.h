@@ -155,4 +155,7 @@ run_minmax(void);
 void
 run_matrix(void);
 
+void
+run_trap(void);
+
 #endif

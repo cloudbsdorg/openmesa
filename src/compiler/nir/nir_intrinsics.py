@@ -3138,6 +3138,12 @@ intrinsic("bar_sync_nv", src_comp=[1, 1])
 # Stall until the given SSA value is available
 intrinsic("ssa_bar_nv", src_comp=[1])
 
+# The trap: end the program and raise an error (PTX trap).  It has no
+# sources and no destination; its side effect ends the program, so it is
+# never eliminated and the block that holds it is terminated by the tail the
+# back end emits.
+intrinsic("trap_nv")
+
 # NVIDIA-specific muladd intrinsics.
 # src[] = { a, b, c}
 intrinsic("cmat_muladd_nv", src_comp=[-1, -1, -1], dest_comp=0, bit_sizes=src2,
