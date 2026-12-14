@@ -62,6 +62,7 @@ nvptx_parse_test = executable(
   [
     files('tests/parse/diagnostics.c'),
     files('tests/parse/fixtures.c'),
+    files('tests/parse/forms.c'),
     files('tests/parse/hand.c'),
     files('tests/parse/limits.c'),
     files('tests/parse/lists.c'),

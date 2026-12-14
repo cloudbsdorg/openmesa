@@ -99,6 +99,9 @@ void
 run_samples(void);
 
 void
+run_forms(void);
+
+void
 run_hand(void);
 
 void

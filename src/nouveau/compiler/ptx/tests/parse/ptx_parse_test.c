@@ -18,6 +18,7 @@ main(void)
 {
    run_samples();
    run_hand();
+   run_forms();
    run_roundtrip();
    run_limits();
    run_diagnostics();

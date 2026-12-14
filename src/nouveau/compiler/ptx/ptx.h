@@ -161,8 +161,14 @@ struct ptx_operand {
    bool neg;                  /* a leading '!' on a predicate operand */
 };
 
-/* The largest number of modifiers one instruction may have. */
-#define PTX_MAX_MODIFIERS 8
+/* The largest number of modifiers one instruction may have.  The tensor-core
+ * instructions of the ISA carry the most: mma.sync has nine (sync, aligned,
+ * the shape, the two layouts and four types), and the tcgen05 forms add their
+ * kind and scale words.  Sixteen holds every form of PTX 9.x that the corpus
+ * of llama.cpp uses; a form that carries more is refused with "too many
+ * modifiers".
+ */
+#define PTX_MAX_MODIFIERS 16
 
 /*
  * The largest number of statements one function may hold.

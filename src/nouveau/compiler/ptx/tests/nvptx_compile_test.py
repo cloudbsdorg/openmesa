@@ -485,6 +485,18 @@ rc, out, err = run(["--sm", "120"], NOSPACE)
 check(rc == 1 and "does not name the state space" in err,
       "a build refuses the form the dry run reported as lowered", err)
 
+# The forms clang emits for llama.cpp's kernels reach the dry run (step 4 of
+# #2433).  mma.sync carries nine modifiers: more than the parser took before.
+MMA = (HEADER + ".visible .entry k()\n{\n\t.reg .f32 %f<9>;\n"
+       "\t.reg .b32 %r<5>;\n"
+       "\tmma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+       "{%f1, %f2, %f3, %f4}, {%r1, %r2}, {%r3}, {%f5, %f6, %f7, %f8};\n"
+       "\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA)
+check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" in
+      out.decode(errors="replace"),
+      "the dry run reports the mma.sync form", err[:200])
+
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.
 rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)
