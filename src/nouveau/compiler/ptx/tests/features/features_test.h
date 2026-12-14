@@ -141,4 +141,7 @@ run_brx(void);
 void
 run_video(void);
 
+void
+run_matrix(void);
+
 #endif

@@ -80,6 +80,7 @@ static const struct {
    { { "atom", "red" }, ptx_nir_lower_atom },
    { { "shfl" }, ptx_nir_lower_shfl },
    { { "brx" }, ptx_nir_lower_brx_idx },
+   { { "ldmatrix" }, ptx_nir_lower_ldmatrix },
    { { "vsub4" }, ptx_nir_lower_vsub4 },
    { { "vset4" }, ptx_nir_lower_vset4 },
    { { "vote" }, ptx_nir_lower_vote },

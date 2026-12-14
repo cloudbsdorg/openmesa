@@ -318,6 +318,15 @@ deeper is refused with the limit.
   extends differently.  The operand suffixes (`.mask`, `.asel`, `.bsel`) are
   not supported by this compiler (they are not parsed yet), and `.sat` and
   `.add` are refused with the modifier named.
+- `ldmatrix.sync.aligned.m8n8.x{1,2,4}{.trans}{.shared{.cta}}.b16` is the
+  shared-memory matrix load: each lane gives its own address in shared
+  memory, and NAK's LDSM instruction takes the matrix count, the layout
+  (`.trans` is the transposed form, which NAK calls `m8n8.trans`) and the
+  per-lane address, through the NIR intrinsic
+  `nir_intrinsic_cmat_load_shared_nv`.  The destination is a vector of one,
+  two or four 32-bit registers, two 16-bit elements in each.  The other
+  shapes and modifiers are refused, and an address that does not name the
+  shared space is refused.
 - `.func` calls are inlined where they stand.  The `.param` objects of the
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local

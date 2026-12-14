@@ -428,6 +428,18 @@ ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base);
 bool
 ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/*
+ * The state space of an access: the modifier the instruction names, or the
+ * space the address names.
+ */
+bool
+ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                     const struct ptx_operand *addr_op, const char *verbs,
+                     enum ptx_nir_space *space);
+
+bool
+ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 bool
 ptx_nir_kernel_workgroup(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
                          struct ptx_nir_wg *wg);

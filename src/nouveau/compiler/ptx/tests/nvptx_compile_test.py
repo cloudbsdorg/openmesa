@@ -560,6 +560,21 @@ check(rc == 0 and "cp.async.cg.shared.global" in out.decode(errors="replace") an
       "cp.async.wait_all" in out.decode(errors="replace"),
       "the dry run reports the cp.async forms", err[:200])
 
+# ldmatrix lowers to NAK's LDSM through the shared-matrix NIR intrinsic.
+LDMATRIX = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<5>;\n\t.shared .align 16 .b8 smem[64];\n"
+            "\tld.param.u64 %rd1, [p];\n"
+            "\tldmatrix.sync.aligned.m8n8.x4.b16 {%r1, %r2, %r3, %r4}, [smem];\n"
+            "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], LDMATRIX)
+check(rc == 0 and "ldmatrix.sync.aligned.m8n8.x4.b16" in
+      out.decode(errors="replace"),
+      "the dry run reports the ldmatrix form", err[:200])
+check(any(l.startswith("ldmatrix.sync.aligned.m8n8.x4.b16 ") and
+          l.endswith("the opcode has a NIR lowering")
+          for l in out.decode(errors="replace").splitlines()),
+      "the dry run reports ldmatrix as lowered", out[:200])
+
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.
 rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)

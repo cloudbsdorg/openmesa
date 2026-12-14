@@ -34,6 +34,7 @@ main(void)
    run_vote();
    run_brx();
    run_video();
+   run_matrix();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

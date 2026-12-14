@@ -195,8 +195,8 @@ store_value(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
  * The state space of an access: the modifier the instruction names, or the
  * space the address names.  An address whose space is neither is refused.
  */
-static bool
-access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+bool
+ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
              const struct ptx_operand *addr_op, const char *verbs,
              enum ptx_nir_space *space)
 {
@@ -349,7 +349,7 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
-   if (!access_space(ctx, insn, addr_op, verbs, &space))
+   if (!ptx_nir_access_space(ctx, insn, addr_op, verbs, &space))
       return false;
 
    /* CloudBSD fork: a parameter of a call is an object of local memory. */
