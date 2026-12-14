@@ -142,6 +142,9 @@ void
 run_video(void);
 
 void
+run_half(void);
+
+void
 run_matrix(void);
 
 #endif

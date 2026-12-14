@@ -349,6 +349,13 @@ deeper is refused with the limit.
   mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%r1,%r2}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2};
   mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%r1,%r2,%r3,%r4}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2,%r3,%r4};
   ```
+- the half types: a `.f16` register holds a half, a `.bf16` register holds
+  its 16 bits, and a `.f16x2` register holds two halves.  `cvt.rn.f16.f32`,
+  `cvt.f32.f16`, `cvt.rn.bf16.f32` and `cvt.f32.bf16` round to nearest even
+  as the ISA says (bf16 is converted with NIR's bf2f and f2bf), and
+  `mul.rn.f16x2` multiplies the two halves of each operand (NAK's HMUL2).
+  The packed half conversion and the other packed half arithmetic are
+  refused with their names.
 - `.func` calls are inlined where they stand.  The `.param` objects of the
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local

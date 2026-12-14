@@ -12,6 +12,12 @@
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d);
 
+static uint64_t
+ev_def_component(struct ev *e, nir_def *d, unsigned comp);
+
+static uint64_t
+ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp);
+
 const char test_header[] =
    ".version 9.0\n"
    ".target sm_120\n"
@@ -144,6 +150,45 @@ cv_make(uint64_t x, unsigned bits)
       v.u64 = x;
    }
    return v;
+}
+
+/*
+ * One component of an ALU instruction: its sources' components, the op, and
+ * the component asked for.  Every source contributes all of its components,
+ * so a packed half multiply (two 16-bit halves) is evaluated whole.
+ */
+static uint64_t
+ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp)
+{
+   nir_const_value src[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS];
+   nir_const_value *srcs[NIR_ALU_MAX_INPUTS], dest[NIR_MAX_VEC_COMPONENTS];
+   unsigned bit_size = 0, i, j;
+
+   memset(src, 0, sizeof(src));
+   memset(dest, 0, sizeof(dest));
+   if (!nir_alu_type_get_type_size(nir_op_infos[alu->op].output_type))
+      bit_size = alu->def.bit_size;
+   for (i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
+      nir_def *s = alu->src[i].src.ssa;
+
+      if (bit_size == 0 &&
+          !nir_alu_type_get_type_size(nir_op_infos[alu->op].input_types[i]))
+         bit_size = s->bit_size;
+      for (j = 0; j < s->num_components; j++)
+         src[i][j] = cv_make(ev_def_component(e, s, alu->src[i].swizzle[j]),
+                             s->bit_size);
+      srcs[i] = src[i];
+   }
+   if (e->bad)
+      return 0;
+
+   /* The typed operations know their own sizes; Mesa's default is 32. */
+   if (bit_size == 0)
+      bit_size = 32;
+
+   nir_eval_const_opcode(alu->op, dest, NULL, alu->def.num_components,
+                         bit_size, srcs, 0);
+   return cv_get(dest[comp], alu->def.bit_size);
 }
 
 /*
@@ -337,6 +382,19 @@ ev_def_component(struct ev *e, nir_def *d, unsigned comp)
       if (i->intrinsic == nir_intrinsic_load_local_invocation_id)
          return comp == 0 ? e->lane : 0;
    }
+
+   if (instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+
+      /*
+       * A one-component instruction goes through the cache of ev_def; only a
+       * packed one (a vector) is evaluated per component, and those are few.
+       */
+      if (alu->def.num_components == 1)
+         return ev_def(e, d);
+      return ev_alu_component(e, alu, comp);
+   }
+
    return ev_def(e, d);
 }
 
@@ -376,31 +434,8 @@ ev_def_uncached(struct ev *e, nir_def *d)
    case nir_instr_type_load_const:
       return cv_get(nir_instr_as_load_const(instr)->value[0], d->bit_size);
 
-   case nir_instr_type_alu: {
-      nir_alu_instr *alu = nir_instr_as_alu(instr);
-      nir_const_value src[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS];
-      nir_const_value *srcs[NIR_ALU_MAX_INPUTS], dest[NIR_MAX_VEC_COMPONENTS];
-      unsigned bit_size = 0, i;
-
-      memset(src, 0, sizeof(src));
-      memset(dest, 0, sizeof(dest));
-      if (!nir_alu_type_get_type_size(nir_op_infos[alu->op].output_type))
-         bit_size = alu->def.bit_size;
-      for (i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
-         nir_def *s = alu->src[i].src.ssa;
-
-         if (bit_size == 0 &&
-             !nir_alu_type_get_type_size(nir_op_infos[alu->op].input_types[i]))
-            bit_size = s->bit_size;
-         src[i][0] = cv_make(ev_def_component(e, s, alu->src[i].swizzle[0]),
-                             s->bit_size);
-         srcs[i] = src[i];
-      }
-      if (e->bad)
-         return 0;
-      nir_eval_const_opcode(alu->op, dest, NULL, 1, bit_size, srcs, 0);
-      return cv_get(dest[0], d->bit_size);
-   }
+   case nir_instr_type_alu:
+      return ev_alu_component(e, nir_instr_as_alu(instr), 0);
 
    default:
       e->bad = true;

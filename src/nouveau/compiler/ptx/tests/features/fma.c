@@ -129,7 +129,7 @@ test_fma(void)
            "the instruction fma is supported for f32 and f64 only");
    refused("fma.rn.f16 is refused", ralloc_asprintf(ctx, fmt,
            "fma.rn.f16 %r4, %r1, %r2, %r3;"), "k",
-           "does not name the type of its operands");
+           "the instruction fma is supported for f32 and f64 only");
    refused("fma with three operands is refused", ralloc_asprintf(ctx, fmt,
            "fma.rn.f32 %r4, %r1, %r2;"), "k", "takes 4 operands");
    refused("mad.rz.f32 is refused", ralloc_asprintf(ctx, fmt,

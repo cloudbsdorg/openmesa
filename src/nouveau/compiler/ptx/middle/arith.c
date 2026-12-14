@@ -341,6 +341,35 @@ propagate_address_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       ptx_nir_set_reg_space(ctx, insn->operands[0].name, space);
 }
 
+/*
+ * mul.rn.f16x2: the two halves of each operand multiply as the two halves of
+ * the result (NAK's HMUL2).  The ISA's rounding mode is .rn, the only one
+ * this compiler builds.
+ */
+static bool
+lower_mul_f16x2(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                const struct ptx_nir_ty *ty)
+{
+   nir_def *a, *b, *ua, *ub, *packed;
+
+   if (!ptx_nir_has_modifier(insn, "rn")) {
+      ptx_nir_fail(ctx, insn->line, "mul.rn.f16x2 needs the rounding mode .rn");
+      return false;
+   }
+
+   a = ptx_nir_operand_value(ctx, &insn->operands[1], ty, insn);
+   b = ptx_nir_operand_value(ctx, &insn->operands[2], ty, insn);
+   if (!a || !b)
+      return false;
+
+   /* The register is the packed pattern: unpack, multiply, pack back. */
+   ua = nir_unpack_32_2x16(&ctx->b, a);
+   ub = nir_unpack_32_2x16(&ctx->b, b);
+   packed = nir_pack_32_2x16(&ctx->b, nir_fmul(&ctx->b, ua, ub));
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, packed,
+                               insn->line);
+}
+
 /* The arithmetic of the module: add, sub, mul, mad, fma, div and rem. */
 bool
 ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -354,6 +383,31 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    if (!check_arith(ctx, insn, op, &ty))
       return false;
+
+   if (ty.type == PTX_TYPE_BF16) {
+      ptx_nir_fail(ctx, insn->line, "the scalar bf16 form of %s is not "
+                            "supported by this compiler: convert the operand "
+                            "with cvt to f32 and use the f32 form",
+                   insn->opcode);
+      return false;
+   }
+   if (ty.type == PTX_TYPE_F16X2) {
+      if (strcmp(insn->opcode, "mul")) {
+         ptx_nir_fail(ctx, insn->line, "%s.rn.f16x2 is not supported by this "
+                               "compiler: only mul.rn.f16x2 is; use %s.rn.f32 "
+                               "if the half rounding is not required",
+                      insn->opcode, insn->opcode);
+         return false;
+      }
+      return lower_mul_f16x2(ctx, insn, &ty);
+   }
+   if (ty.type == PTX_TYPE_BF16X2) {
+      ptx_nir_fail(ctx, insn->line, "%s.rn.bf16x2 is not supported by this "
+                            "compiler: convert the bf16 halves to f32 and use "
+                            "%s.rn.f32 if the bf16 rounding is not required",
+                   insn->opcode, insn->opcode);
+      return false;
+   }
 
    /*
     * The result has the width of the register it goes into: a widening

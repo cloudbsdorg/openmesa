@@ -198,6 +198,25 @@ static nir_def *
 convert_value(struct ptx_nir_ctx *ctx, nir_def *value,
               const struct ptx_nir_ty *src, const struct ptx_nir_ty *dst)
 {
+   /*
+    * A bf16 is a float whose NIR value is its bits.  Every conversion that
+    * touches one goes through f32: bf2f reads it, f2bf writes it (both round
+    * to nearest even), and the other endpoint converts as usual.
+    */
+   if (src->type == PTX_TYPE_BF16 || dst->type == PTX_TYPE_BF16) {
+      const struct ptx_nir_ty f32 = { 32, true, true, PTX_TYPE_F32 };
+
+      if (src->type == PTX_TYPE_BF16)
+         value = nir_bf2f(&ctx->b, value);
+      else
+         value = convert_value(ctx, value, src, &f32);
+
+      if (dst->type == PTX_TYPE_BF16)
+         return nir_f2bf(&ctx->b, value);
+
+      return convert_value(ctx, value, &f32, dst);
+   }
+
    if (src->is_float && dst->is_float)
       return nir_f2fN(&ctx->b, value, dst->bits);
    if (src->is_float && dst->is_signed)
@@ -250,6 +269,13 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    if (!have_src)
       src = dst;
+
+   if (dst.type == PTX_TYPE_F16X2 || dst.type == PTX_TYPE_BF16X2 ||
+       src.type == PTX_TYPE_F16X2 || src.type == PTX_TYPE_BF16X2) {
+      ptx_nir_fail(ctx, insn->line, "the packed half conversion of cvt is not "
+                            "supported yet: convert the halves one by one");
+      return false;
+   }
 
    /* rzi rounds to an integer: for an integer result f2i does it, no more. */
    if (dst.is_float && ptx_nir_has_modifier(insn, "rzi")) {

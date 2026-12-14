@@ -78,6 +78,26 @@ ptx_nir_ty_of_ptx_type(enum ptx_type type, struct ptx_nir_ty *ty)
       ty->bits = 64;
       ty->is_signed = true;
       break;
+   case PTX_TYPE_F16:
+      ty->bits = 16;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
+   case PTX_TYPE_F16X2:
+      ty->bits = 32;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
+   case PTX_TYPE_BF16:
+      ty->bits = 16;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
+   case PTX_TYPE_BF16X2:
+      ty->bits = 32;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
    case PTX_TYPE_F32:
       ty->bits = 32;
       ty->is_float = true;
@@ -128,8 +148,20 @@ ptx_nir_glsl_type_of_access(const struct ptx_nir_ty *ty)
    case 8:
       return glsl_uint8_t_type();
    case 16:
+      /*
+       * A .f16 register holds a half; a .bf16 register holds the bits of one
+       * (NIR's bf2f and f2bf read and write uint16 bits).
+       */
+      if (ty->type == PTX_TYPE_F16)
+         return glsl_float16_t_type();
       return glsl_uint16_t_type();
    case 32:
+      /*
+       * A packed half register holds two halves as one 32-bit pattern; the
+       * packed multiply unpacks it, so the variable holds the bits.
+       */
+      if (ty->type == PTX_TYPE_F16X2 || ty->type == PTX_TYPE_BF16X2)
+         return glsl_uint_type();
       if (ty->is_float)
          return glsl_float_type();
       return ty->is_signed ? glsl_int_type() : glsl_uint_type();
