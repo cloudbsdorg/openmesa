@@ -612,6 +612,70 @@ check(rc == 0 and "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32" in
       out.decode(errors="replace"),
       "the dry run reports the integer mma form", err[:200])
 
+# A call of our libdevice: the module declares it .extern, the libdevice
+# (a PTX module, compiled from lib/cuda-native/libdevice) defines it.
+LIB_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_min "
+            "(.param .b32 __nv_min_param_0, .param .b32 __nv_min_param_1);\n"
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+            "\tmov.b32 %r1, 5;\n\tmov.b32 %r2, 7;\n\t{\n"
+            "\t.param .b32 param0;\n\t.param .b32 param1;\n"
+            "\t.param .b32 retval0;\n"
+            "\tst.param.b32 [param1], %r2;\n\tst.param.b32 [param0], %r1;\n"
+            "\tcall.uni (retval0), __nv_min, (param0, param1);\n"
+            "\tld.param.b32 %r3, [retval0];\n\t}\n"
+            "\tst.global.b32 [%rd1], %r3;\n\tret;\n}\n")
+LIB = os.path.join(data, "libdevice", "min.ptx")
+rc, out, err = run(["--sm", "120"], LIB_CALL)
+check(rc == 1 and "has no body" in err,
+      "a libdevice call without the libdevice is refused", err[:200])
+rc, out, err = run(["--sm", "120", "--libdevice", LIB], LIB_CALL)
+check(rc == 0 and out.startswith(b"NVPTXIMG 1"),
+      "the libdevice call resolves against our libdevice", err[:200])
+rc, out, err = run(["--sm", "120", "--dry", "--libdevice", LIB], LIB_CALL)
+check(rc == 0 and "not in the module or the libdevice" not in err,
+      "the dry run finds the call in the libdevice", err[:200])
+rc, out, err = run(["--sm", "120", "--dry", "--libdevice", LIB],
+                   LIB_CALL.replace("__nv_min", "__nv_nope"))
+check(rc == 0 and
+      "warning: the call of __nv_nope is not in the module or the libdevice"
+      in err and "1 call cannot be linked" in err,
+      "the dry run names a call the libdevice does not define, once",
+      err[:200])
+
+# The declarations a linked function names are copied with it.
+LIB_TAB = os.path.join(data, "libdevice", "tab.ptx")
+TAB_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_tab "
+            "(.param .b32 __nv_tab_param_0);\n"
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+            "\tmov.b32 %r1, 5;\n\t{\n\t.param .b32 param0;\n"
+            "\t.param .b32 retval0;\n"
+            "\tst.param.b32 [param0], %r1;\n"
+            "\tcall.uni (retval0), __nv_tab, (param0);\n"
+            "\tld.param.b32 %r2, [retval0];\n\t}\n"
+            "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB], TAB_CALL)
+check(rc == 1 and "initializer of tab" in err,
+      "the declarations of a linked function are copied with it", err[:200])
+
+# The dry run follows the calls of the linked functions, once each.
+LIB_CALLS = os.path.join(data, "libdevice", "calls.ptx")
+A_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_a "
+          "(.param .b32 __nv_a_param_0);\n"
+          ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+          "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+          "\tmov.b32 %r1, 5;\n\t{\n\t.param .b32 param0;\n"
+          "\t.param .b32 retval0;\n"
+          "\tst.param.b32 [param0], %r1;\n"
+          "\tcall.uni (retval0), __nv_a, (param0);\n"
+          "\tld.param.b32 %r2, [retval0];\n\t}\n"
+          "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry", "--libdevice", LIB_CALLS], A_CALL)
+check(rc == 0 and err.count("the call of __nv_b") == 1,
+      "the dry run follows the calls of the linked functions, once",
+      err[:200])
+
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.
 rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)

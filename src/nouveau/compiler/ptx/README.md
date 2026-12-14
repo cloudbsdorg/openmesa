@@ -431,6 +431,17 @@ still be refused (a load that names no state space, a type the builder has no
 value for), and the dry run does not build, so it does not find those.  A
 compiler run finds the first of them.
 
+`--libdevice <file>` links the module against our libdevice: the file is our
+libdevice (`lib/cuda-native/libdevice` of nvidia-gb10-freebsd) compiled to
+PTX by the SDK's clang (`-x cuda --cuda-device-only -S`), and the functions
+the module's calls reach are copied into it and inlined by the callgraph; the
+declarations those functions name are copied too, and one with an initializer
+(the `.const` tables of the libdevice) is still refused by the layout.  With
+`--dry` the calls that neither the module nor the libdevice defines are
+reported as warnings on standard error, so the survey says which calls cannot
+be linked; the survey does not walk the libdevice's own forms (they are the
+libdevice's, not the kernel's) and its exit status stays 0.
+
 The build and the dry run ask one lookup, `ptx_nir_find_lowering`, so the two
 cannot disagree about which opcode the builder lowers.
 

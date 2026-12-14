@@ -46,6 +46,26 @@ the report is one JSON object (schema version 1,
 .Pa nvptx-compile.dry.schema.json ) .
 A dry run builds nothing, so it answers for a module the compiler would
 refuse, and it does not check the PTX target against the device.
+.It Fl Fl libdevice Ar file
+Link the module against our libdevice, a PTX module compiled from the source
+tree
+.Pa lib/cuda-native/libdevice
+of
+.Pa nvidia-gb10-freebsd :
+the functions the module's calls reach are copied into it and inlined.
+The declarations those functions name are copied too; one with an initializer
+is still refused by the layout.
+The file is made from the source with the SDK's clang, for example
+.Bd -literal -offset indent
+clang++ -x cuda --cuda-path=<sdk> --cuda-gpu-arch=sm_120 \\
+    --cuda-device-only -S -O3 -nocudalib -o libdevice.ptx \\
+    <source>/lib/cuda-native/libdevice/libdevice.cu
+.Ed
+With
+.Fl Fl dry
+the calls that neither the module nor the libdevice defines are reported as
+warnings on standard error, and the exit status stays 0: the report is the
+answer.
 .It Fl Fl help
 Print the usage and exit.
 .El

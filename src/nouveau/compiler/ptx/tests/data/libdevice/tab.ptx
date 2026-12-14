@@ -1,0 +1,21 @@
+//
+// A libdevice whose function reads a .const table: the table's declaration
+// has to be copied with the function, and the layout then refuses the
+// initializer (the documented limit).
+//
+.version 9.0
+.target sm_120
+.address_size 64
+.const .align 4 .b32 tab[2] = { 1, 2 };
+.visible .func  (.param .b32 func_retval0) __nv_tab(
+	.param .b32 __nv_tab_param_0
+)
+{
+	.reg .b32 %r<4>;
+
+	ld.param.b32 %r1, [__nv_tab_param_0];
+	ld.const.b32 %r2, [tab+4];
+	add.s32 %r3, %r1, %r2;
+	st.param.b32 [func_retval0], %r3;
+	ret;
+}

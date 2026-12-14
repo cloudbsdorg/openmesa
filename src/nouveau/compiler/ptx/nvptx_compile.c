@@ -57,14 +57,19 @@ usage(FILE *f)
 {
    fprintf(f,
            "usage: nvptx-compile --sm <major*10+minor> [--json] [--dry]\n"
+           "                     [--libdevice <ptx>]\n"
            "       nvptx-compile --help\n"
            "Reads PTX on standard input.  Writes the code of every kernel on\n"
            "standard output (NVPTXIMG 1, see nvptx-compile(1)), or with --json\n"
            "the description of the kernels (schema version %d) without the\n"
            "code.  With --dry the module is read and the instruction forms it\n"
            "uses are reported (schema version %d with --json) and no code is\n"
-           "written.  Exit status 0 is success, 1 a refusal (the diagnostic is\n"
-           "on standard error), 2 a wrong command line.\n",
+           "written.  --libdevice names our libdevice as a PTX module: the\n"
+           "functions the module calls are copied into it (and inlined); with\n"
+           "--dry the calls that are neither in the module nor in the libdevice\n"
+           "are reported on standard error.  Exit status 0 is success, 1 a\n"
+           "refusal (the diagnostic is on standard error), 2 a wrong command\n"
+           "line.\n",
            NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION);
 }
 
@@ -353,13 +358,15 @@ warps_of_sm(unsigned sm)
 
 /* The command line: 0 to go on, else the exit status (the usage is shown). */
 static int
-parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry)
+parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
+           const char **libdevice)
 {
    bool have_sm = false;
    int i;
 
    *json = false;
    *dry = false;
+   *libdevice = NULL;
    for (i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
          usage(stdout);
@@ -368,6 +375,8 @@ parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry)
          *json = true;
       } else if (!strcmp(argv[i], "--dry")) {
          *dry = true;
+      } else if (!strcmp(argv[i], "--libdevice") && i + 1 < argc) {
+         *libdevice = argv[++i];
       } else if (!strcmp(argv[i], "--sm") && i + 1 < argc) {
          if (!parse_sm(argv[++i], sm)) {
             fprintf(stderr, "nvptx-compile: '%s' is not an SM number\n",
@@ -410,20 +419,94 @@ compile_module(void *ctx, const struct ptx_module *m,
    return rc;
 }
 
-int
-main(int argc, char **argv)
+/* Read the libdevice module of a file; 0, or the refusal's status. */
+static int
+read_libdevice(void *ctx, const char *path, struct ptx_module **lib,
+               char **text, size_t *len, struct ptx_diag *diag)
 {
-   unsigned sm = 0, warps, i, nk = 0;
-   bool json, dry;
-   char *text = NULL, why[256];
-   size_t len = 0;
-   void *ctx;
-   struct ptx_module *m;
-   struct ptx_diag diag;
+   FILE *f = fopen(path, "r");
+   int rc = 0;
+
+   *lib = NULL;
+   if (!f)
+      return refuse("cannot read the libdevice %s: %s", path,
+                    strerror(errno));
+   if (!read_all(f, text, len))
+      rc = refuse("cannot read the libdevice %s: %s", path, strerror(errno));
+   fclose(f);
+   if (!rc) {
+      *lib = ptx_parse(ctx, *text, *len, diag);
+      if (!*lib)
+         rc = refuse("the libdevice %s: %u:%u: %s", path, diag->line,
+                     diag->col, diag->msg);
+   }
+   return rc;
+}
+
+/* Name the calls neither the module nor the libdevice defines, for --dry. */
+static void
+report_unresolved(void *ctx, const struct ptx_module *m,
+                  const struct ptx_module *lib)
+{
+   const char **names;
+   unsigned n, i;
+
+   names = ptx_nir_unresolved_calls(ctx, m, lib, &n);
+   for (i = 0; i < n; i++)
+      fprintf(stderr, "nvptx-compile: warning: the call of %s is not in the "
+              "module or the libdevice\n", names[i]);
+   if (n)
+      fprintf(stderr, "nvptx-compile: warning: %u call%s cannot be linked\n",
+              n, n == 1 ? "" : "s");
+}
+
+/* Compile every kernel of the module and write the answer. */
+static int
+compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
+            unsigned warps)
+{
    struct nv_device_info dev;
    struct nak_compiler *nak;
    struct kernel *k;
-   int rc = parse_args(argc, argv, &sm, &json, &dry);
+   unsigned nk = 0, i;
+   int rc;
+
+   memset(&dev, 0, sizeof(dev));
+   dev.sm = sm;
+   dev.max_warps_per_mp = warps;
+   nak = nak_compiler_create(&dev);
+   k = rzalloc_array(ctx, struct kernel, m->nfuncs ? m->nfuncs : 1);
+
+   rc = compile_module(ctx, m, nak, sm, k, &nk);
+   if (!rc) {
+      if (json)
+         write_json(stdout, sm, k, nk);
+      else
+         write_image(stdout, k, nk);
+      if (fflush(stdout) != 0)
+         rc = refuse("cannot write the answer: %s", strerror(errno));
+   }
+
+   for (i = 0; i < nk; i++) {
+      if (k[i].bin)
+         nak_shader_bin_destroy(k[i].bin);
+   }
+   nak_compiler_destroy(nak);
+   return rc;
+}
+
+int
+main(int argc, char **argv)
+{
+   unsigned sm = 0, warps;
+   bool json, dry;
+   const char *libdevice;
+   char *text = NULL, *libtext = NULL, why[256];
+   size_t len = 0, liblen = 0;
+   void *ctx;
+   struct ptx_module *m, *lib = NULL;
+   struct ptx_diag diag;
+   int rc = parse_args(argc, argv, &sm, &json, &dry, &libdevice);
 
    if (rc)
       return rc < 0 ? 0 : rc;
@@ -453,40 +536,29 @@ main(int argc, char **argv)
    m = ptx_parse(ctx, text, len, &diag);
    if (!m)
       rc = refuse("%u:%u: %s", diag.line, diag.col, diag.msg);
-   else if (dry) {
+
+   if (!rc && libdevice)
+      rc = read_libdevice(ctx, libdevice, &lib, &libtext, &liblen, &diag);
+
+   if (!rc && dry) {
       /*
        * The dry run builds nothing: it reports the instruction forms the
-       * module uses and which of them the builder has no lowering for.
+       * module uses and which of them the builder has no lowering for.  With
+       * the libdevice, the calls it does not resolve are named first.
        */
+      if (lib)
+         report_unresolved(ctx, m, lib);
       rc = dry_run(ctx, m, sm, json);
-   } else if (!target_runs_on(m, sm, why, sizeof(why)))
+   } else if (!rc && !target_runs_on(m, sm, why, sizeof(why)))
       rc = refuse("%s", why);
-   else {
-      memset(&dev, 0, sizeof(dev));
-      dev.sm = sm;
-      dev.max_warps_per_mp = warps;
-      nak = nak_compiler_create(&dev);
-      k = rzalloc_array(ctx, struct kernel, m->nfuncs ? m->nfuncs : 1);
-
-      rc = compile_module(ctx, m, nak, sm, k, &nk);
-      if (!rc) {
-         if (json)
-            write_json(stdout, sm, k, nk);
-         else
-            write_image(stdout, k, nk);
-         if (fflush(stdout) != 0)
-            rc = refuse("cannot write the answer: %s", strerror(errno));
-      }
-
-      for (i = 0; i < nk; i++) {
-         if (k[i].bin)
-            nak_shader_bin_destroy(k[i].bin);
-      }
-      nak_compiler_destroy(nak);
-   }
+   else if (!rc && lib && !ptx_nir_link_module(ctx, m, lib, &diag))
+      rc = refuse("%s", diag.msg);
+   else if (!rc)
+      rc = compile_all(ctx, m, sm, json, warps);
 
    ralloc_free(ctx);
    glsl_type_singleton_decref();
    free(text);
+   free(libtext);
    return rc;
 }

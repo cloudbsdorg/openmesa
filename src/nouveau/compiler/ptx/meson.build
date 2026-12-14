@@ -41,6 +41,7 @@ libnvptx_nir = static_library(
     'middle/dot.c',
     'middle/flow.c',
     'middle/layout.c',
+    'middle/link.c',
     'middle/matrix.c',
     'middle/lower.c',
     'middle/mem.c',

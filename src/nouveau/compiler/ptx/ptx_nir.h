@@ -136,6 +136,23 @@ ptx_to_nak_nir(void *mem_ctx, const struct ptx_module *module,
                const struct nir_shader_compiler_options *options,
                struct ptx_nir_out *out, struct ptx_diag *diag);
 
+/*
+ * Link a module against our libdevice (a PTX module): the functions its
+ * calls reach, and the declarations they name, are copied into it, so the
+ * callgraph inlines them.
+ */
+bool
+ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
+                    const struct ptx_module *lib, struct ptx_diag *diag);
+
+/*
+ * The calls of a module that neither it nor the libdevice defines, in the
+ * order they are read.
+ */
+const char **
+ptx_nir_unresolved_calls(void *mem_ctx, const struct ptx_module *m,
+                         const struct ptx_module *lib, unsigned *count);
+
 #ifdef __cplusplus
 }
 #endif

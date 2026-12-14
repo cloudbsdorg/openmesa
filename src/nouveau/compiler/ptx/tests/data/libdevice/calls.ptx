@@ -1,0 +1,30 @@
+//
+// A libdevice whose function calls a function neither module defines: the
+// dry run has to follow the copied function's calls and name it once.
+//
+.version 9.0
+.target sm_120
+.address_size 64
+.extern .func  (.param .b32 func_retval0) __nv_b(
+	.param .b32 __nv_b_param_0
+);
+.visible .func  (.param .b32 func_retval0) __nv_a(
+	.param .b32 __nv_a_param_0
+)
+{
+	.reg .b32 %r<6>;
+
+	ld.param.b32 %r1, [__nv_a_param_0];
+	{
+	.param .b32 param0;
+	.param .b32 retval0;
+	st.param.b32 [param0], %r1;
+	call.uni (retval0), __nv_b, (param0);
+	ld.param.b32 %r2, [retval0];
+	st.param.b32 [param0], %r2;
+	call.uni (retval0), __nv_b, (param0);
+	ld.param.b32 %r3, [retval0];
+	}
+	st.param.b32 [func_retval0], %r3;
+	ret;
+}
