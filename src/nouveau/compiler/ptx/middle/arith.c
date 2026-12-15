@@ -413,34 +413,72 @@ check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 }
 
 /*
+ * CloudBSD fork: the sum or the difference of two facts is a fact.  It is
+ * read before the destination is written: the write clears the fact of the
+ * register, and the destination may be one of the sources.
+ */
+static bool
+sum_fact(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+         const struct ptx_nir_ty *dst_ty, uint64_t *value)
+{
+   bool is_add = !strcmp(insn->opcode, "add");
+   bool is_sub = !strcmp(insn->opcode, "sub");
+   uint64_t a, b;
+
+   if (dst_ty->is_float || dst_ty->bits != 64 || (!is_add && !is_sub) ||
+       ptx_nir_has_modifier(insn, "wide"))
+      return false;
+
+   if (!ptx_nir_known_value(ctx, &insn->operands[1], &a) ||
+       !ptx_nir_known_value(ctx, &insn->operands[2], &b))
+      return false;
+
+   *value = is_add ? a + b : a - b;
+   return true;
+}
+
+/*
  * CloudBSD fork: an address plus or minus an offset is still an address of
  * the same state space, so an add or a sub of a 64-bit integer keeps the
  * space of an operand that names one.  Any other arithmetic makes it
- * unknown.
+ * unknown.  The space is read before the destination is written, which
+ * clears it: the destination may be one of the sources.
  */
-static void
-propagate_address_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                        const struct ptx_nir_ty *dst_ty)
+static enum ptx_nir_space
+sum_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+          const struct ptx_nir_ty *dst_ty)
 {
    bool is_add = !strcmp(insn->opcode, "add");
    bool is_sub = !strcmp(insn->opcode, "sub");
    enum ptx_nir_space space;
-   uint64_t a, b;
 
    if (dst_ty->is_float || dst_ty->bits != 64 || (!is_add && !is_sub))
-      return;
-
-   /* The sum of two facts is a fact (the sources are read after the write). */
-   if (ptx_nir_known_value(ctx, &insn->operands[1], &a) &&
-       ptx_nir_known_value(ctx, &insn->operands[2], &b))
-      ptx_nir_set_reg_known(ctx, insn->operands[0].name, is_add ? a + b : a - b);
+      return PTX_NIR_NSPACES;
 
    space = ptx_nir_operand_space(ctx, &insn->operands[1]);
    if (space == PTX_NIR_NSPACES && is_add)
       space = ptx_nir_operand_space(ctx, &insn->operands[2]);
 
+   return space;
+}
+
+/* Write the result into its register; a sum of addresses keeps what it knew. */
+static bool
+store_sum(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+          const struct ptx_nir_ty *dst_ty, nir_def *r)
+{
+   enum ptx_nir_space space = sum_space(ctx, insn, dst_ty);
+   uint64_t value = 0;
+   bool known = sum_fact(ctx, insn, dst_ty, &value);
+
+   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line))
+      return false;
+
    if (space != PTX_NIR_NSPACES)
       ptx_nir_set_reg_space(ctx, insn->operands[0].name, space);
+   if (known)
+      ptx_nir_set_reg_known(ctx, insn->operands[0].name, value);
+   return true;
 }
 
 /*
@@ -552,11 +590,7 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       r = mad_result(ctx, insn, op, &ty, &dst_ty, a, b, c);
    }
 
-   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line))
-      return false;
-
-   propagate_address_space(ctx, insn, &dst_ty);
-   return true;
+   return store_sum(ctx, insn, &dst_ty, r);
 }
 
 /*

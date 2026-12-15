@@ -15,6 +15,8 @@
  *   PTX_CBUF_NCTAID   %nctaid.x, .y and .z, three 32-bit values
  *   PTX_CBUF_NTID     %ntid.x, .y and .z, three 32-bit values; read only by
  *                     a kernel that does not name its block with .reqntid
+ *   PTX_CBUF_PRINTF   the 64-bit address of the printf buffer, set by a launch
+ *                     of a kernel that calls vprintf (see Device printf below)
  *   PTX_CBUF_PARAMS   the parameters of the kernel, laid out by
  *                     ptx_param_layout (each at its alignment, from offset
  *                     zero)
@@ -63,11 +65,14 @@ extern "C" {
  *
  *   PTX_PRINTF_OFF_VERSION   u32 PTX_PRINTF_VERSION, written by the launch
  *   PTX_PRINTF_OFF_CAPACITY  u32 the bytes of the records area, set by the
- *                            launch (a multiple of PTX_PRINTF_RECORD_ALIGN)
+ *                            launch (a multiple of PTX_PRINTF_RECORD_ALIGN,
+ *                            at most PTX_PRINTF_MAX_CAPACITY)
  *   PTX_PRINTF_OFF_WRITE     u32 the bytes of records the kernels reserved,
  *                            advanced atomically, and only while it is below
  *                            the capacity: it passes the capacity by the
  *                            records in flight at most, so it cannot wrap
+ *                            while the capacity is at most
+ *                            PTX_PRINTF_MAX_CAPACITY (the launch clamps it)
  *   PTX_PRINTF_OFF_DROPPED   u32 the count of records that did not fit
  *   PTX_PRINTF_RECORDS       the records, one after the other
  *
@@ -94,6 +99,9 @@ extern "C" {
 #define PTX_PRINTF_OFF_DROPPED 12
 #define PTX_PRINTF_RECORDS 16
 #define PTX_PRINTF_RECORD_HEADER 8
+#define PTX_PRINTF_OFF_FORMAT_ID 4 /* in a record, after its size */
+#define PTX_PRINTF_TABLE_WORD 4    /* the count and the lengths of the table */
+#define PTX_PRINTF_MAX_CAPACITY 0x80000000u
 #define PTX_PRINTF_SLOT_BYTES 8
 #define PTX_PRINTF_RECORD_ALIGN 8
 #define PTX_PRINTF_MAX_ARGS 32

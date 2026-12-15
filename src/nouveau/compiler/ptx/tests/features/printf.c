@@ -16,6 +16,9 @@
 
 #define MAX_TEST_STRING 64
 
+/* The size of the table of facts of the builder (ptx_nir_facts.h). */
+#define PTX_NIR_MAX_FACTS_FOR_TEST 256u
+
 static const char vprintf_decl[] =
    ".extern .func (.param .b32 func_retval0) vprintf\n"
    "(\n\t.param .b64 vprintf_param_0,\n\t.param .b64 vprintf_param_1\n);\n";
@@ -69,13 +72,13 @@ table_entry(const struct ptx_nir_out *o, unsigned n, char *out, unsigned max)
  * format into %rd3 (a cvta of the object).
  */
 static char *
-printf_kernel(void *ctx, const char *objects, const char *fill,
-              const char *pre, const char *set)
+printf_kernel_mid(void *ctx, const char *objects, const char *fill,
+                  const char *pre, const char *set, const char *mid)
 {
    return ralloc_asprintf(
       ctx, "%s%s"
            ".visible .entry k(.param .u64 p)\n{\n"
-           "\t.local .align 8 .b8 __local_depot0[64];\n"
+           "\t.local .align 8 .b8 __local_depot0[4096];\n"
            "\t.reg .b64 %%SP;\n\t.reg .b64 %%SPL;\n\t.reg .b32 %%r<8>;\n"
            "\t.reg .b64 %%rd<8>;\n\t.reg .pred %%p<2>;\n"
            "\tmov.b64 %%SPL, __local_depot0;\n\tcvta.local.u64 %%SP, %%SPL;\n"
@@ -84,10 +87,17 @@ printf_kernel(void *ctx, const char *objects, const char *fill,
            "\t.param .b32 retval0;\n"
            "\tadd.u64 %%rd1, %%SP, 0;\n\tst.param.b64 [param1], %%rd1;\n"
            "%s"
-           "\tst.param.b64 [param0], %%rd3;\n"
+           "\tst.param.b64 [param0], %%rd3;\n%s"
            "\tcall.uni (retval0), vprintf, (param0, param1);\n"
            "\tld.param.b32 %%r7, [retval0+0];\n\t}\n\tret;\n}\n",
-      vprintf_decl, objects, fill, pre, set);
+      vprintf_decl, objects, fill, pre, set, mid);
+}
+
+static char *
+printf_kernel(void *ctx, const char *objects, const char *fill,
+              const char *pre, const char *set)
+{
+   return printf_kernel_mid(ctx, objects, fill, pre, set, "");
 }
 
 static const char set_fmt0[] =
@@ -273,10 +283,66 @@ test_string_argument(void)
    ralloc_free(ctx);
 }
 
+/*
+ * What a fact survives and what forgets it: the format is stored in the
+ * first parameter, then something happens, then vprintf.
+ */
+static void
+test_forgetting(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   char *o1 = ralloc_asprintf(ctx, "%s%s", string_object(ctx, "fmt0", "v=%d\n"),
+                              string_object(ctx, "fmt1", "w=%d\n"));
+   const char *fill = "\tmov.u32 %r1, 5;\n\tst.b32 [%SP], %r1;\n";
+   static const char unknown_address[] =
+      "\tld.param.u64 %rd5, [p];\n\tadd.u64 %rd5, %SP, %rd5;\n"
+      "\tst.b32 [%rd5], %r1;\n";
+   char *body;
+   char *stores = ralloc_strdup(ctx, "");
+   unsigned i;
+
+   /* The positive controls: what the refusals below change, unchanged. */
+   body = printf_kernel_mid(ctx, o1, fill, "", set_fmt0,
+                            "\tst.b32 [%SP+4], %r1;\n");
+   check(lower_full(ctx, body, "k", NULL, &diag) != NULL,
+         "a store to another known address keeps the format", "%s", diag.msg);
+   body = printf_kernel(ctx, o1, fill, "",
+                        "\tmov.b64 %rd2, fmt0;\n\tcvta.global.u64 %rd3, %rd2;\n"
+                        "\tadd.u64 %rd3, %rd3, 0;\n");
+   check(lower_full(ctx, body, "k", NULL, &diag) != NULL,
+         "an address plus an offset into itself stays a fact", "%s", diag.msg);
+
+   body = printf_kernel_mid(ctx, o1, fill, "", set_fmt0, unknown_address);
+   refused("a store at an address that is not a fact forgets the format", body,
+           "k", "the format of vprintf is not a constant string");
+
+   body = printf_kernel_mid(ctx, o1, fill, "", set_fmt0,
+                            "\tst.param.b32 [param0], %r1;\n");
+   refused("a store over the format forgets it", body, "k",
+           "the format of vprintf is not a constant string");
+
+   /* The table of facts is capped: it forgets all once it is full. */
+   ralloc_asprintf_append(&stores, "\tmov.b64 %%rd6, 1;\n");
+   for (i = 0; i < PTX_NIR_MAX_FACTS_FOR_TEST / 2; i++)
+      ralloc_asprintf_append(&stores, "\tst.b64 [%%SP+%u], %%rd6;\n", 16 + 8 * i);
+   body = printf_kernel_mid(ctx, o1, fill, "", set_fmt0, stores);
+   check(lower_full(ctx, body, "k", NULL, &diag) != NULL,
+         "fewer stores than the table of facts holds keep the format", "%s",
+         diag.msg);
+   for (; i <= PTX_NIR_MAX_FACTS_FOR_TEST + 1; i++)
+      ralloc_asprintf_append(&stores, "\tst.b64 [%%SP+%u], %%rd6;\n", 16 + 8 * i);
+   body = printf_kernel_mid(ctx, o1, fill, "", set_fmt0, stores);
+   refused("more stores than the table of facts holds forget the format",
+           body, "k", "the format of vprintf is not a constant string");
+   ralloc_free(ctx);
+}
+
 static void
 test_refusals(void)
 {
    void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
    char *o0 = string_object(ctx, "fmt0", "v=%d\n");
    char *o1 = ralloc_asprintf(ctx, "%s%s", o0,
                               string_object(ctx, "fmt1", "w=%d\n"));
@@ -324,7 +390,7 @@ test_refusals(void)
            "the conversion %q of the format");
 
    {
-      char many[PTX_PRINTF_MAX_ARGS * 2 + 3] = "";
+      char many[PTX_PRINTF_MAX_ARGS * 2 + 3] = "", limit_msg[64];
       unsigned i;
       char *big = ralloc_size(ctx, PTX_PRINTF_MAX_FORMAT_BYTES + 8);
 
@@ -332,14 +398,22 @@ test_refusals(void)
          strcat(many, "%d");
       body = printf_kernel(ctx, string_object(ctx, "fmt0", many), "", "",
                            set_fmt0);
+      snprintf(limit_msg, sizeof(limit_msg), "more than %u conversions",
+               PTX_PRINTF_MAX_ARGS);
       refused("a format of more conversions than a record holds is refused",
-              body, "k", "more than 32 conversions");
+              body, "k", limit_msg);
 
-      memset(big, 'a', PTX_PRINTF_MAX_FORMAT_BYTES + 4);
-      big[PTX_PRINTF_MAX_FORMAT_BYTES + 4] = '\0';
+      memset(big, 'a', PTX_PRINTF_MAX_FORMAT_BYTES + 1);
+      big[PTX_PRINTF_MAX_FORMAT_BYTES] = '\0';
       body = printf_kernel(ctx, string_object(ctx, "fmt0", big), "", "",
                            set_fmt0);
-      refused("a format over the limit is refused", body, "k",
+      check(lower_full(ctx, body, "k", NULL, &diag) != NULL,
+            "a format of exactly the limit lowers", "%s", diag.msg);
+      big[PTX_PRINTF_MAX_FORMAT_BYTES] = 'a';
+      big[PTX_PRINTF_MAX_FORMAT_BYTES + 1] = '\0';
+      body = printf_kernel(ctx, string_object(ctx, "fmt0", big), "", "",
+                           set_fmt0);
+      refused("a format of one byte over the limit is refused", body, "k",
               "the format of vprintf is not a constant string");
    }
    ralloc_free(ctx);
@@ -382,6 +456,7 @@ test_contract(void)
 void
 run_printf(void)
 {
+   test_forgetting();
    test_contract();
    test_one_record();
    test_two_calls();

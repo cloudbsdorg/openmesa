@@ -22,10 +22,10 @@
 
 #include "ptx_nir_facts.h"
 
+#include <assert.h>
 #include <string.h>
 
 #define PRINTF_ERR_BYTES 160
-#define PRINTF_ENTRY_HEADER 4u /* the u32 length before the bytes of an entry */
 
 /* The calls the compiler lowers itself. */
 bool
@@ -55,7 +55,7 @@ intern(struct ptx_nir_ctx *ctx, const char *text, unsigned len, unsigned line,
 
    if (!t) {
       t = rzalloc(ctx->mem_ctx, struct ptx_nir_printf);
-      t->bytes = PRINTF_ENTRY_HEADER;
+      t->bytes = PTX_PRINTF_TABLE_WORD;
       ctx->printf_table = t;
    }
 
@@ -76,7 +76,7 @@ intern(struct ptx_nir_ctx *ctx, const char *text, unsigned len, unsigned line,
                          t->n + 1);
    t->entries[t->n].text = ralloc_memdup(ctx->mem_ctx, text, len);
    t->entries[t->n].len = len;
-   t->bytes += PRINTF_ENTRY_HEADER + len;
+   t->bytes += PTX_PRINTF_TABLE_WORD + len;
    *id = t->n++;
    return true;
 }
@@ -192,7 +192,8 @@ emit_record(struct ptx_nir_ctx *ctx, unsigned format_id, unsigned nargs,
                               nir_u2u64(b, old));
 
       store_u32(ctx, nir_imm_int(b, size), rec);
-      store_u32(ctx, nir_imm_int(b, format_id), nir_iadd_imm(b, rec, 4));
+      store_u32(ctx, nir_imm_int(b, format_id),
+               nir_iadd_imm(b, rec, PTX_PRINTF_OFF_FORMAT_ID));
       for (i = 0; i < nargs; i++)
          store_u64(ctx, slots[i],
                    nir_iadd_imm(b, rec, PTX_PRINTF_RECORD_HEADER +
@@ -407,16 +408,18 @@ ptx_nir_printf_report(struct ptx_nir_ctx *ctx)
 
    data = ralloc_size(ctx->mem_ctx, t->bytes);
    p = data;
-   memcpy(p, &(uint32_t){ t->n }, sizeof(uint32_t));
-   p += sizeof(uint32_t);
+   memcpy(p, &(uint32_t){ t->n }, PTX_PRINTF_TABLE_WORD);
+   p += PTX_PRINTF_TABLE_WORD;
    for (i = 0; i < t->n; i++) {
-      memcpy(p, &(uint32_t){ t->entries[i].len }, sizeof(uint32_t));
-      p += sizeof(uint32_t);
+      memcpy(p, &(uint32_t){ t->entries[i].len }, PTX_PRINTF_TABLE_WORD);
+      p += PTX_PRINTF_TABLE_WORD;
       memcpy(p, t->entries[i].text, t->entries[i].len);
       p += t->entries[i].len;
    }
 
+   /* The bytes are counted where they are written: one place says the size. */
+   assert((unsigned)(p - data) == t->bytes);
    ctx->out->printf_entries = t->n;
-   ctx->out->printf_bytes = t->bytes;
+   ctx->out->printf_bytes = (unsigned)(p - data);
    ctx->out->printf_data = data;
 }

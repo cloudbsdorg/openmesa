@@ -27,6 +27,13 @@
 
 #include "ptx_nir_private.h"
 
+/*
+ * The most values the builder keeps for the local memory.  A fact only has
+ * to live from the stores that set up a call to the call; past the limit the
+ * builder forgets them all (it stays sound: a use that needs one is refused).
+ */
+#define PTX_NIR_MAX_FACTS 256u
+
 /* The value of an operand: an integer, the address of an object, or a fact. */
 bool
 ptx_nir_known_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,

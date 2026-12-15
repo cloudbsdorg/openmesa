@@ -162,6 +162,9 @@ ptx_nir_facts_store(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr_op,
    if (!value_op || !ptx_nir_known_value(ctx, value_op, &value))
       return;
 
+   if (f->nslots == PTX_NIR_MAX_FACTS)
+      f->nslots = 0;
+
    f->slots = reralloc(ctx->mem_ctx, f->slots, struct ptx_nir_slot_fact,
                        f->nslots + 1);
    f->slots[f->nslots++] = (struct ptx_nir_slot_fact){
