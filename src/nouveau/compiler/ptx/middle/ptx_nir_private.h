@@ -399,6 +399,9 @@ PTX_NIR_LOWER_DECL(ptx_nir_lower_count);
 PTX_NIR_LOWER_DECL(ptx_nir_lower_abs);
 PTX_NIR_LOWER_DECL(ptx_nir_lower_copysign);
 
+/* sqrt (sqrt.c). */
+PTX_NIR_LOWER_DECL(ptx_nir_lower_sqrt);
+
 bool
 ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 

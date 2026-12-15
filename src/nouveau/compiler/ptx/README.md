@@ -64,6 +64,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/call.c` | the inlining of a call |
 | `middle/layout.c` | the layout of the state spaces |
 | `middle/callgraph.c` | the walk of the calls and the layout of a module |
+| `middle/sqrt.c` | sqrt.rn, .rz, .rm, .rp and .approx of f32 and f64, from fused multiply-adds |
 | `middle/div.c` | div.rn.f32 from fused multiply-adds |
 | `middle/lower.c` | ptx_nir_lower: the lowering for NAK |
 | `chips/ptx_chips.h` | the SM registry: the row, the family and the lookup |
@@ -211,6 +212,11 @@ The builder turns the tree of a module into NIR.  The model:
   `copysign d, a, b` puts the sign bit of `a` on the value of `b`, as the
   ISA words it.  All five are exact, bit for bit, and any other type or
   modifier is refused;
+- `sqrt` takes `.rn`, `.rz`, `.rm` and `.rp` (IEEE, correctly rounded in the
+  mode, for f32 and f64) and `.approx` (f32 only, NAK's hardware root); `.ftz`
+  is a form of f32 and flushes a denormal operand.  The rounded roots are
+  built from fused multiply-adds (`middle/sqrt.c` says how), and the result
+  does not depend on how good the hardware's first approximation is;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is

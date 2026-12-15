@@ -39,6 +39,7 @@ main(void)
    run_matrix();
    run_trap();
    run_bitops();
+   run_sqrt();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

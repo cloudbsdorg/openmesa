@@ -107,6 +107,33 @@ nir_def *
 ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
                    void *data);
 
+/* The IEEE rounding modes of the PTX instructions that name one. */
+enum ptx_nir_round {
+   PTX_NIR_ROUND_RN, /* to nearest, ties to even */
+   PTX_NIR_ROUND_RZ, /* toward zero */
+   PTX_NIR_ROUND_RM, /* toward minus infinity */
+   PTX_NIR_ROUND_RP, /* toward plus infinity */
+};
+
+/*
+ * The approximation of the square root of x that sqrt starts from (x is a
+ * normal positive float): the result is any value within a few ulps, even
+ * a few percent, of the root; the rounded root does not depend on it.
+ */
+typedef nir_def *(*ptx_sqrt_fn)(nir_builder *b, nir_def *x, void *data);
+
+/*
+ * sqrt as NIR: the IEEE square root of x (the bits of an f32 or f64, as
+ * bits says), correctly rounded as rnd says, for every input: zeros,
+ * denormals, infinities and NaN included.  A negative operand gives NaN.
+ * approx makes the first approximation of the root; NULL takes nir_fsqrt.
+ * The builder uses it for sqrt.rn, .rz, .rm and .rp, and the test runs it
+ * with an approximation that is exact, high and low.
+ */
+nir_def *
+ptx_nir_sqrt(nir_builder *b, nir_def *x, unsigned bits, enum ptx_nir_round rnd,
+             ptx_sqrt_fn approx, void *data);
+
 /*
  * Lower the NIR of the builder so that NAK can take it: the memory spaces
  * become explicit memory operations (global, shared, scratch and constant

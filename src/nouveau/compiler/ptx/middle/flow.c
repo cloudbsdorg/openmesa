@@ -138,6 +138,7 @@ static const struct {
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "popc", "clz", "brev" }, ptx_nir_lower_count },
+   { { "sqrt" }, ptx_nir_lower_sqrt },
    { { "abs" }, ptx_nir_lower_abs },
    { { "copysign" }, ptx_nir_lower_copysign },
    { { "trap", "brkpt" }, lower_trap },
