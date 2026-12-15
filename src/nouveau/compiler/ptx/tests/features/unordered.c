@@ -16,10 +16,13 @@
 
 #include "features_test.h"
 
+#include <stdlib.h>
+
 #define NVALS 3
 
 /* The operand values: the index of NaN is the last. */
 static const double vals[NVALS] = { 1.0, 2.0, NAN };
+#define NAN_INDEX (NVALS - 1)
 
 /* The bits of the values in each float type. */
 static const uint64_t f16_bits[NVALS] = { 0x3c00, 0x4000, 0x7e00 };
@@ -28,16 +31,16 @@ static const uint64_t f64_bits[NVALS] = {
    0x3ff0000000000000ull, 0x4000000000000000ull, 0x7ff8000000000000ull,
 };
 
-/* A float type of PTX: its name, the width of a move and the bits. */
+/* A float type of PTX: its name, the move that loads it and the bits. */
 struct float_ty {
-   const char *name, *decl, *mov;
+   const char *name, *mov;
    const uint64_t *bits;
 };
 
 static const struct float_ty float_tys[] = {
-   { "f16", ".b16", "b16", f16_bits },
-   { "f32", ".b32", "b32", f32_bits },
-   { "f64", ".b64", "b64", f64_bits },
+   { "f16", "b16", f16_bits },
+   { "f32", "b32", f32_bits },
+   { "f64", "b64", f64_bits },
 };
 
 /* The result the ISA gives for a comparison of two values. */
@@ -62,7 +65,9 @@ reference(const char *cmp, double a, double b)
       return a <= b;
    if (!strcmp(cmp, "gtu"))
       return a > b;
-   return a >= b; /* geu */
+   if (!strcmp(cmp, "geu"))
+      return a >= b;
+   abort(); /* the table of the test names a comparison the reference lacks */
 }
 
 static void
@@ -72,6 +77,8 @@ test_unordered(void)
       "equ", "neu", "ltu", "leu", "gtu", "geu", "num", "nan",
    };
    unsigned shown = 0, bad = 0, n = 0, t, c, i, j;
+
+   check(isnan(vals[NAN_INDEX]), "the last operand value is the NaN", "");
 
    for (t = 0; t < ARRAY_SIZE(float_tys); t++) {
       const struct float_ty *ty = &float_tys[t];
@@ -113,8 +120,14 @@ test_refused(void)
    static const struct ptx_refusal cases[] = {
       { "an unordered comparison of integers is refused",
         "setp.gtu.s32 %p1, %r1, %r2;", "needs a float type" },
+      { "an unordered and an ordered comparison together are refused",
+        "setp.lt.equ.f32 %p1, %f1, %f2;", "names two comparisons" },
+      { "two unordered comparisons together are refused",
+        "setp.equ.neu.f32 %p1, %f1, %f2;", "names two comparisons" },
+      { "an unknown modifier beside an unordered comparison is refused",
+        "setp.equ.gtz.f32 %p1, %f1, %f2;", "comparison gtz does not exist" },
       { "a comparison that does not exist is still refused",
-        "setp.gtz.f32 %p1, %f1, %f2;", "does not exist" },
+        "setp.gtz.f32 %p1, %f1, %f2;", "comparison gtz does not exist" },
    };
 
    refused_insns(cases, ARRAY_SIZE(cases));

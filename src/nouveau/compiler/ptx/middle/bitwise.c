@@ -24,10 +24,113 @@ static const struct ptx_nir_op ptx_nir_cmps[] = {
    { "hs", 0, 0, nir_op_uge, false, false },
 };
 
-/* The comparisons of PTX the builder does not build yet (the unordered ones). */
-static const char *const ptx_nir_unordered_cmps[] = {
-   "equ", "neu", "ltu", "leu", "gtu", "geu", "num", "nan",
+/*
+ * The unordered comparisons of PTX, which are true when an operand is NaN
+ * (num and nan test for NaN).  NIR has an unordered form of each.
+ */
+struct ptx_nir_unordered {
+   const char *name;
+   nir_op op; /* the NIR operation, or 0 for num and nan */
+   bool swap; /* the operands are exchanged */
+   bool test_nan; /* num and nan: the test is for a NaN operand */
+   bool want_nan; /* nan holds when an operand is NaN, num when neither is */
 };
+
+static const struct ptx_nir_unordered ptx_nir_unordered_cmps[] = {
+   { "equ", nir_op_fequ, false, false, false },
+   { "neu", nir_op_fneu, false, false, false },
+   { "ltu", nir_op_fltu, false, false, false },
+   { "leu", nir_op_fgeu, true, false, false },
+   { "gtu", nir_op_fltu, true, false, false },
+   { "geu", nir_op_fgeu, false, false, false },
+   { "num", 0, false, true, false },
+   { "nan", 0, false, true, true },
+};
+
+/* The unordered comparison a setp names, or NULL. */
+static const struct ptx_nir_unordered *
+setp_unordered(const struct ptx_insn *insn)
+{
+   unsigned i, j;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      for (j = 0; j < ARRAY_SIZE(ptx_nir_unordered_cmps); j++) {
+         if (!strcmp(insn->modifiers[i], ptx_nir_unordered_cmps[j].name))
+            return &ptx_nir_unordered_cmps[j];
+      }
+   }
+
+   return NULL;
+}
+
+/* Does a setp name an unordered comparison and one more, ordered or not? */
+static bool
+names_two_comparisons(const struct ptx_insn *insn)
+{
+   unsigned i, j, n = 0;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      bool cmp = ptx_nir_op_of_name(ptx_nir_cmps, ARRAY_SIZE(ptx_nir_cmps),
+                                    insn->modifiers[i]) != NULL;
+
+      for (j = 0; j < ARRAY_SIZE(ptx_nir_unordered_cmps); j++)
+         cmp |= !strcmp(insn->modifiers[i], ptx_nir_unordered_cmps[j].name);
+      n += cmp;
+   }
+
+   return n > 1;
+}
+
+/*
+ * The first modifier of a setp that is no comparison and no type, or NULL:
+ * next to an unordered comparison it is the comparison that does not exist.
+ */
+static const char *
+setp_stray_modifier(const struct ptx_insn *insn)
+{
+   unsigned i, j;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      const char *mod = insn->modifiers[i];
+      struct ptx_nir_ty ty;
+      bool known = ptx_nir_ty_of_modifier(mod, &ty) ||
+                   ptx_nir_op_of_name(ptx_nir_cmps, ARRAY_SIZE(ptx_nir_cmps),
+                                      mod) != NULL;
+
+      for (j = 0; j < ARRAY_SIZE(ptx_nir_unordered_cmps); j++)
+         known |= !strcmp(mod, ptx_nir_unordered_cmps[j].name);
+      if (!known)
+         return mod;
+   }
+
+   return NULL;
+}
+
+/* The result of an unordered comparison of two floats. */
+static nir_def *
+unordered_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_unordered *cmp,
+                 nir_def *a, nir_def *b)
+{
+   nir_builder *bld = &ctx->b;
+   uint32_t saved = bld->fp_math_ctrl;
+   nir_def *r;
+
+   /* The value of a comparison with NaN must not change under a pass of NIR. */
+   bld->fp_math_ctrl |= nir_fp_exact;
+   if (cmp->test_nan) {
+      nir_def *a_nan = nir_fneu(bld, a, a);
+      nir_def *b_nan = nir_fneu(bld, b, b);
+
+      r = nir_ior(bld, a_nan, b_nan);
+      if (!cmp->want_nan)
+         r = nir_inot(bld, r);
+   } else {
+      r = nir_build_alu2(bld, cmp->op, cmp->swap ? b : a, cmp->swap ? a : b);
+   }
+   bld->fp_math_ctrl = saved;
+
+   return r;
+}
 
 /*
  * and, or, xor, not, shl and shr.  The shifts follow the ISA: a shift count
@@ -124,14 +227,13 @@ compare_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
  * The comparison a setp names.  One of the modifiers names the comparison
  * and another one names the type.  A modifier that names neither is a name
  * the builder does not know: it is the comparison the instruction should
- * have named, and it is reported as one that is not supported yet when PTX
- * has it and as one that does not exist when PTX does not.
+ * have named, and it does not exist.
  */
 static const struct ptx_nir_op *
 setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    const char *unknown = NULL;
-   unsigned i, j;
+   unsigned i;
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *mod = insn->modifiers[i];
@@ -152,14 +254,6 @@ setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return NULL;
    }
 
-   for (j = 0; j < ARRAY_SIZE(ptx_nir_unordered_cmps); j++) {
-      if (!strcmp(unknown, ptx_nir_unordered_cmps[j])) {
-         ptx_nir_fail(ctx, insn->line, "the comparison %s is not supported yet",
-                      unknown);
-         return NULL;
-      }
-   }
-
    ptx_nir_fail(ctx, insn->line, "the comparison %s does not exist", unknown);
    return NULL;
 }
@@ -170,13 +264,34 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_ty ty;
    const struct ptx_nir_op *op;
+   const struct ptx_nir_unordered *unordered;
    nir_def *a, *b, *r;
 
    if (!ptx_nir_check_form(ctx, insn, 3, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
 
-   op = setp_comparison(ctx, insn);
-   if (!op)
+   unordered = setp_unordered(insn);
+   if (unordered && !ty.is_float) {
+      ptx_nir_fail(ctx, insn->line, "the comparison %s needs a float type: an "
+                   "integer is never NaN, use the ordered comparison",
+                   unordered->name);
+      return false;
+   }
+
+   if (unordered && setp_stray_modifier(insn)) {
+      ptx_nir_fail(ctx, insn->line, "the comparison %s does not exist",
+                   setp_stray_modifier(insn));
+      return false;
+   }
+
+   if (unordered && names_two_comparisons(insn)) {
+      ptx_nir_fail(ctx, insn->line, "the instruction setp names two comparisons "
+                   "(%s and another one): it names one", unordered->name);
+      return false;
+   }
+
+   op = unordered ? NULL : setp_comparison(ctx, insn);
+   if (!unordered && !op)
       return false;
 
    a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
@@ -184,7 +299,10 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!a || !b)
       return false;
 
-   r = compare_result(ctx, op, &ty, a, b, insn->line);
+   if (unordered)
+      r = unordered_result(ctx, unordered, a, b);
+   else
+      r = compare_result(ctx, op, &ty, a, b, insn->line);
    if (!r)
       return false;
 

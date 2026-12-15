@@ -185,7 +185,7 @@ static const struct err_case err_cases[] = {
    { "ld.global.u32 %r1, %rd1;", "the instruction ld does not read an address" },
    { "st.global.u32 %rd1, %r1;", "the instruction st does not write an address" },
    { "setp.lo.f32 %p1, %f1, %f2;", "the comparison lo does not exist for floats" },
-   { "setp.equ.f32 %p1, %f1, %f2;", "the comparison equ is not supported yet" },
+   { "setp.equ.s32 %p1, %r1, %r2;", "the comparison equ needs a float type: an integer is never NaN, use the ordered comparison" },
 };
 
 /* Operations and modifiers the builder cannot honour are refused. */
