@@ -94,7 +94,10 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 - the initializers: ".const .b8 k[4] = {0, 1, 2, 3}" keeps its values, in the
   order of the source, one operand each; a scalar ".global .u32 x = 5" is one
   value, and an empty "= {}" is kept as an initializer with no values.  The
-  builder refuses a declaration that has one, until it can emit the values;
+  builder keeps the values of a `.const` or a `.global` object as constant
+  data (see "Constant data" below), stores those of a `.local` object at the
+  start of its function, and refuses any other initializer, or one it cannot
+  represent, with a message that names the object;
 - the bodies: the declarations, the labels, the nested scopes (kept in the
   tree, because a declaration of PTX lives in the scope it was made in) and
   the instructions with their guard, their modifiers and their operands.  A
@@ -402,6 +405,21 @@ shader holds more than one kernel) take the line of the kernel from the
 module.  The checks that are about one statement are made by the builder,
 which knows the line of the statement: a store to the parameter space is
 refused there, with the line of the store.
+
+Constant data: the values of the initialized `.const` and `.global` objects
+are the bytes of one array, the const arena, whose offsets are the addresses
+of the objects (`mov.b64 %rd, table` is the offset; `cvta.const` and
+`cvta.global` keep it).  A read is a read of the constant buffer
+`PTX_CBUF_CONST_INDEX` (1) of `ptx_launch.h`, up to 65536 bytes.  A short
+initializer zero fills the elements it leaves out (the ISA, as clang writes
+a string without its last zero); a value must fit its element, an integer is refused in a float table
+(write the bits as `0f` or `0d`) and the address of an object is not a value
+yet.  The object is read only: a store to it is refused, an initialized
+`.global` table included.  `nvptx-compile` writes the bytes after the code of
+each kernel in an image of version 2 (`NVPTXIMG 2`; an image with no table
+stays version 1) and reports `const_bytes`; the launch must bind them.  A
+`.local` initializer is a store of every element at the start of the function
+that declares it.
 
 The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c
 and the parameters of the kernel, laid out as its `.param` list says, at 0x20

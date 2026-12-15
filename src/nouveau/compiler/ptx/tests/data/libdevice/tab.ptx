@@ -1,7 +1,7 @@
 //
 // A libdevice whose function reads a .const table: the table's declaration
-// has to be copied with the function, and the layout then refuses the
-// initializer (the documented limit).
+// has to be copied with the function, and the build keeps its values as
+// constant data.
 //
 .version 9.0
 .target sm_120

@@ -31,6 +31,7 @@ main(void)
    run_bitfield();
    run_rcp();
    run_mem();
+   run_constdata();
    run_vote();
    run_brx();
    run_video();

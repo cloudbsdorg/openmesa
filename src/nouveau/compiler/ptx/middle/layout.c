@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_launch.h"
 
 /*
  * The size and the alignment of an object of the module, in bytes.  The
@@ -50,6 +51,69 @@ take_room(struct ptx_nir_arena *arena, uint64_t size, unsigned align)
 }
 
 /*
+ * CloudBSD fork: the state space an object lives in.  False when the
+ * declaration holds no object here (a register, a .const or .global object
+ * without values) or is refused (ctx->failed): only .const, .global and
+ * .local objects take an initializer (the PTX ISA).  The .const and .global
+ * ones are constant data (constdata.c); the .local ones are stored at the
+ * start of their function.
+ */
+static bool
+decl_space(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
+           enum ptx_nir_space *space)
+{
+   if (decl->has_init && decl->space != PTX_SPACE_CONST &&
+       decl->space != PTX_SPACE_GLOBAL && decl->space != PTX_SPACE_LOCAL) {
+      ptx_nir_fail(ctx, line, "initializer of %s: only .const, .global and "
+                   ".local objects take an initializer", decl->name);
+      return false;
+   }
+
+   switch (decl->space) {
+   case PTX_SPACE_CONST:
+   case PTX_SPACE_GLOBAL:
+      /* An object without values holds no data here. */
+      *space = PTX_NIR_CONST;
+      return decl->has_init;
+   case PTX_SPACE_SHARED:
+      *space = PTX_NIR_SHARED;
+      return true;
+   case PTX_SPACE_LOCAL:
+   case PTX_SPACE_PARAM:
+      *space = PTX_NIR_LOCAL;
+      return true;
+   default:
+      /* The other spaces hold no object. */
+      return false;
+   }
+}
+
+/*
+ * CloudBSD fork: the values of the initializer of an object: the bytes of
+ * its room in the constant data, or (for a .local object) a check now, so
+ * that a refusal has the line of the declaration.
+ */
+static bool
+keep_initializer(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                 unsigned line, const struct ptx_nir_symbol *sym, uint64_t size,
+                 enum ptx_nir_space space)
+{
+   if (space == PTX_NIR_CONST) {
+      return ptx_nir_const_reserve(ctx, line, ctx->arenas[space].used) &&
+             ptx_nir_encode_init(ctx, decl, line, ctx->const_data + sym->offset,
+                                 size);
+   }
+
+   if (decl->has_init && decl->space == PTX_SPACE_LOCAL) {
+      uint8_t *probe = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
+
+      return ptx_nir_encode_init(ctx, decl, line, probe, size);
+   }
+
+   return true;
+}
+
+/*
  * The declaration of an object: it takes room in its space and is known by
  * its name in the scope it is given, the one of the module or the one of the
  * block of a function that declares it.
@@ -69,29 +133,8 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
    unsigned align = 1;
    bool dynamic = false;
 
-   /*
-    * The initializer of a declaration is kept by the parser and printed back,
-    * but the builder does not emit its values yet: a build of a module that
-    * has one is refused rather than made with an object that holds zero.
-    */
-   if (decl->has_init) {
-      ptx_nir_fail(ctx, line, "initializer of %s: not supported yet; the "
-                            "module cannot be compiled", decl->name);
-      return false;
-   }
-
-   switch (decl->space) {
-   case PTX_SPACE_SHARED:
-      space = PTX_NIR_SHARED;
-      break;
-   case PTX_SPACE_LOCAL:
-   case PTX_SPACE_PARAM:
-      space = PTX_NIR_LOCAL;
-      break;
-   default:
-      /* The other spaces hold no object. */
-      return true;
-   }
+   if (!decl_space(ctx, decl, line, &space))
+      return !ctx->failed;
 
    if (decl->unsized && decl->space == PTX_SPACE_SHARED) {
       struct ptx_nir_ty ty;
@@ -142,6 +185,9 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
    } else {
       sym->offset = take_room(&ctx->arenas[space], size, align);
    }
+   if (!keep_initializer(ctx, decl, line, sym, size, space))
+      return false;
+
    _mesa_hash_table_insert(scope->symbols, decl->name, sym);
    ptx_nir_remember_decl(ctx, decl->name, line);
 
@@ -290,6 +336,7 @@ const char *const ptx_nir_space_names[PTX_NIR_NSPACES] = {
    [PTX_NIR_GLOBAL] = "global",
    [PTX_NIR_SHARED] = "shared",
    [PTX_NIR_LOCAL] = "local",
+   [PTX_NIR_CONST] = "const",
 };
 
 /*
@@ -303,7 +350,10 @@ ptx_nir_check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
    unsigned s;
 
    for (s = 0; s < PTX_NIR_NSPACES; s++) {
-      if (s == PTX_NIR_GLOBAL || ctx->arenas[s].used <= PTX_NIR_MAX_SPACE_BYTES)
+      uint64_t limit = s == PTX_NIR_CONST ? PTX_CBUF_CONST_MAX_BYTES
+                                          : PTX_NIR_MAX_SPACE_BYTES;
+
+      if (s == PTX_NIR_GLOBAL || ctx->arenas[s].used <= limit)
          continue;
 
       ptx_nir_fail(ctx, line, "the %s space of %llu bytes is too large for %s %s: "
@@ -311,7 +361,7 @@ ptx_nir_check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
                    (unsigned long long)ctx->arenas[s].used,
                    !owner ? "the" : owner->is_entry ? "the kernel" : "the function",
                    owner ? owner->name : "module",
-                   (unsigned long long)PTX_NIR_MAX_SPACE_BYTES);
+                   (unsigned long long)limit);
       return false;
    }
 

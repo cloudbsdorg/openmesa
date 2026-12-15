@@ -34,6 +34,8 @@ extern const char test_header[46];
 struct ev {
    uint32_t in[8]; /* the words of constant buffer 0 the NIR reads */
    unsigned lane;
+   const uint8_t *cdata; /* the constant data of the shader */
+   unsigned csize;
    bool bad;
    /* The values computed so far: the NIR is a graph, not a tree. */
    const nir_def *key[1024];
@@ -136,6 +138,9 @@ run_rcp(void);
 
 void
 run_mem(void);
+
+void
+run_constdata(void);
 
 void
 run_vote(void);

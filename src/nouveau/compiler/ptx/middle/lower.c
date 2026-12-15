@@ -155,6 +155,7 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    if (!deref || !nir_deref_mode_is_one_of(deref, nir_var_mem_ssbo |
                                                      nir_var_mem_global |
                                                      nir_var_mem_shared |
+                                                     nir_var_mem_constant |
                                                      nir_var_shader_temp))
       return false;
 
@@ -199,6 +200,16 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
          nir_store_scratch(b, intr->src[1].ssa, off, .align_mul = bytes,
                            .align_offset = 0, .write_mask = 1);
       }
+      break;
+
+   case nir_var_mem_constant:
+      if (!is_load) {
+         lower_fail(ctx, 0, "a store to the constant data is not supported");
+         return false;
+      }
+      res = nir_ldc_nv(b, 1, bits, nir_imm_int(b, PTX_CBUF_CONST_INDEX), off,
+                       .access = ACCESS_CAN_REORDER, .align_mul = bytes,
+                       .align_offset = 0);
       break;
 
    case nir_var_mem_ssbo:
@@ -322,6 +333,7 @@ deref_left(nir_shader *shader)
                 nir_deref_mode_is_one_of(nir_instr_as_deref(instr),
                                          nir_var_mem_ssbo | nir_var_mem_global |
                                             nir_var_mem_shared |
+                                            nir_var_mem_constant |
                                             nir_var_shader_temp))
                return true;
          }
@@ -384,6 +396,7 @@ ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
    nir_foreach_variable_with_modes_safe(var, shader,
                                         nir_var_mem_ssbo | nir_var_mem_global |
                                            nir_var_mem_shared |
+                                           nir_var_mem_constant |
                                            nir_var_shader_temp) {
       exec_node_remove(&var->node);
    }

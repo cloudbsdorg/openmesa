@@ -75,6 +75,7 @@ struct ptx_nir_out {
    bool dynamic_shared;            /* the kernel has "extern .shared" arrays */
    unsigned dynamic_shared_offset; /* where they start (= shared_size) */
    unsigned dynamic_shared_align;  /* their alignment, 1 when there are none */
+   unsigned const_bytes;           /* the constant data (ptx_launch.h) */
 };
 
 struct nir_shader *

@@ -8,6 +8,7 @@
  */
 
 #include "features_test.h"
+#include "ptx_launch.h"
 
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d);
@@ -210,6 +211,10 @@ eval_stored(void *ctx, const char *body, const char *entry,
 
    s = lower_full(ctx, body, entry, NULL, diag);
    st = s ? find_intr(s, nir_intrinsic_store_global, 0) : NULL;
+   if (s) {
+      e.cdata = s->constant_data;
+      e.csize = s->constant_data_size;
+   }
    if (!st) {
       if (!diag->msg[0])
          snprintf(diag->msg, sizeof(diag->msg),
@@ -421,6 +426,22 @@ ev_def_component(struct ev *e, nir_def *d, unsigned comp)
    return ev_def(e, d);
 }
 
+/* The value of the constant data at an offset: little endian. */
+static uint64_t
+ev_const_read(struct ev *e, uint64_t offset, unsigned bits)
+{
+   uint64_t v = 0;
+   unsigned i, bytes = bits / 8;
+
+   if (offset + bytes > e->csize) {
+      e->bad = true;
+      return 0;
+   }
+   for (i = 0; i < bytes; i++)
+      v |= (uint64_t)e->cdata[offset + i] << (8 * i);
+   return v;
+}
+
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d)
 {
@@ -444,6 +465,10 @@ ev_def_uncached(struct ev *e, nir_def *d)
           nir_src_is_const(i->src[1]) &&
           nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
          return e->in[nir_src_as_uint(i->src[1]) / 4];
+      if (i->intrinsic == nir_intrinsic_ldc_nv &&
+          nir_src_is_const(i->src[0]) &&
+          nir_src_as_uint(i->src[0]) == PTX_CBUF_CONST_INDEX)
+         return ev_const_read(e, ev_def(e, i->src[1].ssa), i->def.bit_size);
       e->bad = true;
       return 0;
    }

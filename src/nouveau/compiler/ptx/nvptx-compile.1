@@ -53,8 +53,8 @@ tree
 of
 .Pa nvidia-gb10-freebsd :
 the functions the module's calls reach are copied into it and inlined.
-The declarations those functions name are copied too; one with an initializer
-is still refused by the layout.
+The declarations those functions name are copied too, and a table with an
+initializer is compiled as constant data.
 The file is made from the source with the SDK's clang, for example
 .Bd -literal -offset indent
 clang++ -x cuda --cuda-path=<sdk> --cuda-gpu-arch=sm_120 \\
@@ -79,6 +79,18 @@ entry <name> <code_bytes> <gprs> <shared_bytes> <local_bytes>\en
 end\en
 .Ed
 .Pp
+A module with initialized
+.Li .const
+or
+.Li .global
+objects is answered as
+.Li NVPTXIMG 2 :
+each entry line ends with
+.Va const_bytes ,
+and that many bytes of constant data follow the code and a newline.
+The launch binds them as constant buffer 1 (ptx_launch.h); a reader of
+version 1 refuses the image, so that no table is run unbound.
+.Pp
 .Va name
 is the name of the kernel in the PTX.
 .Va gprs
@@ -95,7 +107,7 @@ With
 .Fl Fl json
 the answer is one JSON object with
 .Va schema_version
-(2),
+(3),
 .Va sm ,
 .Va abi
 and
@@ -107,6 +119,7 @@ Each kernel has
 .Va shared_bytes ,
 .Va local_bytes ,
 .Va param_bytes ,
+.Va const_bytes ,
 .Va dynamic_shared
 (whether the kernel has
 .Li extern .shared

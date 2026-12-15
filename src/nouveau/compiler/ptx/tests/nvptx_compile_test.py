@@ -177,7 +177,7 @@ for f, kernels in corpus:
         check(local >= lo, "%s/%s local bytes cover %d" % (f, name, lo), local)
     rc, js, err = run(["--sm", "120", "--json"], read(f))
     doc = json.loads(js) if rc == 0 else {}
-    check(doc.get("schema_version") == 2 and doc.get("sm") == 120,
+    check(doc.get("schema_version") == 3 and doc.get("sm") == 120,
           "%s --json has the schema version and the sm" % f, js[:80])
     schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
     check(validate(doc, schema) is None, "%s --json follows its schema" % f,
@@ -432,7 +432,7 @@ refused("a parameter without bytes", ["--sm", "120"],
 schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
 good_doc = json.loads(run(["--sm", "120", "--json"], read("vector_add.ptx"))[1])
 check(validate(good_doc, schema) is None, "the schema takes a real document")
-good_doc["schema_version"] = 3
+good_doc["schema_version"] = 4
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
 
@@ -624,14 +624,32 @@ dry_initializer("the dry run reports the vsub4 form", "\t.reg .b32 %r<5>;\n",
                 "vsub4.u32.u32.u32 %r1, %r2, %r3, %r4;", "vsub4.u32.u32.u32", True)
 dry_initializer("the dry run reports the trap form", "", "trap;", "trap", True)
 
-# A build refuses a declaration with an initializer, because the builder
-# cannot emit its values yet; the dry run above only reads the tree.
+# A build keeps the values of an initializer: the image is version 2, the
+# entry line ends with the bytes of the constant data and the data follows
+# the code (ptx_launch.h); the report says how many bytes there are.
 INIT = (HEADER + ".const .align 1 .b8 kv[4] = {1, 2, 3, 4};\n"
         ".visible .entry k()\n{\n\tret;\n}\n")
 rc, out, err = run(["--sm", "120"], INIT)
-check(rc == 1 and "initializer of kv: not supported yet" in err and
-      "remove the initializer" not in err,
-      "a build refuses an initializer and says why", err[:200])
+head = out.split(b"\n", 2)
+fields = head[1].decode(errors="replace").split(" ") if len(head) > 2 else []
+check(rc == 0 and head[0] == b"NVPTXIMG 2" and len(fields) == 7 and
+      fields[6] == "4",
+      "a build with a table writes image version 2 and the size of the data",
+      (rc, out[:60], err[:200]))
+check(rc == 0 and out.find(b"\n\x01\x02\x03\x04\n") > 0,
+      "the image carries the bytes of the table after the code", out[:60])
+rc, js, err = run(["--sm", "120", "--json"], INIT)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc["kernels"][0]["const_bytes"] == 4 and
+      doc["abi"]["const_cbuf_index"] == 1 and
+      validate(doc, schema) is None,
+      "--json reports the constant data and follows the schema", js[:200])
+rc, out, err = run(["--sm", "120"], INIT.replace("{1, 2, 3, 4}", "{1, 2, 3, 4, 5}"))
+check(rc == 1 and "the array holds" in err,
+      "a build refuses more values than elements and says why", err[:200])
+rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tret;\n}\n")
+check(rc == 0 and out.startswith(b"NVPTXIMG 1\n"),
+      "a build with no table stays image version 1", out[:20])
 
 BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
        "\tbrx.idx %r1, $L_brx_0;\n"
@@ -763,8 +781,9 @@ TAB_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_tab "
             "\tld.param.b32 %r2, [retval0];\n\t}\n"
             "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
 rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB], TAB_CALL)
-check(rc == 1 and "initializer of tab" in err,
-      "the declarations of a linked function are copied with it", err[:200])
+check(rc == 0 and out.startswith(b"NVPTXIMG 2"),
+      "the declarations of a linked function are copied with it and its "
+      "table is compiled", err[:200])
 
 # The dry run follows the calls of the linked functions, once each.
 LIB_CALLS = os.path.join(data, "libdevice", "calls.ptx")
