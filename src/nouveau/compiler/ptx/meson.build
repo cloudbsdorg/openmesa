@@ -37,6 +37,7 @@ libnvptx_nir = static_library(
     'middle/build.c',
     'middle/call.c',
     'middle/constdata.c',
+    'middle/cvt.c',
     'middle/callgraph.c',
     'middle/div.c',
     'middle/dot.c',

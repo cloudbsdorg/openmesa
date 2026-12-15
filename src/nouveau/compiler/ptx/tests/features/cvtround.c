@@ -223,19 +223,23 @@ has_op(nir_shader *s, nir_op op)
 static void
 test_no_nak_gaps(void)
 {
-   static const struct cvt_dir *const dirs[] = {
-      &f32_to_bf16, &f16_to_bf16, &bf16_to_f16, &bf16_to_s32, &s16_to_bf16,
+   static const struct {
+      const struct cvt_dir *dir;
+      const char *mode;
+   } dirs[] = {
+      { &f32_to_bf16, "rn" }, { &f16_to_bf16, "rn" }, { &bf16_to_f16, "rn" },
+      { &bf16_to_s32, "rni" }, { &s16_to_bf16, "rn" },
    };
    unsigned i;
 
    for (i = 0; i < ARRAY_SIZE(dirs); i++) {
       void *ctx = ralloc_context(NULL);
-      char *body = cvt_kernel(ctx, dirs[i], "rn", 0x3f80);
+      char *body = cvt_kernel(ctx, dirs[i].dir, dirs[i].mode, 0x3f80);
       nir_shader *s = accepted(ctx, "a bf16 conversion builds", body, "k");
 
       check(s && !has_op(s, nir_op_f2bf) && !has_op(s, nir_op_bf2f),
             "a bf16 conversion has no f2bf or bf2f, which NAK cannot compile",
-            "form %u", i);
+            "form %s", dirs[i].dir->form);
       ralloc_free(ctx);
    }
 
@@ -264,11 +268,31 @@ test_refused(void)
         "cvt.rn.bf16.f64 %r1, %q1;", "bf16 from a 64-bit float" },
       { "bf16 from a 32-bit integer is refused: it would round twice",
         "cvt.rn.bf16.s32 %r1, %r2;", "bf16 from a 32-bit integer" },
-      { "f16 from bf16 with a downward rounding is refused",
-        "cvt.rm.f16.bf16 %r1, %r2;", "rounding rm" },
    };
 
+   static const struct ptx_refusal half_cases[] = {
+      { "f16 from bf16 with a downward rounding is refused",
+        "cvt.rm.f16.bf16 %h1, %h2;", "rounding rm" },
+      { "bf16 rounded to an integral bf16 is refused",
+        "cvt.rni.bf16.bf16 %h1, %h2;", "rounding rni" },
+      { "bf16 rounded to an integral f32 is refused",
+        "cvt.rzi.f32.bf16 %h1, %h2;", "rounding rzi" },
+      { "round half away from zero is refused, not truncated",
+        "cvt.rna.s32.f32 %h1, %h2;", "modifier rna" },
+      { "flush to zero is refused, not ignored",
+        "cvt.ftz.f32.f16 %h1, %h2;", "modifier ftz" },
+   };
+   unsigned i;
+
    refused_insns(cases, ARRAY_SIZE(cases));
+   for (i = 0; i < ARRAY_SIZE(half_cases); i++) {
+      char *body = ralloc_asprintf(
+         NULL, ".visible .entry k()\n{\n\t.reg .b16 %%h<3>;\n\t%s\n\tret;\n}\n",
+         half_cases[i].insn);
+
+      refused(half_cases[i].name, body, "k", half_cases[i].msg);
+      ralloc_free(body);
+   }
 }
 
 void
