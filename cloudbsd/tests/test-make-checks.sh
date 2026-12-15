@@ -748,6 +748,50 @@ assert_no_long_line 'no line of the usage is wider than 80 columns' "$out" 80
 assert_has 'the README names configure-tree' "$top/cloudbsd/README.md" \
     'configure-tree'
 
+# The fake backend's profiles are test data that libnvrm links only when its
+# build is given NVRM_FAKE_FIXTURES (the installed library carries none).
+# build finds the fixtures in the libnvrm checkout or refuses naming the
+# file; test refuses a libnvrm that carries no fake profile.
+nvrm=$fixtures/fake-nvrm
+mkdir -p "$nvrm/tests/libnvrm/fixtures"
+: >"$nvrm/tests/libnvrm/fixtures/nvrm_fake_profiles.c"
+out=$fixtures/fake-fixtures.out
+MK_NVRM_SRC=$nvrm sh "$top/cloudbsd/make.sh" fake-fixtures >"$out" 2>&1 \
+    && got=0 || got=$?
+if [ "$got" -eq 0 ]; then
+	printf 'ok   %s\n' 'fake-fixtures finds the fixtures of a libnvrm checkout'
+else
+	printf 'FAIL %s (got %s)\n' 'fake-fixtures finds the fixtures of a libnvrm checkout' "$got"
+	fail=1
+fi
+assert_has 'fake-fixtures prints the fixtures file' "$out" \
+    "$nvrm/tests/libnvrm/fixtures/nvrm_fake_profiles.c"
+out=$fixtures/fake-fixtures-missing.out
+MK_NVRM_SRC=$fixtures/no-libnvrm sh "$top/cloudbsd/make.sh" fake-fixtures \
+    >"$out" 2>&1 && got=0 || got=$?
+if [ "$got" -eq 1 ]; then
+	printf 'ok   %s\n' 'fake-fixtures refuses a checkout without them'
+else
+	printf 'FAIL %s (got %s)\n' 'fake-fixtures refuses a checkout without them' "$got"
+	fail=1
+fi
+assert_has 'the refusal names the missing file and NVRM_SRC' "$out" \
+    "no fake profile fixtures at $fixtures/no-libnvrm/tests/libnvrm/fixtures/nvrm_fake_profiles.c (set NVRM_SRC)"
+
+printf 'x\0discrete\0unified\0y' >"$fixtures/libnvrm-with-profiles.so"
+printf 'x\0empty\0y' >"$fixtures/libnvrm-no-profiles.so"
+run_case 'libnvrm-fake-profiles accepts a library that carries the profiles' 0 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-with-profiles.so"
+run_case 'libnvrm-fake-profiles rejects a library with no fake profile' 1 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-no-profiles.so"
+run_case 'libnvrm-fake-profiles rejects a missing library' 2 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/missing.so"
+out=$fixtures/libnvrm-no-profiles.out
+sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-no-profiles.so" \
+    >"$out" 2>&1 || true
+assert_has 'the refusal names the library and the fix' "$out" \
+    'carries no fake profile; run make build'
+
 if [ "$fail" -eq 0 ]; then
 	printf '%s\n' 'test-make-checks: ok'
 else
