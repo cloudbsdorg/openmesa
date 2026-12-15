@@ -52,6 +52,12 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    enum ptx_nir_space space = PTX_NIR_NSPACES;
    unsigned i;
 
+   /* CloudBSD fork: a vector of registers on one side splits or packs. */
+   if (insn->noperands == 2 && insn->operands[0].kind == PTX_OPERAND_VECTOR)
+      return ptx_nir_lower_mov_vector(ctx, insn, &insn->operands[0]);
+   if (insn->noperands == 2 && insn->operands[1].kind == PTX_OPERAND_VECTOR)
+      return ptx_nir_lower_mov_vector(ctx, insn, &insn->operands[1]);
+
    if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
 

@@ -15,7 +15,7 @@
 
 #include "features_test.h"
 
-/* The kernel of the instructions: it stores the register of the last line. */
+/* The kernel: the lines, then the store of the register the case reads. */
 static char *
 vec_kernel(void *ctx, const char *lines, const char *store)
 {
@@ -75,6 +75,10 @@ test_unpack(void)
         "\tmov.b64 %rd2, 0x1122334455667788;\n"
         "\tmov.b64 {%h1, %h2, %h3, %h4}, %rd2;\n",
         "\tcvt.u32.u16 %r2, %h1;\n\tst.global.u32 [%rd1], %r2;\n", 0x7788 },
+      { "the second of four 16-bit elements is the second quarter",
+        "\tmov.b64 %rd2, 0x1122334455667788;\n"
+        "\tmov.b64 {%h1, %h2, %h3, %h4}, %rd2;\n",
+        "\tcvt.u32.u16 %r2, %h2;\n\tst.global.u32 [%rd1], %r2;\n", 0x5566 },
       { "the last of four 16-bit elements is the top quarter",
         "\tmov.b64 %rd2, 0x1122334455667788;\n"
         "\tmov.b64 {%h1, %h2, %h3, %h4}, %rd2;\n",
@@ -111,7 +115,7 @@ static void
 test_refused(void)
 {
    static const struct ptx_refusal cases[] = {
-      { "a split into elements of the wrong width is refused",
+      { "a split into three elements is refused",
         "mov.b64 {%r1, %r2, %r3}, %q1;", "3 elements" },
       { "a split into registers of another width is refused",
         "mov.b64 {%r1, %q1}, %q2;", "holds 64 bits" },

@@ -50,6 +50,7 @@ libnvptx_nir = static_library(
     'middle/sync.c',
     'middle/video.c',
     'middle/util.c',
+    'middle/vecmov.c',
     'middle/workgroup.c',
   ),
   link_with : libnvptx,

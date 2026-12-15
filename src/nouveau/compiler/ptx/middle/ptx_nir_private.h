@@ -427,6 +427,11 @@ ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 bool
 ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/* mov with a vector on one side: the vector is the operand named. */
+bool
+ptx_nir_lower_mov_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                         const struct ptx_operand *vec);
+
 bool
 ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
