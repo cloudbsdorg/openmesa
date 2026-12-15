@@ -66,6 +66,15 @@ refused_insn(const char *name, const char *insn, const char *msg)
    ralloc_free(body);
 }
 
+void
+refused_insns(const struct ptx_refusal *rows, unsigned n)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++)
+      refused_insn(rows[i].name, rows[i].insn, rows[i].msg);
+}
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry)
 {

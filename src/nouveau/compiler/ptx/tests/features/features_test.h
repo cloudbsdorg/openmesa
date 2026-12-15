@@ -65,6 +65,10 @@ struct ptx_refusal {
    const char *msg;
 };
 
+/* Every row of a table of refusals. */
+void
+refused_insns(const struct ptx_refusal *rows, unsigned n);
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 
@@ -168,5 +172,8 @@ run_prototypes(void);
 
 void
 run_funcaddr(void);
+
+void
+run_vecmov(void);
 
 #endif
