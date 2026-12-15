@@ -43,6 +43,7 @@ main(void)
    run_funcaddr();
    run_vecmov();
    run_unordered();
+   run_cvtround();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

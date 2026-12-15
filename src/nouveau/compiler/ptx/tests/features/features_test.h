@@ -179,4 +179,7 @@ run_vecmov(void);
 void
 run_unordered(void);
 
+void
+run_cvtround(void);
+
 #endif

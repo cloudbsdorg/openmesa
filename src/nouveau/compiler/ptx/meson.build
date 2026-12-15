@@ -108,6 +108,7 @@ nvptx_features_test = executable(
     files('tests/features/brx.c'),
     files('tests/features/calls.c'),
     files('tests/features/constdata.c'),
+    files('tests/features/cvtround.c'),
     files('tests/features/dot.c'),
     files('tests/features/fixtures.c'),
     files('tests/features/fma.c'),
