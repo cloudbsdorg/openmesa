@@ -63,6 +63,16 @@ struct ptx_refusal {
    const char *msg;
 };
 
+/* One instruction of the tests and the words of the reason it is refused. */
+struct ptx_insn_refusal {
+   const char *insn;
+   const char *msg;
+};
+
+/* Each instruction of the list is refused with its reason, named by itself. */
+void
+refused_insns(const struct ptx_insn_refusal *r, unsigned n);
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 
@@ -98,7 +108,25 @@ bool
 ev_mem_intrinsic(struct ev *e, nir_intrinsic_instr *i, unsigned comp,
                  uint64_t *val);
 
-/* What eval_stored_vec found: the address, the elements and the write mask. */
+/* The warp the evaluator runs, one lane at a time (evwarp.c). */
+#define EV_WARP_LANES 32
+
+/* The lane that the next evaluation runs as (0 by default). */
+void
+ev_set_lane(unsigned lane);
+
+unsigned
+ev_get_lane(void);
+
+/* The value of the def in another lane of the warp. */
+uint64_t
+ev_lane(struct ev *e, nir_def *d, unsigned lane);
+
+/* The warp intrinsic the lane of a test decides, or false. */
+bool
+ev_warp_intrinsic(struct ev *e, nir_intrinsic_instr *i, uint64_t *val);
+
+/* What eval_store_vec found: the address, the elements and the write mask. */
 struct ev_store {
    uint64_t addr;
    uint64_t vals[NIR_MAX_VEC_COMPONENTS];
@@ -204,5 +232,8 @@ run_vecred(void);
 
 void
 run_bits(void);
+
+void
+run_warp(void);
 
 #endif

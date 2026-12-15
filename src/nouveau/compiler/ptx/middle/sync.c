@@ -63,6 +63,10 @@ ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    bool sync = false;
    unsigned i;
 
+   /* CloudBSD fork: bar.warp.sync is the barrier of the warp (middle/warp.c). */
+   if (ptx_nir_has_modifier(insn, "warp"))
+      return ptx_nir_lower_bar_warp(ctx, insn);
+
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];
 
@@ -75,11 +79,6 @@ ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                                "that arrives and waits together, with no "
                                "barrier that is only arrived at; use "
                                "%s.sync", insn->opcode, m, insn->opcode);
-         return false;
-      } else if (!strcmp(m, "warp")) {
-         ptx_nir_fail(ctx, insn->line, "%s.warp.sync is not supported: NAK has no "
-                               "barrier among the threads of a warp",
-                      insn->opcode);
          return false;
       } else {
          ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction %s is not "

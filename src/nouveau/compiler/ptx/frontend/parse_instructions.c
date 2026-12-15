@@ -311,6 +311,36 @@ ptx_parse_init_value(struct ptx_parser *p, struct ptx_operand *op)
    }
 }
 
+/*
+ * The operands of an instruction, separated by commas.  CloudBSD fork: "d|p"
+ * is two operands joined by a bar, and only the first operand of an
+ * instruction may be followed by one.
+ */
+static bool
+parse_operand_list(struct ptx_parser *p, struct ptx_insn *insn)
+{
+   /* Time: O(n) Space: O(1) */
+   for (;;) {
+      struct ptx_operand op;
+
+      if (insn->noperands == PTX_MAX_OPERANDS)
+         return ptx_error(p, &p->tok, "too many operands");
+      if (!ptx_parse_operand(p, &op, false))
+         return false;
+      if (!ptx_count_operand(p))
+         return false;
+      insn->operands[insn->noperands++] = op;
+
+      if (insn->noperands == 1 && ptx_is_punct(p, "|")) {
+         insn->dest_pair = true;
+      } else if (!ptx_is_punct(p, ",")) {
+         return true;
+      }
+      if (!ptx_next(p))
+         return false;
+   }
+}
+
 /* Read one instruction. */
 bool
 ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
@@ -358,27 +388,8 @@ ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
          return false;
    }
 
-   if (!ptx_is_punct(p, ";")) {
-      /* Time: O(n) Space: O(1) */
-      for (;;) {
-         struct ptx_operand op;
-
-         if (insn->noperands == PTX_MAX_OPERANDS)
-            return ptx_error(p, &p->tok, "too many operands");
-         if (!ptx_parse_operand(p, &op, false))
-            return false;
-         if (!ptx_count_operand(p))
-            return false;
-         insn->operands[insn->noperands++] = op;
-
-         if (ptx_is_punct(p, ",")) {
-            if (!ptx_next(p))
-               return false;
-            continue;
-         }
-         break;
-      }
-   }
+   if (!ptx_is_punct(p, ";") && !parse_operand_list(p, insn))
+      return false;
 
    if (!ptx_is_punct(p, ";"))
       return ptx_error(p, &p->tok, "expected ';'");

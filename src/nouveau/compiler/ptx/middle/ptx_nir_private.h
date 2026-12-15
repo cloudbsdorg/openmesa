@@ -477,6 +477,13 @@ PTX_NIR_LOWERING(ptx_nir_lower_bfi);
 PTX_NIR_LOWERING(ptx_nir_lower_bfind);
 PTX_NIR_LOWERING(ptx_nir_lower_lop3);
 
+/* The warp forms, exit and prefetch (middle/warp.c). */
+PTX_NIR_LOWERING(ptx_nir_lower_bar_warp);
+PTX_NIR_LOWERING(ptx_nir_lower_activemask);
+PTX_NIR_LOWERING(ptx_nir_lower_match);
+PTX_NIR_LOWERING(ptx_nir_lower_exit);
+PTX_NIR_LOWERING(ptx_nir_lower_prefetch);
+
 bool
 ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 

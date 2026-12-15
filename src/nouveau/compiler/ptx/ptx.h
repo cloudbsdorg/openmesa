@@ -252,6 +252,13 @@ struct ptx_insn {
    unsigned nmodifiers;
    struct ptx_operand operands[PTX_MAX_OPERANDS];
    unsigned noperands;
+   /*
+    * CloudBSD fork: the first two operands were written "d|p", a result and
+    * a predicate result of one instruction (match.all.sync d|p, a, mask).
+    * They are the first two operands of the list, and the printer writes the
+    * bar between them.
+    */
+   bool dest_pair;
    unsigned line;
 };
 

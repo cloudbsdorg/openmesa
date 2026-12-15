@@ -41,6 +41,7 @@ main(void)
    run_vec();
    run_vecred();
    run_bits();
+   run_warp();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

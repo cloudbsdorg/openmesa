@@ -397,6 +397,54 @@ test_vsub4(void)
                                "vsub4.u32.u32.u32 %r1, %r2, %r3, %r4;");
 }
 
+/*
+ * match.all.sync writes a result and a predicate, "d|p": the bar joins the
+ * first two operands of the instruction.  The tree keeps them as two operands
+ * with a flag, and the printer writes the bar back.
+ */
+static void
+test_dest_pair(void)
+{
+   static const char body[] =
+      ".visible .entry k()\n{\n"
+      "\t.reg .b32 %r<4>;\n\t.reg .pred %p<2>;\n"
+      "\tmatch.all.sync.b32 %r1|%p1, %r2, 0xffffffff;\n"
+      "\tmatch.all.sync.b32 _|%p1, %r2, %r3;\n"
+      "\tmatch.all.sync.b32 %r1|_, %r2, %r3;\n"
+      "\tmatch.any.sync.b32 %r1, %r2, %r3;\n"
+      "\tret;\n}\n";
+   char text[sizeof(header) + sizeof(body)];
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m;
+   const struct ptx_insn *pair, *plain;
+
+   snprintf(text, sizeof(text), "%s%s", header, body);
+   check_round_trip("the round trip of match.all.sync with d|p", text,
+                    strlen(text));
+
+   m = parse_text(ctx, text, strlen(text), &diag);
+   pair = m ? find_insn_nth(m, "match", 0) : NULL;
+   plain = m ? find_insn_nth(m, "match", 3) : NULL;
+   check(pair && pair->dest_pair && pair->noperands == 4 &&
+            !strcmp(pair->operands[0].name, "%r1") &&
+            !strcmp(pair->operands[1].name, "%p1"),
+         "d|p is two operands with the pair flag", "");
+   check(plain && !plain->dest_pair && plain->noperands == 3,
+         "an instruction with no bar has no pair flag", "");
+   ralloc_free(ctx);
+
+   check_body_error("a bar after the second operand is refused",
+                    ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+                    "\tfoo %r1, %r2|%r3;\n\tret;\n}\n", "expected ';'");
+   check_body_error("a bar that ends the instruction is refused",
+                    ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+                    "\tfoo %r1|;\n\tret;\n}\n", "operand");
+   check_body_error("a bar before the first operand is refused",
+                    ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+                    "\tfoo |%r1;\n\tret;\n}\n", "operand");
+}
+
 void
 run_forms(void)
 {
@@ -412,4 +460,5 @@ run_forms(void)
    test_vset4();
    test_vsub4();
    test_trap();
+   test_dest_pair();
 }

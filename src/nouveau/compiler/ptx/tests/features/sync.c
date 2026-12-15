@@ -67,9 +67,6 @@ test_barriers(void)
            ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
            "\tbar.red.popc.u32 %r1, 0, %r1;\n\tret;\n}\n", "k",
            "is not supported");
-   refused("bar.warp.sync is refused",
-           ".visible .entry k()\n{\n\tbar.warp.sync -1;\n\tret;\n}\n", "k",
-           "bar.warp.sync is not supported");
    refused("bar.sync 1 is refused",
            ".visible .entry k()\n{\n\tbar.sync 1;\n\tret;\n}\n", "k",
            "the barrier 1 of bar.sync is not supported");

@@ -143,6 +143,10 @@ static const struct {
    { { "bfi" }, ptx_nir_lower_bfi },
    { { "bfind" }, ptx_nir_lower_bfind },
    { { "lop3" }, ptx_nir_lower_lop3 },
+   { { "activemask" }, ptx_nir_lower_activemask },
+   { { "match" }, ptx_nir_lower_match },
+   { { "exit" }, ptx_nir_lower_exit },
+   { { "prefetch", "prefetchu" }, ptx_nir_lower_prefetch },
 };
 
 /* The instruction of a statement, without its guard. */

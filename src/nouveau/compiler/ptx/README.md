@@ -56,6 +56,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
 | `middle/bits.c` | prmt, shf, bfi, bfind and lop3 |
+| `middle/warp.c` | bar.warp.sync, activemask, match.sync, exit and prefetch |
 | `middle/vec.c` | ld and st of a vector (.v2, .v4, .v8) |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
@@ -286,7 +287,7 @@ deeper is refused with the limit.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the
-  `.reqntid` size, `bar.warp.sync`, a fence or an acquire/release atomic at
+  `.reqntid` size, a fence or an acquire/release atomic at
   `.sys` scope (NIR has no system scope), calls through a register, calls of
   a function with no body, and recursion.
 
@@ -428,6 +429,33 @@ back).
   it, so the table is made of and, or and not (a mux of two functions of b and
   c) and NAK folds it back into one LOP3.  The table is a constant; the forms
   with a predicate result (`lop3.or`, `lop3.and`) are refused.
+
+## Warp forms
+
+NAK keeps the threads of a warp that are active at a point together, and
+joins them again at the end of the construct that split them (maximal
+convergence).  What these instructions ask of the warp is what that model
+gives, except where this text says otherwise.
+
+- `bar.warp.sync membermask` is a NIR barrier of the subgroup over shared and
+  global memory.  NAK drops the execution part of a subgroup barrier (the
+  threads are converged already) and keeps the memory part, a CTA memory
+  barrier, which is the ordering the ISA asks for.  NAK has no barrier among
+  a subset of a warp, so the member mask is read and taken as the threads that
+  run the instruction, as `shfl.sync` does.
+- `activemask.b32 d` is the ballot of true: the threads that run the
+  instruction.
+- `match.any.sync.{b32,b64} d, a, mask` and `match.all.sync.{b32,b64}
+  d[|p], a, mask` are NAK's match over the active threads with the member mask
+  applied; a thread of the mask that has exited is not active, so it takes no
+  part, as the ISA says.  The pair `d|p` is two operands joined by a bar; the
+  parser keeps the bar in a flag of the instruction.
+- `exit` is the end of the thread, wherever it is (also in a called function):
+  a return from the kernel.
+- `prefetch` and `prefetchu` are hints with no effect on the program: NAK has
+  no instruction for them, so they lower to nothing after the address is
+  checked.  `.tensormap` is refused, and `.L1::32B` is not read by the lexer
+  (a scope that starts with a digit).
 
 ## Slice 3: NAK and `nvptx-compile`
 

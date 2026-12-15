@@ -371,16 +371,10 @@ test_lop3(void)
 
 /* ---- refusals --------------------------------------------------------- */
 
-/* An instruction the builder refuses, and the words of the reason. */
-struct bit_refusal {
-   const char *insn;
-   const char *msg;
-};
-
 static void
 test_bit_refusals(void)
 {
-   static const struct bit_refusal r[] = {
+   static const struct ptx_insn_refusal r[] = {
       { "prmt.b32.xyz %r1, %r2, %r3, %r4;", "the modifier xyz" },
       { "prmt.b32.f4e.rc8 %r1, %r2, %r3, %r4;", "one mode" },
       { "prmt %r1, %r2, %r3, %r4;", "needs the type" },
@@ -391,7 +385,7 @@ test_bit_refusals(void)
       { "shf.l.b32 %r1, %r2, %r3, %r4;", "one mode" },
       { "shf.l.wrap.b64 %q1, %q2, %q1, %r4;", "modifier b64" },
    };
-   static const struct bit_refusal r2[] = {
+   static const struct ptx_insn_refusal r2[] = {
       { "bfi.b16 %r1, %r2, %r3, %r4, %r1;", "modifier b16" },
       { "bfi.b64 %r1, %q1, %q2, %r3, %r4;", "needs an integer register of 64" },
       { "bfind.f32 %r1, %f1;", "modifier f32" },
@@ -400,12 +394,8 @@ test_bit_refusals(void)
       { "lop3.b32 %r1, %r2, %r3, %r4, 256;", "not a constant of 0 to 255" },
       { "lop3.or.b32 %r1, %r2, %r3, %r4, 12, %p1;", "no other modifier" },
    };
-   unsigned i;
-
-   for (i = 0; i < ARRAY_SIZE(r); i++)
-      refused_insn(r[i].insn, r[i].insn, r[i].msg);
-   for (i = 0; i < ARRAY_SIZE(r2); i++)
-      refused_insn(r2[i].insn, r2[i].insn, r2[i].msg);
+   refused_insns(r, ARRAY_SIZE(r));
+   refused_insns(r2, ARRAY_SIZE(r2));
 }
 
 void

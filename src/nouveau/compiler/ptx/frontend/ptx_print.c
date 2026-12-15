@@ -243,7 +243,7 @@ print_insn(FILE *f, const struct ptx_insn *insn, unsigned indent)
       /* Time: O(n) Space: O(1) */
       for (i = 0; i < insn->noperands; i++) {
          if (i)
-            fputs(", ", f);
+            fputs(i == 1 && insn->dest_pair ? "|" : ", ", f);
          print_operand(f, &insn->operands[i]);
       }
    }

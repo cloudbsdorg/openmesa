@@ -887,5 +887,28 @@ for name, insn in BIT_FORMS.items():
         check(rc == 0 and isinstance(parse_frame(out), list),
               "%s compiles for sm_%d" % (name, sm), err)
 
+# The warp forms compile for every target the tests use: the barrier of the
+# warp, the active mask, match, exit and prefetch.
+WARP_FORMS = {
+    "bar.warp.sync": "bar.warp.sync 0xffffffff;",
+    "activemask": "activemask.b32 %r5;",
+    "match.any": "match.any.sync.b32 %r5, %r1, 0xffffffff;",
+    "match.all": "match.all.sync.b32 %r5|%p1, %r1, 0xffff;",
+    "match.any.b64": "match.any.sync.b64 %r5, %q1, 0xffffffff;",
+    "exit": "@%p1 exit;",
+    "prefetch": "prefetch.global.L2 [%rd1+64];",
+}
+for name, insn in WARP_FORMS.items():
+    for sm in (75, 80, 90, 120):
+        mod = (".version 9.0\n.target sm_" + str(sm) + "\n.address_size 64\n"
+               ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+               "\t.reg .b32 %r<9>;\n\t.reg .b64 %q<2>;\n\t.reg .pred %p<2>;\n"
+               "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+               "\tcvt.u64.u32 %q1, %r1;\n\tsetp.lt.u32 %p1, %r1, 16;\n\t" + insn +
+               "\n\tmov.b32 %r5, 1;\n\tst.global.b32 [%rd1], %r5;\n\tret;\n}\n")
+        rc, out, err = run(["--sm", str(sm)], mod)
+        check(rc == 0 and isinstance(parse_frame(out), list),
+              name + " compiles for sm_" + str(sm), err)
+
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

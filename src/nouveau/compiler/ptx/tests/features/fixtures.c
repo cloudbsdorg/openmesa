@@ -63,6 +63,15 @@ refused_insn(const char *name, const char *insn, const char *msg)
    ralloc_free(body);
 }
 
+void
+refused_insns(const struct ptx_insn_refusal *r, unsigned n)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++)
+      refused_insn(r[i].insn, r[i].insn, r[i].msg);
+}
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry)
 {
@@ -200,7 +209,7 @@ eval_stored(void *ctx, const char *body, const char *entry,
 {
    nir_shader *s;
    nir_intrinsic_instr *st;
-   struct ev e = { 0 };
+   struct ev e = { .lane = ev_get_lane() };
 
    /* The failure print of a caller reads diag.msg: it is never left as it
     * was found. */
@@ -296,7 +305,7 @@ eval_case(const char *body, const char *entry, uint64_t want,
 }
 
 /* The value of the def in another lane of the warp. */
-static uint64_t
+uint64_t
 ev_lane(struct ev *e, nir_def *d, unsigned lane)
 {
    struct ev o = { .lane = lane };
@@ -446,7 +455,8 @@ ev_def_uncached(struct ev *e, nir_def *d)
           nir_src_is_const(i->src[1]) &&
           nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
          return e->in[nir_src_as_uint(i->src[1]) / 4];
-      if (ev_mem_intrinsic(e, i, 0, &mem_val))
+      if (ev_mem_intrinsic(e, i, 0, &mem_val) ||
+          ev_warp_intrinsic(e, i, &mem_val))
          return mem_val;
       e->bad = true;
       return 0;
