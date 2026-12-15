@@ -137,6 +137,9 @@ static const struct {
    { { "bfe" }, ptx_nir_lower_bfe },
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
+   { { "popc", "clz", "brev" }, ptx_nir_lower_count },
+   { { "abs" }, ptx_nir_lower_abs },
+   { { "copysign" }, ptx_nir_lower_copysign },
    { { "trap", "brkpt" }, lower_trap },
 };
 

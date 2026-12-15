@@ -226,9 +226,9 @@ check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
-/* Flush a denormal float (given as bits) to the zero of its sign. */
-static nir_def *
-flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x)
+/* Flush a denormal f32 (given as bits) to the zero of its sign. */
+nir_def *
+ptx_nir_flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x)
 {
    nir_builder *b = &ctx->b;
    nir_def *mag = nir_iand_imm(b, x, 0x7fffffff);
@@ -261,11 +261,11 @@ div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
    }
 
    if (ftz) {
-      a = flush_denormal(ctx, a);
-      b = flush_denormal(ctx, b);
+      a = ptx_nir_flush_denormal(ctx, a);
+      b = ptx_nir_flush_denormal(ctx, b);
    }
    r = ptx_nir_div_rn_f32(&ctx->b, a, b, NULL, NULL);
-   return ftz ? flush_denormal(ctx, r) : r;
+   return ftz ? ptx_nir_flush_denormal(ctx, r) : r;
 }
 
 /*
@@ -361,14 +361,14 @@ mad_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (ty->is_float)
       ctx->b.fp_math_ctrl |= nir_fp_exact;
    if (ftz) {
-      a = flush_denormal(ctx, a);
-      b = flush_denormal(ctx, b);
-      c = flush_denormal(ctx, c);
+      a = ptx_nir_flush_denormal(ctx, a);
+      b = ptx_nir_flush_denormal(ctx, b);
+      c = ptx_nir_flush_denormal(ctx, c);
    }
    r = arith_result(ctx, op, dst_ty, ptx_nir_has_modifier(insn, "hi"), a, b, c);
    ctx->b.fp_math_ctrl = saved;
    if (ftz)
-      r = flush_denormal(ctx, r);
+      r = ptx_nir_flush_denormal(ctx, r);
    if (fp_mad && ptx_nir_has_modifier(insn, "sat"))
       r = nir_fsat(&ctx->b, r);
 
@@ -561,10 +561,10 @@ ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    if (ftz)
-      a = flush_denormal(ctx, a);
+      a = ptx_nir_flush_denormal(ctx, a);
    r = nir_build_alu1(&ctx->b, ty.is_float ? nir_op_fneg : nir_op_ineg, a);
    if (ftz)
-      r = flush_denormal(ctx, r);
+      r = ptx_nir_flush_denormal(ctx, r);
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }
@@ -609,7 +609,7 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    if (ftz)
-      x = flush_denormal(ctx, x);
+      x = ptx_nir_flush_denormal(ctx, x);
 
    if (approx)
       r = nir_frcp(&ctx->b, x);
@@ -618,7 +618,7 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                              NULL);
 
    if (ftz)
-      r = flush_denormal(ctx, r);
+      r = ptx_nir_flush_denormal(ctx, r);
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }

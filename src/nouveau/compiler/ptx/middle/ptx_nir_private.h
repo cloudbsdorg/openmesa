@@ -386,6 +386,19 @@ bool
 ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                          bool allow_sat);
 
+/* Flush a denormal f32 (given as bits) to the zero of its sign. */
+nir_def *
+ptx_nir_flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x);
+
+/* The lowering of one instruction: the shape every lowering below has. */
+#define PTX_NIR_LOWER_DECL(name) \
+   bool name(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+
+/* popc, clz and brev; abs; copysign (bitops.c). */
+PTX_NIR_LOWER_DECL(ptx_nir_lower_count);
+PTX_NIR_LOWER_DECL(ptx_nir_lower_abs);
+PTX_NIR_LOWER_DECL(ptx_nir_lower_copysign);
+
 bool
 ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 

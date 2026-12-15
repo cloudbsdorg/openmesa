@@ -53,6 +53,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/util.c` | errors, the types of values, scopes and symbols |
 | `middle/operand.c` | special registers, operands, registers and the form checks |
 | `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
+| `middle/bitops.c` | popc, clz, brev, abs and copysign |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
@@ -204,6 +205,12 @@ The builder turns the tree of a module into NIR.  The model:
   operands, of `s32`, `u32`, `f32` and `f64`; the plain forms return the
   non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
   `.relu` forms are refused, as are the 16- and 64-bit integer forms;
+- `popc`, `clz` and `brev` take `.b32` and `.b64` (`popc` and `clz` give a
+  32-bit count, `clz` of zero is the width), `abs` takes `.s32`, `.s64`,
+  `.f32` (with `.ftz`) and `.f64`, and `copysign` takes `.f32` and `.f64`;
+  `copysign d, a, b` puts the sign bit of `a` on the value of `b`, as the
+  ISA words it.  All five are exact, bit for bit, and any other type or
+  modifier is refused;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is
