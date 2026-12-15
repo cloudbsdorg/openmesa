@@ -158,4 +158,7 @@ run_matrix(void);
 void
 run_trap(void);
 
+void
+run_cp_async(void);
+
 #endif

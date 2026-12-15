@@ -190,6 +190,8 @@ impl ShaderModel for ShaderModel70 {
                 }
             }
             Op::Nanosleep(_) => 5,
+            /* The group wait blocks the warp until the count is met. */
+            Op::Depbar(_) => 4,
             /* The trap: stall 5, 1 on target 90 (SPEC.md 3.2, 11 item 2). */
             Op::Trap(_) => {
                 if self.sm == 90 {

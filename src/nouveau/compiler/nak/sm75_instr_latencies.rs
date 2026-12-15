@@ -200,6 +200,7 @@ impl RegLatencySM75 {
             Op::Shfl(_) => Decoupled,
             Op::Ldsm(_) => Decoupled,
             Op::Nanosleep(_) => Decoupled,
+            Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => Decoupled,
             x => {
                 panic!("Illegal instuction in reg category {}", x);
             }
@@ -933,7 +934,8 @@ impl URegLatencySM75 {
             | Op::Ld(_)
             | Op::Ldsm(_)
             | Op::St(_)
-            | Op::Atom(_) => vdecoupled,
+            | Op::Atom(_)
+            | Op::Ldgsts(_) => vdecoupled,
             Op::SuLd(_) | Op::SuSt(_) | Op::SuAtom(_) => vdecoupled,
             Op::Ldc(_) => {
                 if uniform_op {

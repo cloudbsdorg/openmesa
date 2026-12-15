@@ -180,6 +180,25 @@ impl SM70Encoder<'_> {
         self.set_pred_dst_file(range, dst, RegFile::UPred)
     }
 
+    /// The predicate a source names, and whether its sense is inverted.
+    ///
+    /// A predicate given as the integer 1 or 0 is the always-true or the
+    /// never-true predicate; the builder's valid-source default is the
+    /// integer 1.
+    fn pred_not_reg(&self, src: &Src, file: RegFile) -> (bool, RegRef) {
+        match src.src_ref {
+            SrcRef::True => (false, self.true_reg(file)),
+            SrcRef::False => (true, self.true_reg(file)),
+            SrcRef::Imm32(1) => (false, self.true_reg(file)),
+            SrcRef::Imm32(0) => (true, self.true_reg(file)),
+            SrcRef::Reg(reg) => {
+                assert!(reg.file() == file);
+                (false, reg)
+            }
+            _ => panic!("Not a register"),
+        }
+    }
+
     fn set_pred_src_file(
         &mut self,
         range: Range<usize>,
@@ -187,15 +206,7 @@ impl SM70Encoder<'_> {
         src: &Src,
         file: RegFile,
     ) {
-        let (not, reg) = match src.src_ref {
-            SrcRef::True => (false, self.true_reg(file)),
-            SrcRef::False => (true, self.true_reg(file)),
-            SrcRef::Reg(reg) => {
-                assert!(reg.file() == file);
-                (false, reg)
-            }
-            _ => panic!("Not a register"),
-        };
+        let (not, reg) = self.pred_not_reg(src, file);
         self.set_pred_reg(range, reg);
         self.set_bit(not_bit, not ^ src_mod_is_bnot(src.src_mod));
     }
@@ -220,15 +231,7 @@ impl SM70Encoder<'_> {
         src: &Src,
         file: RegFile,
     ) {
-        let (not, reg) = match src.src_ref {
-            SrcRef::True => (false, self.true_reg(file)),
-            SrcRef::False => (true, self.true_reg(file)),
-            SrcRef::Reg(reg) => {
-                assert!(reg.file() == file);
-                (false, reg)
-            }
-            _ => panic!("Not a register"),
-        };
+        let (not, reg) = self.pred_not_reg(src, file);
 
         assert!(range.len() == 3);
         assert!(reg.base_idx() <= 7);
@@ -4231,6 +4234,88 @@ impl SM70Op for OpExit {
     }
 }
 
+impl SM70Op for OpLdgsts {
+    fn legalize(&mut self, b: &mut LegalizeBuilder) {
+        // The shared and the global address are general registers in the
+        // instruction (SPEC.md 4.2); the descriptor is a uniform pair.
+        b.copy_src_if_uniform(&mut self.shared);
+        b.copy_src_if_uniform(&mut self.global);
+    }
+
+    fn encode(&self, e: &mut SM70Encoder<'_>) {
+        /* SPEC.md 4.2: the fields common to every family. */
+        e.set_opcode(0xfae);
+        e.set_reg_src(16..24, &self.shared);
+        e.set_reg_src(24..32, &self.global);
+        e.set_field(32..44, self.global_offset as u32);
+        e.set_field(44..64, self.shared_offset as u32);
+        e.set_ureg_src(64, &self.descriptor);
+        e.set_pred_src(87..90, 90, &self.valid);
+        e.set_bit(91, true);
+
+        let size: u32 = match self.size {
+            LdgstsSize::B4 => 0,
+            LdgstsSize::B8 => 1,
+            LdgstsSize::B16 => 2,
+        };
+        let prefetch: u32 = match self.prefetch {
+            LdgstsPrefetch::None => 0,
+            LdgstsPrefetch::B64 => 1,
+            LdgstsPrefetch::B128 => 2,
+            LdgstsPrefetch::B256 => 3,
+        };
+        let ca = self.level == LdgstsLevel::Ca;
+
+        /* SPEC.md 4.3: the fields above bit 64 per family. */
+        if e.sm >= 100 {
+            e.set_field(72..74, prefetch);
+            e.set_field(74..76, size);
+            e.set_bit(76, true);
+            e.set_bit(81, ca);
+            e.set_bit(82, self.fill);
+            e.set_bit(83, true);
+            e.set_bit(84, true);
+        } else {
+            e.set_bit(70, true);
+            e.set_field(71..73, prefetch);
+            e.set_field(73..75, size);
+            e.set_bit(75, true);
+            e.set_bit(76, true);
+            e.set_bit(81, ca);
+            e.set_bit(82, self.fill);
+            e.set_bit(84, true);
+            /* Family A only: bit 101 says the pair is a caller policy. */
+            if e.sm < 90 {
+                e.set_bit(101, self.descriptor_present);
+            }
+        }
+    }
+}
+
+impl SM70Op for OpLdgdEpbar {
+    fn legalize(&mut self, _b: &mut LegalizeBuilder) {
+        // Nothing to do: the commit's write barrier is scoreboard 0, set by
+        // the scoreboard allocator.
+    }
+
+    fn encode(&self, e: &mut SM70Encoder<'_>) {
+        e.set_opcode(0x9af);
+    }
+}
+
+impl SM70Op for OpDepbar {
+    fn legalize(&mut self, _b: &mut LegalizeBuilder) {
+        // Nothing to do: the wait blocks the warp internally.
+    }
+
+    fn encode(&self, e: &mut SM70Encoder<'_>) {
+        e.set_opcode(0x91a);
+        e.set_field(38..44, self.count as u32);
+        e.set_field(44..47, 0_u8); // scoreboard 0
+        e.set_bit(47, true); // the less-or-equal comparison
+    }
+}
+
 impl SM70Op for OpTrap {
     fn legalize(&mut self, _b: &mut LegalizeBuilder) {
         // Nothing to do
@@ -4784,6 +4869,9 @@ macro_rules! sm70_op_match {
             Op::Bra($x) => $y,
             Op::Exit($x) => $y,
             Op::Trap($x) => $y,
+            Op::Ldgsts($x) => $y,
+            Op::LdgdEpbar($x) => $y,
+            Op::Depbar($x) => $y,
             Op::WarpSync($x) => $y,
             Op::Bar($x) => $y,
             Op::CS2R($x) => $y,

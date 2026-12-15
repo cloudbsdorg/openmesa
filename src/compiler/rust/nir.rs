@@ -319,6 +319,42 @@ impl nir_intrinsic_instr {
         self.get_const_index(NIR_INTRINSIC_WRITE_MASK)
     }
 
+    pub fn cp_shared_offset(&self) -> i32 {
+        self.get_const_index(NIR_INTRINSIC_CP_SHARED_OFFSET) as i32
+    }
+
+    pub fn cp_global_offset(&self) -> i32 {
+        self.get_const_index(NIR_INTRINSIC_CP_GLOBAL_OFFSET) as i32
+    }
+
+    pub fn cp_size(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_SIZE)
+    }
+
+    pub fn cp_level(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_LEVEL)
+    }
+
+    pub fn cp_prefetch(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_PREFETCH)
+    }
+
+    pub fn cp_fill(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_FILL)
+    }
+
+    pub fn cp_valid_invert(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_VALID_INVERT)
+    }
+
+    pub fn cp_descriptor_present(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_DESCRIPTOR_PRESENT)
+    }
+
+    pub fn cp_wait_count(&self) -> u32 {
+        self.get_const_index(NIR_INTRINSIC_CP_WAIT_COUNT)
+    }
+
     pub fn stream_id(&self) -> u32 {
         self.get_const_index(NIR_INTRINSIC_STREAM_ID)
     }

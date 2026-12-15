@@ -429,6 +429,9 @@ ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base);
 bool
 ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+bool
+ptx_nir_lower_cp_async(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 /*
  * The state space of an access: the modifier the instruction names, or the
  * space the address names.

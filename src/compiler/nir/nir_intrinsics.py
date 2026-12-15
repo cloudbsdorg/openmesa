@@ -335,6 +335,17 @@ index("bool", "sign_extend")
 # Instruction specific flags
 index("unsigned", "flags")
 
+# The asynchronous copy's fields (SPEC.md 4.2 to 4.7).
+index("int", "cp_shared_offset")
+index("int", "cp_global_offset")
+index("unsigned", "cp_size")
+index("unsigned", "cp_level")
+index("unsigned", "cp_prefetch")
+index("unsigned", "cp_fill")
+index("unsigned", "cp_valid_invert")
+index("unsigned", "cp_descriptor_present")
+index("unsigned", "cp_wait_count")
+
 # Logical operation of an atomic intrinsic
 index("nir_atomic_op", "atomic_op")
 
@@ -3143,6 +3154,18 @@ intrinsic("ssa_bar_nv", src_comp=[1])
 # never eliminated and the block that holds it is terminated by the tail the
 # back end emits.
 intrinsic("trap_nv")
+
+# The asynchronous copy: src[] = { shared address (32 bits), global address
+# (64 bits as 2x32), descriptor (64 bits as 2x32), valid-source predicate }.
+# No destination.  The copy reads global memory and writes shared memory
+# asynchronously; the group commit and the group wait order it.
+intrinsic("cp_async_nv", src_comp=[1, 2, 2, 1],
+          indices=[CP_SHARED_OFFSET, CP_GLOBAL_OFFSET, CP_SIZE, CP_LEVEL,
+                   CP_PREFETCH, CP_FILL, CP_VALID_INVERT, CP_DESCRIPTOR_PRESENT])
+# The group commit: no sources, no destination.
+intrinsic("cp_async_commit_nv")
+# The group wait: the pending count, 0 to 63.
+intrinsic("cp_async_wait_nv", indices=[CP_WAIT_COUNT])
 
 # NVIDIA-specific muladd intrinsics.
 # src[] = { a, b, c}

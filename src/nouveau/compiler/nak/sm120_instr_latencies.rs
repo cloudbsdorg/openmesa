@@ -165,6 +165,7 @@ fn op_reg_latency(op: &Op, reader: bool, op_reg_idx: usize) -> RegLatencySM100 {
         Op::Shfl(_) => DecoupledAgu,
         Op::Ldsm(_) => DecoupledAgu,
         Op::Nanosleep(_) => Decoupled,
+        Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => Decoupled,
         x => {
             panic!("Illegal instuction in reg category {}", x);
         }
@@ -210,6 +211,7 @@ fn op_pred_latency(op: &Op) -> PredLatencySM100 {
 
         Op::Vote(_) => DispDualAlu,
         Op::Match(_) => Decoupled,
+        Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => Decoupled,
         _ => {
             panic!("Illegal op in sm120 pred latency {}", op);
         }
@@ -257,7 +259,8 @@ fn op_ureg_latency(
         | Op::Ld(_)
         | Op::Ldsm(_)
         | Op::St(_)
-        | Op::Atom(_) => decoupled,
+        | Op::Atom(_)
+        | Op::Ldgsts(_) => decoupled,
         Op::SuLd(_) | Op::SuSt(_) | Op::SuAtom(_) => decoupled,
         Op::Ldcg(_) => ToUr,
         Op::Ldc(_) => {

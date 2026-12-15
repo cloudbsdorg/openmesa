@@ -7271,6 +7271,115 @@ impl DisplayOp for OpTrap {
 }
 impl_display_for_op!(OpTrap);
 
+/// The copy size (SPEC.md 4.2, the size field).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LdgstsSize {
+    B4,
+    B8,
+    B16,
+}
+
+/// The cache level (SPEC.md 4.2, bit 81).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LdgstsLevel {
+    /// .cg, bypass the first-level cache.
+    Cg,
+    /// .ca, cache in the first-level cache.
+    Ca,
+}
+
+/// The L2 prefetch (SPEC.md 4.3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LdgstsPrefetch {
+    None,
+    B64,
+    B128,
+    B256,
+}
+
+/// The asynchronous global-to-shared copy (SPEC.md 4): no destination, the
+/// shared address plus a signed 20-bit offset, the global address pair plus a
+/// signed 12-bit offset, the descriptor pair, the valid-source predicate, and
+/// the size, level, prefetch and fill fields.  It reads global memory and
+/// writes shared memory asynchronously.
+#[repr(C)]
+#[derive(Clone, SrcsAsSlice, DstsAsSlice)]
+pub struct OpLdgsts {
+    #[src_type(GPR)]
+    pub shared: Src,
+
+    #[src_type(GPR)]
+    pub global: Src,
+
+    pub descriptor: Src,
+
+    #[src_type(Pred)]
+    pub valid: Src,
+
+    pub shared_offset: i32,
+    pub global_offset: i32,
+    pub size: LdgstsSize,
+    pub level: LdgstsLevel,
+    pub prefetch: LdgstsPrefetch,
+    pub fill: bool,
+    pub descriptor_present: bool,
+}
+
+impl DisplayOp for OpLdgsts {
+    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ldgsts.e")?;
+        if self.level == LdgstsLevel::Cg {
+            write!(f, ".bypass")?;
+        }
+        match self.prefetch {
+            LdgstsPrefetch::None => (),
+            LdgstsPrefetch::B64 => write!(f, ".ltc64b")?,
+            LdgstsPrefetch::B128 => write!(f, ".ltc128b")?,
+            LdgstsPrefetch::B256 => write!(f, ".ltc256b")?,
+        }
+        match self.size {
+            LdgstsSize::B4 => (),
+            LdgstsSize::B8 => write!(f, ".64")?,
+            LdgstsSize::B16 => write!(f, ".128")?,
+        }
+        if self.fill {
+            write!(f, ".zfill")?;
+        }
+        write!(
+            f,
+            " {}+{} [{}+{}] {}",
+            self.shared, self.shared_offset, self.global, self.global_offset, self.descriptor
+        )
+    }
+}
+impl_display_for_op!(OpLdgsts);
+
+/// The group commit (SPEC.md 5): no operands, writes scoreboard 0.
+#[repr(C)]
+#[derive(Clone, SrcsAsSlice, DstsAsSlice)]
+pub struct OpLdgdEpbar {}
+
+impl DisplayOp for OpLdgdEpbar {
+    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ldgdepbar")
+    }
+}
+impl_display_for_op!(OpLdgdEpbar);
+
+/// The group wait (SPEC.md 6): wait on scoreboard 0 for at most the count.
+#[repr(C)]
+#[derive(Clone, SrcsAsSlice, DstsAsSlice)]
+pub struct OpDepbar {
+    pub count: u8,
+}
+
+impl DisplayOp for OpDepbar {
+    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "depbar.le sb0 {}", self.count)
+    }
+}
+impl_display_for_op!(OpDepbar);
+
 #[repr(C)]
 #[derive(SrcsAsSlice, DstsAsSlice)]
 pub struct OpWarpSync {
@@ -8200,6 +8309,9 @@ pub enum Op {
     PCnt(OpPCnt),
     Exit(OpExit),
     Trap(OpTrap),
+    Ldgsts(Box<OpLdgsts>),
+    LdgdEpbar(OpLdgdEpbar),
+    Depbar(OpDepbar),
     WarpSync(Box<OpWarpSync>),
     Bar(Box<OpBar>),
     TexDepBar(Box<OpTexDepBar>),
@@ -8282,6 +8394,9 @@ impl Op {
 
             // Multi-function unit is variable latency
             Op::Rro(_) | Op::MuFu(_) => false,
+
+            // The asynchronous copy, its commit and its wait
+            Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => false,
 
             // Double-precision float ALU
             Op::DAdd(_)
@@ -8426,6 +8541,7 @@ impl Op {
         matches!(
             self,
             Op::Trap(_)
+                | Op::Depbar(_)
                 | Op::BClear(_)
                 | Op::Break(_)
                 | Op::BSSy(_)
@@ -8603,7 +8719,7 @@ impl Op {
             | Op::ParCopy(_)
             | Op::RegOut(_)
             | Op::Annotate(_) => true,
-            Op::Trap(_) => false,
+            Op::Trap(_) | Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => false,
         }
     }
 }
@@ -8974,6 +9090,9 @@ impl Instr {
             | Op::PCnt(_)
             | Op::Exit(_)
             | Op::Trap(_)
+            | Op::Ldgsts(_)
+            | Op::LdgdEpbar(_)
+            | Op::Depbar(_)
             | Op::WarpSync(_)
             | Op::Bar(_)
             | Op::TexDepBar(_)
@@ -9144,7 +9263,10 @@ impl Instr {
             | Op::OutFinal(_)
             | Op::Nanosleep(_)
             | Op::Annotate(_)
-            | Op::Trap(_) => false,
+            | Op::Trap(_)
+            | Op::Ldgsts(_)
+            | Op::LdgdEpbar(_)
+            | Op::Depbar(_) => false,
         }
     }
 }

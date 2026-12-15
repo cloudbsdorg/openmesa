@@ -171,6 +171,7 @@ pub fn side_effect_type(op: &Op) -> SideEffect {
 
         // Memory ops
         Op::Ipa(_) | Op::Ldc(_) | Op::Ldcg(_) => SideEffect::None,
+
         Op::Ld(_)
         | Op::Ldsm(_)
         | Op::LdSharedLock(_)
@@ -183,6 +184,11 @@ pub fn side_effect_type(op: &Op) -> SideEffect {
         | Op::CCtl(_)
         | Op::LdTram(_)
         | Op::MemBar(_) => SideEffect::Memory,
+
+        // The asynchronous copy reads global and writes shared; its commit and
+        // wait order it (SPEC.md 8).
+        Op::Ldgsts(_) => SideEffect::Memory,
+        Op::LdgdEpbar(_) | Op::Depbar(_) => SideEffect::Barrier,
 
         // Matrix ops
         Op::Imma(_) | Op::Hmma(_) | Op::Movm(_) => SideEffect::None,
@@ -302,6 +308,8 @@ pub fn estimate_variable_latency(sm: &ShaderModelInfo, op: &Op) -> u32 {
 
         // Memory ops
         Op::Ldc(_) | Op::Ldcg(_) => 4,
+
+        Op::Ldgsts(_) | Op::LdgdEpbar(_) => 32,
 
         Op::Ld(_)
         | Op::Ldsm(_)

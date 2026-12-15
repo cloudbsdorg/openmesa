@@ -138,6 +138,7 @@ static const struct {
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "trap", "brkpt" }, lower_trap },
+   { { "cp" }, ptx_nir_lower_cp_async },
 };
 
 /* The instruction of a statement, without its guard. */

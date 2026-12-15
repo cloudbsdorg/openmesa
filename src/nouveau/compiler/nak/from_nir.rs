@@ -2308,6 +2308,77 @@ impl<'a> ShaderFromNir<'a> {
         }
     }
 
+    fn parse_cp_async_intrinsic(
+        &mut self,
+        b: &mut impl SSABuilder,
+        intrin: &nir_intrinsic_instr,
+    ) {
+        let srcs = intrin.srcs_as_slice();
+
+        match intrin.intrinsic {
+            nir_intrinsic_cp_async_nv => {
+                self.parse_cp_async_copy(b, intrin, srcs);
+            }
+            nir_intrinsic_cp_async_commit_nv => {
+                b.push_op(OpLdgdEpbar {});
+            }
+            nir_intrinsic_cp_async_wait_nv => {
+                let count = intrin.cp_wait_count();
+                assert!(count <= 63);
+                b.push_op(OpDepbar {
+                    count: count as u8,
+                });
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn parse_cp_async_copy(
+        &mut self,
+        b: &mut impl SSABuilder,
+        intrin: &nir_intrinsic_instr,
+        srcs: &[nir_src],
+    ) {
+        let shared = self.get_src(&srcs[0]);
+        let global = self.get_src(&srcs[1]);
+        let descriptor = self.get_src(&srcs[2]);
+        let mut valid = self.get_src(&srcs[3]);
+        if intrin.cp_valid_invert() != 0 {
+            valid.src_mod = SrcMod::BNot;
+        }
+        let size = match intrin.cp_size() {
+            0 => LdgstsSize::B4,
+            1 => LdgstsSize::B8,
+            2 => LdgstsSize::B16,
+            val => unreachable!("Invalid cp.async size: {val}"),
+        };
+        let level = match intrin.cp_level() {
+            0 => LdgstsLevel::Cg,
+            1 => LdgstsLevel::Ca,
+            val => unreachable!("Invalid cp.async level: {val}"),
+        };
+        let prefetch = match intrin.cp_prefetch() {
+            0 => LdgstsPrefetch::None,
+            1 => LdgstsPrefetch::B64,
+            2 => LdgstsPrefetch::B128,
+            3 => LdgstsPrefetch::B256,
+            val => unreachable!("Invalid cp.async prefetch: {val}"),
+        };
+        b.push_op(OpLdgsts {
+            shared,
+            global,
+            descriptor,
+            valid,
+            shared_offset: intrin.cp_shared_offset(),
+            global_offset: intrin.cp_global_offset(),
+            size,
+            level,
+            prefetch,
+            fill: intrin.cp_fill() != 0,
+            descriptor_present: intrin.cp_descriptor_present() != 0,
+        });
+    }
+
     fn parse_intrinsic(
         &mut self,
         b: &mut impl SSABuilder,
@@ -4171,6 +4242,11 @@ impl<'a> ShaderFromNir<'a> {
             }
             nir_intrinsic_trap_nv => {
                 b.push_op(OpTrap {});
+            }
+            nir_intrinsic_cp_async_nv
+            | nir_intrinsic_cp_async_commit_nv
+            | nir_intrinsic_cp_async_wait_nv => {
+                self.parse_cp_async_intrinsic(b, intrin);
             }
             _ => panic!(
                 "Unsupported intrinsic instruction: {}",

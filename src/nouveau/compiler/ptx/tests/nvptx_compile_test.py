@@ -544,6 +544,150 @@ if isinstance(entries, list):
           "a branch skips the trap", at and [hex(opcode(code, o))
                                              for o in range(0, at[0], 16)])
 
+# ---- the asynchronous copy: LDGSTS and its group commit and wait -------------
+# SPEC.md 4 gives the LDGSTS: the opcode 0xfae, the guard in bits 12 to 15, the
+# shared address in 16 to 23, the global address pair in 24 to 31, the global
+# offset in 32 to 43, the shared offset in 44 to 63, the descriptor pair from
+# bit 64, the valid-source predicate in 87 to 89 with the invert at 90, and the
+# size, level, prefetch and fill fields; the layout above bit 64 differs per
+# family (SPEC.md 4.3).  SPEC.md 5 gives the commit: the opcode 0x9af and every
+# other bit zero, so its word is the one of the vector.  SPEC.md 6 gives the
+# wait: the opcode 0x91a, the count in 38 to 43, scoreboard 0 in 44 to 46 and
+# the constant bit 47.  The register allocation is the scheduler's, so the tests
+# read the fields that do not name a register.
+LDGSTS_OPCODE = 0xfae
+LDGDEPBAR_OPCODE = 0x9af
+DEPBAR_OPCODE = 0x91a
+COMMIT_WORD = (0x000079af, 0x00000000, 0x00000000, 0x00000000)
+
+
+def bits(code, off, start, width):
+    """The field of width bits at bit start of the instruction at off."""
+    w = words(code[off:off + 16])
+    idx = start // 32
+    shift = start % 32
+    val = w[idx] >> shift
+    if idx + 1 < 4:
+        val |= w[idx + 1] << (32 - shift)
+    return val & ((1 << width) - 1)
+
+
+def cp_module(target, level, size):
+    return (".version 9.0\n.target sm_%s\n.address_size 64\n" % target +
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<3>;\n"
+            "\t.shared .align 16 .b8 s[16];\n"
+            "\tld.param.u64 %%rd1, [p];\n\tmov.u64 %%rd2, s;\n"
+            "\tcp.async.%s.shared.global [%%rd2], [%%rd1], %d;\n"
+            "\tcp.async.wait_all;\n\tret;\n}\n" % (level, size))
+
+
+def offs(code, op):
+    return [o for o in range(0, len(code) - 15, 16) if opcode(code, o) == op]
+
+
+for sm, family in ((120, "B"), (90, "H"), (80, "A")):
+    rc, out, err = run(["--sm", str(sm)], cp_module(sm, "cg", 16))
+    entries = parse_frame(out) if rc == 0 else err
+    check(rc == 0 and isinstance(entries, list),
+          "the asynchronous copy compiles on sm_%d" % sm, err)
+    if not isinstance(entries, list):
+        continue
+    code = entries[0][1]
+    at = offs(code, LDGSTS_OPCODE)
+    check(len(at) == 1, "one LDGSTS on sm_%d" % sm,
+          [hex(opcode(code, o)) for o in range(0, len(code) - 15, 16)])
+    if not at:
+        continue
+    o = at[0]
+    size_lo = 74 if family == "B" else 73
+    check(bits(code, o, 12, 4) == TRUE_PRED,
+          "the copy's guard is the always-true predicate on sm_%d" % sm,
+          hex(bits(code, o, 12, 4)))
+    check(bits(code, o, 87, 3) == TRUE_PRED and bits(code, o, 90, 1) == 0 and
+          bits(code, o, 91, 1) == 1,
+          "the copy's valid-source predicate is the default on sm_%d" % sm,
+          (bits(code, o, 87, 3), bits(code, o, 90, 1), bits(code, o, 91, 1)))
+    check(bits(code, o, size_lo, 2) == 2,
+          "the copy's size is 16 bytes on sm_%d" % sm, bits(code, o, size_lo, 2))
+    check(bits(code, o, 81, 1) == 0 and bits(code, o, 82, 1) == 0,
+          "the copy is cg without fill on sm_%d" % sm,
+          (bits(code, o, 81, 1), bits(code, o, 82, 1)))
+    consts = (76, 83, 84) if family == "B" else (70, 75, 76, 84)
+    check(all(bits(code, o, b, 1) == 1 for b in consts),
+          "the copy's constant bits are set on sm_%d" % sm,
+          [bits(code, o, b, 1) for b in consts])
+    if family == "A":
+        check(bits(code, o, 101, 1) == 0,
+              "the default descriptor clears bit 101 on sm_80",
+              bits(code, o, 101, 1))
+    commit = offs(code, LDGDEPBAR_OPCODE)
+    check(len(commit) == 1 and
+          tuple(words(code[commit[0]:commit[0] + 16])) == COMMIT_WORD,
+          "the wait_all's commit is the word of SPEC.md 5 on sm_%d" % sm,
+          commit and [hex(x) for x in words(code[commit[0]:commit[0] + 16])])
+    wait = offs(code, DEPBAR_OPCODE)
+    check(len(wait) == 1 and
+          bits(code, wait[0], 38, 6) == 0 and
+          bits(code, wait[0], 44, 3) == 0 and
+          bits(code, wait[0], 47, 1) == 1,
+          "the wait is DEPBAR.LE SB0 0 on sm_%d" % sm,
+          wait and [hex(x) for x in words(code[wait[0]:wait[0] + 16])])
+    check(at and commit and wait and at[0] < commit[0] < wait[0],
+          "the copy, the commit and the wait keep their order on sm_%d" % sm,
+          (at, commit, wait))
+
+# The ca level takes 4, 8 and 16 bytes; the size field holds 0, 1 and 2.
+for level, size, code_of in (("ca", 4, 0), ("ca", 8, 1), ("ca", 16, 2)):
+    rc, out, err = run(["--sm", "120"], cp_module(120, level, size))
+    entries = parse_frame(out) if rc == 0 else err
+    check(rc == 0 and isinstance(entries, list),
+          "cp.async.%s with %d bytes compiles" % (level, size), err)
+    if isinstance(entries, list):
+        code = entries[0][1]
+        at = offs(code, LDGSTS_OPCODE)
+        check(len(at) == 1 and bits(code, at[0], 74, 2) == code_of and
+              bits(code, at[0], 81, 1) == 1,
+              "cp.async.%s %d encodes the size and the level" % (level, size),
+              at and (bits(code, at[0], 74, 2), bits(code, at[0], 81, 1)))
+
+# wait_group N: the count is the PTX operand, clamped to 63.
+def wait_group_module(n):
+    return (".version 9.0\n.target sm_120\n.address_size 64\n"
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<3>;\n"
+            "\t.shared .align 16 .b8 s[16];\n"
+            "\tld.param.u64 %%rd1, [p];\n\tmov.u64 %%rd2, s;\n"
+            "\tcp.async.cg.shared.global [%%rd2], [%%rd1], 16;\n"
+            "\tcp.async.commit_group;\n\tcp.async.wait_group %d;\n\tret;\n}\n" % n)
+
+for n, want in ((0, 0), (5, 5), (63, 63), (64, 63), (100, 63)):
+    rc, out, err = run(["--sm", "120"], wait_group_module(n))
+    entries = parse_frame(out) if rc == 0 else err
+    check(rc == 0 and isinstance(entries, list),
+          "cp.async.wait_group %d compiles" % n, err)
+    if isinstance(entries, list):
+        code = entries[0][1]
+        wait = offs(code, DEPBAR_OPCODE)
+        check(len(wait) == 1 and bits(code, wait[0], 38, 6) == want and
+              bits(code, wait[0], 44, 3) == 0 and bits(code, wait[0], 47, 1) == 1,
+              "cp.async.wait_group %d encodes the count %d" % (n, want),
+              wait and [hex(x) for x in words(code[wait[0]:wait[0] + 16])])
+        check(len(offs(code, LDGDEPBAR_OPCODE)) == 1,
+              "cp.async.commit_group emits one LDGDEPBAR",
+              offs(code, LDGDEPBAR_OPCODE))
+
+# The refusals the builder makes (SPEC.md 4.4 and 6).
+refused("cp.async.cg needs 16 bytes", ["--sm", "120"], cp_module(120, "cg", 8),
+        1, "cp.async.cg needs 16 bytes")
+refused("cp.async.cg needs 16 bytes, 4", ["--sm", "120"], cp_module(120, "cg", 4),
+        1, "cp.async.cg needs 16 bytes")
+refused("the size 12", ["--sm", "120"], cp_module(120, "ca", 12),
+        1, "is not 4, 8 or 16")
+WAIT_REG = (".version 9.0\n.target sm_120\n.address_size 64\n"
+            ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+            "\tcp.async.wait_group %r1;\n\tret;\n}\n")
+refused("the wait count must be an immediate", ["--sm", "120"], WAIT_REG,
+        1, "must be an immediate")
+
 # ---- the dry run -------------------------------------------------------------
 # The dry run reports the instruction forms a module uses and which of them
 # the builder has no lowering for.  It builds nothing, so it answers for a

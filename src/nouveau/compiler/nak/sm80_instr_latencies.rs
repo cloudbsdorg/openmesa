@@ -249,6 +249,7 @@ impl RegLatencySM80 {
             Op::Shfl(_) => DecoupledAgu,
             Op::Ldsm(_) => DecoupledAgu,
             Op::Nanosleep(_) => Decoupled,
+            Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => Decoupled,
             x => {
                 panic!("Illegal instuction in reg category {}", x);
             }
@@ -898,6 +899,9 @@ impl PredLatencySM80 {
 
             Op::Vote(_) => PredLatencySM80::Disp_Alu,
             Op::Match(_) => PredLatencySM80::Decoupled,
+            Op::Ldgsts(_) | Op::LdgdEpbar(_) | Op::Depbar(_) => {
+                PredLatencySM80::Decoupled
+            }
             _ => {
                 panic!("Illegal op in sm80 pred latency {}", op);
             }
@@ -1089,7 +1093,8 @@ impl URegLatencySM80 {
             | Op::Ld(_)
             | Op::Ldsm(_)
             | Op::St(_)
-            | Op::Atom(_) => vdecoupled,
+            | Op::Atom(_)
+            | Op::Ldgsts(_) => vdecoupled,
             Op::SuLd(_) | Op::SuSt(_) | Op::SuAtom(_) => vdecoupled,
             Op::Ldc(_) => {
                 if uniform_op {

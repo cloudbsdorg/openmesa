@@ -259,13 +259,15 @@ impl DepGraph {
 
 struct BarAlloc {
     num_bars: u8,
+    reserve_zero: bool,
     bar_dep: [usize; 6],
 }
 
 impl BarAlloc {
-    pub fn new() -> BarAlloc {
+    pub fn new(reserve_zero: bool) -> BarAlloc {
         BarAlloc {
             num_bars: 6,
+            reserve_zero,
             bar_dep: [usize::MAX; 6],
         }
     }
@@ -281,18 +283,29 @@ impl BarAlloc {
     }
 
     pub fn free_bar(&mut self, bar: u8) {
+        // Scoreboard 0 stays reserved in the functions that emit a commit
+        // (SPEC.md 7).
+        if self.reserve_zero && bar == 0 {
+            return;
+        }
         debug_assert!(!self.bar_is_free(bar));
         self.bar_dep[usize::from(bar)] = usize::MAX;
     }
 
     pub fn try_find_free_bar(&self) -> Option<u8> {
-        (0..self.num_bars).find(|&bar| self.bar_is_free(bar))
+        // Scoreboard 0 is reserved for the asynchronous copy's commit and
+        // wait in the functions that emit one (SPEC.md 7): the commit writes
+        // it and the wait reads it, and no other instruction may be given it.
+        let first = if self.reserve_zero { 1 } else { 0 };
+        (first..self.num_bars).find(|&bar| self.bar_is_free(bar))
     }
 
     pub fn free_some_bar(&mut self) -> u8 {
-        // Get the oldest by looking for the one with the smallest dep
-        let mut bar = 0;
-        for b in 1..self.num_bars {
+        // Get the oldest by looking for the one with the smallest dep, never
+        // freeing the reserved scoreboard 0.
+        let first = if self.reserve_zero { 1 } else { 0 };
+        let mut bar = first;
+        for b in (first + 1)..self.num_bars {
             if self.bar_dep[usize::from(b)] < self.bar_dep[usize::from(bar)] {
                 bar = b;
             }
@@ -700,7 +713,12 @@ fn assign_barriers(f: &mut Function, sm: &ShaderModelInfo) {
         }
     }
 
-    let mut bars = BarAlloc::new();
+    let reserve_zero = f.blocks.iter().any(|b| {
+        b.instrs
+            .iter()
+            .any(|i| matches!(i.op, Op::LdgdEpbar(_) | Op::Depbar(_)))
+    });
+    let mut bars = BarAlloc::new(reserve_zero);
 
     for (bi, b) in f.blocks.iter_mut().enumerate() {
         for (ip, instr) in b.instrs.iter_mut().enumerate() {
@@ -711,6 +729,11 @@ fn assign_barriers(f: &mut Function, sm: &ShaderModelInfo) {
                     bars.free_bar(bar);
                 }
             }
+            if matches!(instr.op, Op::Depbar(_)) {
+                // The wait's wait mask is empty: the DEPBAR's own scoreboard
+                // field names the scoreboard it waits on (SPEC.md 6).
+                wait_mask = 0;
+            }
             instr.deps.add_wt_bar_mask(wait_mask);
 
             if instr.needs_yield() {
@@ -718,6 +741,17 @@ fn assign_barriers(f: &mut Function, sm: &ShaderModelInfo) {
             }
 
             if !sm.op_needs_scoreboard(&instr.op) {
+                continue;
+            }
+
+            if matches!(instr.op, Op::LdgdEpbar(_)) {
+                // The commit's write barrier is scoreboard 0 in every sample,
+                // its read barrier is 0, its wait mask is empty and its
+                // control bits are zero (SPEC.md 5).
+                let (_, wr_dep) = deps.get_instr_deps(bi, ip);
+                bars.set_bar_dep(0, wr_dep);
+                instr.deps.set_rd_bar(0);
+                instr.deps.set_wr_bar(0);
                 continue;
             }
 
@@ -1010,7 +1044,12 @@ fn calc_delays(f: &mut Function, sm: &ShaderModelInfo) -> u64 {
         for (ip, i) in b.instrs.iter_mut().enumerate() {
             let delay = cycles[ip] - cycles.get(ip + 1).copied().unwrap_or(0);
             let delay: u8 = delay.try_into().expect("Delay overflow");
-            i.deps.delay = delay.max(MIN_INSTR_DELAY);
+            // The commit carries zero control bits, delay included (SPEC.md 5).
+            i.deps.delay = if matches!(i.op, Op::LdgdEpbar(_)) {
+                0
+            } else {
+                delay.max(MIN_INSTR_DELAY)
+            };
         }
     }
 
@@ -1044,7 +1083,7 @@ fn calc_delays(f: &mut Function, sm: &ShaderModelInfo) -> u64 {
             instr.op = Op::Nop(OpNop { label: None });
             [instr].into()
         } else if sm.exec_latency(&instr.op) > 1
-            && !matches!(instr.op, Op::Trap(_))
+            && !matches!(instr.op, Op::Trap(_) | Op::Depbar(_))
         {
             // It's unclear exactly why but the blob inserts a Nop with a delay
             // of 2 after every instruction which has an exec latency.  Perhaps
