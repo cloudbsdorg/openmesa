@@ -70,6 +70,14 @@ struct ptx_nir_reg {
     * address set it.
     */
    enum ptx_nir_space space;
+
+   /*
+    * CloudBSD fork: the value of the register, when the builder knows it
+    * (the address of an object, a constant, a sum of those): see
+    * ptx_nir_facts.h.  Every ordinary write clears it.
+    */
+   bool known;
+   uint64_t value;
 };
 
 /* One object of the module: a shared or a local array. */
@@ -223,6 +231,14 @@ struct ptx_nir_ctx {
     */
    uint8_t *const_data;
    uint64_t const_cap;
+
+   /*
+    * CloudBSD fork: what the builder knows about the local memory (the
+    * values stored at known addresses) and the printf table of the kernel;
+    * ptx_nir_facts.h.
+    */
+   struct ptx_nir_facts *facts;
+   struct ptx_nir_printf *printf_table;
 };
 
 /*

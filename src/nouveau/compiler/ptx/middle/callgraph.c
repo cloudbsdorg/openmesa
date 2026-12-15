@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /*
  * The index of the function of the name in the module, or -1.
@@ -134,6 +135,10 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
                       call.callee);
          return false;
       }
+      /* CloudBSD fork: vprintf is lowered by the compiler: no body to walk. */
+      if (!module->funcs[target].has_body &&
+          ptx_nir_is_builtin_call(call.callee))
+         continue;
       if (!module->funcs[target].has_body) {
          ptx_nir_fail(ctx, stmt->line, "the function %s has no body in the module: "
                                "linking another module is not supported",

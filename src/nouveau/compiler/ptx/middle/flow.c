@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /* A new block at the end of the body of the function. */
 nir_block *
@@ -329,6 +330,9 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    ctx->block = cont;
    ctx->b.cursor = nir_after_block(cont);
+
+   /* The instruction may or may not have run: what it wrote is unknown. */
+   ptx_nir_facts_forget(ctx);
    return true;
 }
 

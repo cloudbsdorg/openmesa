@@ -104,6 +104,34 @@ atomic_add_amount(nir_shader *s)
    return nir_src_as_int(a->src[1]);
 }
 
+/* The constants the 32-bit stores of global memory write, in order. */
+static unsigned
+store_constants(nir_shader *shader, int64_t *out, unsigned max, unsigned *all)
+{
+   unsigned n = 0;
+
+   *all = 0;
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            nir_intrinsic_instr *intr;
+
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic != nir_intrinsic_store_global)
+               continue;
+            (*all)++;
+            if (intr->src[0].ssa->bit_size == 32 &&
+                nir_src_is_const(intr->src[0]) && n < max)
+               out[n++] = nir_src_as_int(intr->src[0]);
+         }
+      }
+   }
+
+   return n;
+}
+
 static void
 test_one_record(void)
 {
@@ -128,9 +156,9 @@ test_one_record(void)
       return;
    }
 
-   check(count_intr(s, nir_intrinsic_global_atomic) >= 1,
-         "vprintf reserves its record with an atomic add", "%u atomics",
-         count_intr(s, nir_intrinsic_global_atomic));
+   check(count_intr(s, nir_intrinsic_global_atomic) == 2,
+         "vprintf reserves its record with an atomic add and counts a drop "
+         "with another", "%u atomics", count_intr(s, nir_intrinsic_global_atomic));
    check(atomic_add_amount(s) == PTX_PRINTF_RECORD_HEADER +
                                     3 * PTX_PRINTF_SLOT_BYTES,
          "a record is the header and one slot per conversion",
@@ -139,6 +167,17 @@ test_one_record(void)
             !strcmp(entry, "v=%d x=%lld f=%f\n"),
          "the format string is entry 0 of the table of the image",
          "%u entries, entry 0 '%s'", out.printf_entries, entry);
+   {
+      int64_t c[8];
+      unsigned all, n = store_constants(s, c, ARRAY_SIZE(c), &all);
+
+      check(all == 2 + 3 && n == 2 && c[0] == PTX_PRINTF_RECORD_HEADER +
+                                                 3 * PTX_PRINTF_SLOT_BYTES &&
+               c[1] == 0,
+            "the record stores its size, its format id and one slot per "
+            "conversion", "%u stores, %u constants: %lld %lld", all, n,
+            (long long)c[0], (long long)c[1]);
+   }
    check(out.printf_bytes ==
             4 + 4 + (unsigned)strlen("v=%d x=%lld f=%f\n"),
          "the table is a count, then a length and the bytes of each entry",
@@ -182,6 +221,13 @@ test_two_calls(void)
    check(s != NULL, "three vprintf calls of two formats lower", "%s at line %u",
          diag.msg, diag.line);
    if (s) {
+      int64_t c[8];
+      unsigned all, n = store_constants(s, c, ARRAY_SIZE(c), &all);
+
+      check(n == 6 && c[1] == 0 && c[3] == 1 && c[5] == 0,
+            "each call stores the id of its own format",
+            "%u constants: %lld %lld %lld", n, (long long)c[1],
+            (long long)c[3], (long long)c[5]);
       check(out.printf_entries == 2 && table_entry(&out, 0, e0, sizeof(e0)) &&
                table_entry(&out, 1, e1, sizeof(e1)) && !strcmp(e0, "a\n") &&
                !strcmp(e1, "b\n"),
@@ -276,6 +322,26 @@ test_refusals(void)
                         set_fmt0);
    refused("an unknown conversion is refused", body, "k",
            "the conversion %q of the format");
+
+   {
+      char many[PTX_PRINTF_MAX_ARGS * 2 + 3] = "";
+      unsigned i;
+      char *big = ralloc_size(ctx, PTX_PRINTF_MAX_FORMAT_BYTES + 8);
+
+      for (i = 0; i <= PTX_PRINTF_MAX_ARGS; i++)
+         strcat(many, "%d");
+      body = printf_kernel(ctx, string_object(ctx, "fmt0", many), "", "",
+                           set_fmt0);
+      refused("a format of more conversions than a record holds is refused",
+              body, "k", "more than 32 conversions");
+
+      memset(big, 'a', PTX_PRINTF_MAX_FORMAT_BYTES + 4);
+      big[PTX_PRINTF_MAX_FORMAT_BYTES + 4] = '\0';
+      body = printf_kernel(ctx, string_object(ctx, "fmt0", big), "", "",
+                           set_fmt0);
+      refused("a format over the limit is refused", body, "k",
+              "the format of vprintf is not a constant string");
+   }
    ralloc_free(ctx);
 }
 

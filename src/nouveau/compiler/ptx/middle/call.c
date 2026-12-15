@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /*
  * call: the function is built where the call stands.  The objects the call
@@ -96,6 +97,12 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    target = ptx_nir_find_func(ctx, call.callee);
+
+   /* CloudBSD fork: vprintf is the compiler's own, there is no body. */
+   if (target >= 0 && !ctx->module->funcs[target].has_body &&
+       ptx_nir_is_builtin_call(call.callee))
+      return ptx_nir_lower_vprintf(ctx, insn, &call);
+
    if (target < 0 || !ctx->module->funcs[target].has_body) {
       ptx_nir_fail(ctx, insn->line, "the function %s is not defined in the module",
                    call.callee);

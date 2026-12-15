@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /*
  * The arithmetic operations of the module.  The PTX ISA says div and rem
@@ -50,6 +51,8 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct ptx_nir_ty ty;
    nir_def *value;
    enum ptx_nir_space space = PTX_NIR_NSPACES;
+   uint64_t known_value = 0;
+   bool known;
    unsigned i;
 
    /* CloudBSD fork: a vector of registers on one side splits or packs. */
@@ -65,12 +68,19 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!value)
       return false;
 
+   /* CloudBSD fork: read the fact of the source before the write clears it. */
+   known = ty.bits == 64 && !ty.is_float &&
+           ptx_nir_known_value(ctx, &insn->operands[1], &known_value);
+
    if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line))
       return false;
 
    /* Only a 64-bit value is an address. */
    if (ty.bits != 64)
       return true;
+
+   if (known)
+      ptx_nir_set_reg_known(ctx, insn->operands[0].name, known_value);
 
    if (!strcmp(insn->opcode, "cvta")) {
       for (i = 0; i < insn->nmodifiers; i++) {
@@ -415,9 +425,15 @@ propagate_address_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    bool is_add = !strcmp(insn->opcode, "add");
    bool is_sub = !strcmp(insn->opcode, "sub");
    enum ptx_nir_space space;
+   uint64_t a, b;
 
    if (dst_ty->is_float || dst_ty->bits != 64 || (!is_add && !is_sub))
       return;
+
+   /* The sum of two facts is a fact (the sources are read after the write). */
+   if (ptx_nir_known_value(ctx, &insn->operands[1], &a) &&
+       ptx_nir_known_value(ctx, &insn->operands[2], &b))
+      ptx_nir_set_reg_known(ctx, insn->operands[0].name, is_add ? a + b : a - b);
 
    space = ptx_nir_operand_space(ctx, &insn->operands[1]);
    if (space == PTX_NIR_NSPACES && is_add)

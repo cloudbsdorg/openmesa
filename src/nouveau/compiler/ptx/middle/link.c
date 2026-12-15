@@ -24,6 +24,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /* The function of a module that a name names, or NULL. */
 static const struct ptx_func *
@@ -315,6 +316,10 @@ unresolved_one_call(void *ctx, const char *callee)
    const char **grown;
 
    if (_mesa_hash_table_search(u->seen, callee))
+      return true;
+
+   /* The calls the compiler lowers itself (vprintf) need no definition. */
+   if (ptx_nir_is_builtin_call(callee))
       return true;
 
    /* A prototype alone is not a body: the libdevice has to define it. */

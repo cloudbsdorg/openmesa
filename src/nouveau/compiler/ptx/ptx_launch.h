@@ -65,7 +65,9 @@ extern "C" {
  *   PTX_PRINTF_OFF_CAPACITY  u32 the bytes of the records area, set by the
  *                            launch (a multiple of PTX_PRINTF_RECORD_ALIGN)
  *   PTX_PRINTF_OFF_WRITE     u32 the bytes of records the kernels reserved,
- *                            advanced atomically; may exceed the capacity
+ *                            advanced atomically, and only while it is below
+ *                            the capacity: it passes the capacity by the
+ *                            records in flight at most, so it cannot wrap
  *   PTX_PRINTF_OFF_DROPPED   u32 the count of records that did not fit
  *   PTX_PRINTF_RECORDS       the records, one after the other
  *
@@ -76,8 +78,9 @@ extern "C" {
  * a pointer, or a double.  The slot of an "%s" holds the table index of the
  * string.  A record whose reserved range ends past the capacity is not
  * written and counts in dropped; no record after it fits either, because
- * write_offset only grows.  The host reads records from PTX_PRINTF_RECORDS
- * up to min(write_offset, capacity).
+ * write_offset only grows.  A kernel that finds write_offset at or past the
+ * capacity counts the record in dropped and does not reserve.  The host reads
+ * records from PTX_PRINTF_RECORDS up to min(write_offset, capacity).
  *
  * The table: the format strings and the "%s" strings of the kernel, written
  * into the image by the compiler: a u32 count, then for each entry a u32

@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /* The state space a modifier of the instruction names, or NSPACES. */
 static enum ptx_nir_space
@@ -120,8 +121,8 @@ spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
 }
 
 /* The space of the value stored at an address, or NSPACES. */
-static enum ptx_nir_space
-spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+enum ptx_nir_space
+ptx_nir_spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
              unsigned bytes)
 {
    unsigned i;
@@ -266,7 +267,7 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (space == PTX_NIR_PARAM && ty->bits == 64)
       prov = PTX_NIR_GLOBAL;
    else if (space == PTX_NIR_LOCAL)
-      prov = spill_lookup(ctx, base, offset, bytes);
+      prov = ptx_nir_spill_lookup(ctx, base, offset, bytes);
 
    value = nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty));
    if (dst_ty.bits > ty->bits)
@@ -276,6 +277,10 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
 
    ptx_nir_set_reg_space(ctx, insn->operands[0].name, prov);
+
+   /* CloudBSD fork: a value stored at this known address is a fact. */
+   if (space == PTX_NIR_LOCAL && ty->bits == dst_ty.bits)
+      ptx_nir_facts_load(ctx, &insn->operands[1], bytes, insn->operands[0].name);
 
    return true;
 }
@@ -315,9 +320,12 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
 
-   if (space == PTX_NIR_LOCAL)
+   if (space == PTX_NIR_LOCAL) {
       spill_record(ctx, base, offset, bytes,
                    ptx_nir_operand_space(ctx, &insn->operands[1]));
+      /* CloudBSD fork: the value stored at a known address is a fact. */
+      ptx_nir_facts_store(ctx, &insn->operands[0], bytes, &insn->operands[1]);
+   }
 
    return true;
 }

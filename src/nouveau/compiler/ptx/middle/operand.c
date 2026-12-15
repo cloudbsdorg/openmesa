@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /* A special register: its name, the system value it reads, its components. */
 struct ptx_nir_sreg {
@@ -403,6 +404,7 @@ ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
     * an address (cvta, mov, add, sub, a load) set the space again after this.
     */
    reg->space = PTX_NIR_NSPACES;
+   reg->known = false;
    ptx_nir_spill_forget(ctx, reg->var);
    return true;
 }

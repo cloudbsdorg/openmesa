@@ -50,6 +50,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /* The options of the shader.  The shader keeps the pointer to them. */
 static const struct nir_shader_compiler_options ptx_nir_options = { 0 };
@@ -308,6 +309,7 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
       ctx.out->dynamic_shared_offset = ctx.shader->info.shared_size;
       ctx.out->dynamic_shared_align = ctx.dyn_align;
       ctx.out->const_bytes = ctx.shader->constant_data_size;
+      ptx_nir_printf_report(&ctx);
    }
    ctx.shader->scratch_size = (unsigned)ctx.arenas[PTX_NIR_LOCAL].used;
 

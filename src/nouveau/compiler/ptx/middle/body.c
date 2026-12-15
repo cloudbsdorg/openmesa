@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_facts.h"
 
 /* The variables of the registers a declaration names. */
 static bool
@@ -43,6 +44,8 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->ty = ty;
       reg->type = decl->type;
       reg->space = PTX_NIR_NSPACES;
+      reg->known = false;
+      reg->value = 0;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -185,6 +188,9 @@ lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
 
       if (stmt->kind == PTX_STMT_LABEL) {
          nir_block *label = ptx_nir_find_label(ctx, stmt->u.label.name);
+
+         /* A label is a join: another path may arrive with other values. */
+         ptx_nir_facts_forget(ctx);
 
          if (ctx->block) {
             /* The block that ends here falls into the label. */
