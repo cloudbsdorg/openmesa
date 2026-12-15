@@ -55,6 +55,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
+| `middle/bits.c` | prmt, shf, bfi, bfind and lop3 |
 | `middle/vec.c` | ld and st of a vector (.v2, .v4, .v8) |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
@@ -399,6 +400,34 @@ deeper is refused with the limit.
 - `red.global.add.v2.f32` and `.v4.f32` are one atomic add of each element at
   the address of the element, each element is atomic on its own, the vector as a whole is not.  The half-float forms are refused (NIR has no atomic on halves), and so
   is `.noftz` on anything but a float add.
+
+## Bit forms
+
+Each is NIR operations that match the ISA exactly, or an exact sequence of
+them where NIR has no operation that does (NAK has the instruction in some
+cases and NIR has no way to ask for it; the sequence is then what NAK folds
+back).
+
+- `prmt.b32{.mode} d, a, b, c`: the generic mode is NIR's `prmt_nv`, with
+  the selector `c` (the four nibbles of its low half; the msb of a nibble
+  replicates the sign).  `.f4e`, `.b4e`, `.rc8`, `.ecl`, `.ecr` and `.rc16`
+  make the selector of the generic form from the two low bits of `c`, from
+  the tables of the ISA; the sign is not replicated in them.
+- `shf.{l,r}.{clamp,wrap}.b32 d, a, b, c`: the funnel shift of `{b, a}`.  NIR
+  has the right shift by the wrapped amount (`shfr`); the left shift, the
+  amount 32 of the clamped form and the amount 0 are the edge cases around it.
+- `bfi.{b32,b64} f, a, b, c, d`: NIR has no operation with the ISA's range
+  rules (a start beyond the width, a length that runs past it), so the mask
+  of the field is made from the position and the length (each taken modulo
+  256) and the field is inserted with it.
+- `bfind{.shiftamt}.{u32,s32,u64,s64} d, a`: `ufind_msb` and `ifind_msb` (and
+  their `_rev` forms for `.shiftamt`) on 32 bits; the 64-bit forms are made of
+  the two halves, because NAK's find-first-one takes 32 bits.  No bit found is
+  `0xffffffff`.
+- `lop3.b32 d, a, b, c, immLut`: NAK has the LOP3 but NIR has no operation for
+  it, so the table is made of and, or and not (a mux of two functions of b and
+  c) and NAK folds it back into one LOP3.  The table is a constant; the forms
+  with a predicate result (`lop3.or`, `lop3.and`) are refused.
 
 ## Slice 3: NAK and `nvptx-compile`
 

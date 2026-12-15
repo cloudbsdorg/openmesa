@@ -467,6 +467,16 @@ ptx_nir_lower_vec_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                       uint64_t offset, const struct ptx_nir_ty *ty,
                       unsigned width);
 
+/* The bit forms (middle/bits.c): the lowering of one instruction. */
+#define PTX_NIR_LOWERING(name) \
+   bool name(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+
+PTX_NIR_LOWERING(ptx_nir_lower_prmt);
+PTX_NIR_LOWERING(ptx_nir_lower_shf);
+PTX_NIR_LOWERING(ptx_nir_lower_bfi);
+PTX_NIR_LOWERING(ptx_nir_lower_bfind);
+PTX_NIR_LOWERING(ptx_nir_lower_lop3);
+
 bool
 ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 

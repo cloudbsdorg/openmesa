@@ -138,6 +138,11 @@ static const struct {
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "trap", "brkpt" }, lower_trap },
+   { { "prmt" }, ptx_nir_lower_prmt },
+   { { "shf" }, ptx_nir_lower_shf },
+   { { "bfi" }, ptx_nir_lower_bfi },
+   { { "bfind" }, ptx_nir_lower_bfind },
+   { { "lop3" }, ptx_nir_lower_lop3 },
 };
 
 /* The instruction of a statement, without its guard. */

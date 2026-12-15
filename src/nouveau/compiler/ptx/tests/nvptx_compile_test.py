@@ -859,5 +859,33 @@ for sm in (75, 80, 90, 120):
     check(rc == 0 and isinstance(parse_frame(out), list),
           "red.global.add.v2.f32 compiles for sm_%d" % sm, err)
 
+# The bit forms compile for every target NAK has: prmt in each mode, shf,
+# bfi and bfind on 32 and 64 bits, and lop3.
+BIT_FORMS = {
+    "prmt": "prmt.b32 %r5, %r1, %r2, %r3;",
+    "prmt.f4e": "prmt.b32.f4e %r5, %r1, %r2, %r3;",
+    "prmt.rc16": "prmt.b32.rc16 %r5, %r1, %r2, %r3;",
+    "shf.l.clamp": "shf.l.clamp.b32 %r5, %r1, %r2, %r3;",
+    "shf.r.wrap": "shf.r.wrap.b32 %r5, %r1, %r2, %r3;",
+    "bfi.b32": "bfi.b32 %r5, %r1, %r2, %r3, %r4;",
+    "bfi.b64": "bfi.b64 %q5, %q1, %q2, %r3, %r4;",
+    "bfind.s32": "bfind.shiftamt.s32 %r5, %r1;",
+    "bfind.u64": "bfind.u64 %r5, %q1;",
+    "lop3": "lop3.b32 %r5, %r1, %r2, %r3, 0xe8;",
+}
+for name, insn in BIT_FORMS.items():
+    for sm in (75, 80, 90, 120):
+        mod = (".version 9.0\n.target sm_%d\n.address_size 64\n" % sm +
+               ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+               "\t.reg .b32 %r<9>;\n\t.reg .b64 %q<6>;\n"
+               "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+               "\tmov.u32 %r2, %ntid.x;\n\tmov.u32 %r3, %ctaid.x;\n"
+               "\tmov.u32 %r4, %nctaid.x;\n\tcvt.u64.u32 %q1, %r1;\n"
+               "\tcvt.u64.u32 %q2, %r2;\n\t" + insn +
+               "\n\tst.global.b32 [%rd1], %r5;\n\tret;\n}\n")
+        rc, out, err = run(["--sm", str(sm)], mod)
+        check(rc == 0 and isinstance(parse_frame(out), list),
+              "%s compiles for sm_%d" % (name, sm), err)
+
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

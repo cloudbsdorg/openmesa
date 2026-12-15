@@ -202,4 +202,7 @@ run_vec(void);
 void
 run_vecred(void);
 
+void
+run_bits(void);
+
 #endif
