@@ -123,6 +123,10 @@ test_refused(void)
         "mov.b64 {%r1, %r2}, {%r3, %r4};", "one side" },
       { "a pack of an immediate element is refused",
         "mov.b64 %q1, {%r1, 5};", "is not a register" },
+      { "a pack into a destination that is not a register is refused",
+        "mov.b64 5, {%r1, %r2};", "destination of mov" },
+      { "a pack into a sink is refused",
+        "mov.b64 _, {%r1, %r2};", "destination of mov" },
       { "a vector of a non-vector width is refused",
         "mov.b32 {%r1, %r2}, %r3;", "holds 32 bits" },
    };

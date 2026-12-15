@@ -77,6 +77,7 @@ ptx_nir_lower_mov_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    const struct ptx_operand *src = &insn->operands[1];
    struct ptx_nir_ty ty;
    nir_builder *b = &ctx->b;
+   struct ptx_nir_reg *regs[PTX_MAX_VECTOR];
    unsigned width, i;
    nir_def *whole;
 
@@ -95,6 +96,12 @@ ptx_nir_lower_mov_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    if (vec == src) {
       struct ptx_nir_ty rty = ty;
+
+      if (dst->kind != PTX_OPERAND_REG) {
+         ptx_nir_fail(ctx, insn->line, "the destination of mov is not a "
+                      "register: a vector is packed into a register");
+         return false;
+      }
 
       whole = nir_imm_intN_t(b, 0, ty.bits);
       for (i = 0; i < vec->nelems; i++) {
@@ -129,20 +136,16 @@ ptx_nir_lower_mov_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (!whole)
       return false;
 
-   /* Check every element before any is written: a half split is a bug. */
+   /* Resolve every element before any is written: a half split is a bug. */
    for (i = 0; i < vec->nelems; i++) {
-      struct ptx_nir_reg *reg;
-
-      if (!element_reg(ctx, insn, &vec->elems[i], width, &reg))
+      if (!element_reg(ctx, insn, &vec->elems[i], width, &regs[i]))
          return false;
    }
 
    for (i = 0; i < vec->nelems; i++) {
-      struct ptx_nir_reg *reg;
       nir_def *part;
 
-      element_reg(ctx, insn, &vec->elems[i], width, &reg);
-      if (!reg)
+      if (!regs[i])
          continue;
 
       part = nir_u2uN(b, nir_ushr_imm(b, whole, i * width), width);
