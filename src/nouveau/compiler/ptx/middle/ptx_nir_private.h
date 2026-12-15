@@ -28,6 +28,7 @@ enum ptx_nir_space {
    PTX_NIR_GLOBAL,
    PTX_NIR_SHARED,
    PTX_NIR_LOCAL,
+   PTX_NIR_CONST,
    PTX_NIR_NSPACES,
 };
 
@@ -204,6 +205,15 @@ struct ptx_nir_ctx {
     */
    struct ptx_nir_spill *spills;
    unsigned nspills;
+
+   /*
+    * CloudBSD fork: the constant data of the module: the values of the
+    * initialized .const and .global objects, in the order of their rooms in
+    * the const arena.  The bytes of the arena that no object covers (the
+    * padding of an alignment) are zero.  constdata.c fills them.
+    */
+   uint8_t *const_data;
+   uint64_t const_cap;
 };
 
 /*
@@ -281,6 +291,25 @@ ptx_nir_fail(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...);
 
 bool
 ptx_nir_ty_of_ptx_type(enum ptx_type type, struct ptx_nir_ty *ty);
+
+/*
+ * The values of the initializer of a declaration as the bytes of its object,
+ * little endian, size bytes of them at dst.  False, with a diagnostic, for an
+ * initializer the builder cannot represent: it is refused, never zero filled
+ * (constdata.c).
+ */
+bool
+ptx_nir_encode_init(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                    unsigned line, uint8_t *dst, uint64_t size);
+
+/* Grow the constant data of the module to cover the bytes of the arena. */
+bool
+ptx_nir_const_reserve(struct ptx_nir_ctx *ctx, unsigned line, uint64_t used);
+
+/* The stores that initialize the .local objects of a function body. */
+bool
+ptx_nir_init_locals(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+                    unsigned nstmts);
 
 bool
 ptx_nir_ty_of_modifier(const char *mod, struct ptx_nir_ty *ty);

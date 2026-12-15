@@ -174,25 +174,25 @@ ptx_nir_glsl_type_of_access(const struct ptx_nir_ty *ty)
    }
 }
 
-/* The state space a modifier names ("param", "global", "shared", "local"). */
+/* The state space a modifier names ("param", "global", "shared", ...). */
 bool
 ptx_nir_space_of_modifier(const char *mod, enum ptx_nir_space *space)
 {
-   if (!strcmp(mod, "param")) {
-      *space = PTX_NIR_PARAM;
-      return true;
-   }
-   if (!strcmp(mod, "global")) {
-      *space = PTX_NIR_GLOBAL;
-      return true;
-   }
-   if (!strcmp(mod, "shared")) {
-      *space = PTX_NIR_SHARED;
-      return true;
-   }
-   if (!strcmp(mod, "local")) {
-      *space = PTX_NIR_LOCAL;
-      return true;
+   static const struct {
+      const char *name;
+      enum ptx_nir_space space;
+   } names[] = {
+      { "param", PTX_NIR_PARAM },   { "global", PTX_NIR_GLOBAL },
+      { "shared", PTX_NIR_SHARED }, { "local", PTX_NIR_LOCAL },
+      { "const", PTX_NIR_CONST },
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(names); i++) {
+      if (!strcmp(mod, names[i].name)) {
+         *space = names[i].space;
+         return true;
+      }
    }
 
    return false;

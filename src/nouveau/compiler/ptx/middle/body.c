@@ -247,7 +247,8 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    ctx->labels = _mesa_string_hash_table_create(ctx->mem_ctx);
    ctx->label_targets = _mesa_string_hash_table_create(ctx->mem_ctx);
 
-   if (!declare_body(ctx, func->stmts, func->nstmts))
+   if (!declare_body(ctx, func->stmts, func->nstmts) ||
+       !ptx_nir_init_locals(ctx, func->stmts, func->nstmts))
       return false;
 
    n = count_flat(func->stmts, func->nstmts);

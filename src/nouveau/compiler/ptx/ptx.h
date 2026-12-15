@@ -90,7 +90,7 @@ enum ptx_linkage {
  *
  * A declaration may carry an initializer: ".const .b8 k[4] = {0, 1, 2, 3}".
  * Its values are kept in the order of the source, one operand each; the
- * builder does not use them yet.
+ * builder turns them into constant data (middle/constdata.c).
  */
 struct ptx_operand;
 

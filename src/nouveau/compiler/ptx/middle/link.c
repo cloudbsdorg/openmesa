@@ -18,9 +18,9 @@
  *
  * What the copy carries: the function's body, its parameters (in the
  * function), and the declarations the body names (the .const tables of the
- * libdevice among them).  A declaration with an initializer is still refused
- * by the layout, so a function that reads one of the tables is linked and
- * then refused there; the simple functions do not.
+ * libdevice among them).  A declaration with an initializer is constant data
+ * of the module (constdata.c), so a function that reads one of the tables is
+ * linked and compiled with its values.
  */
 
 #include "ptx_nir_private.h"

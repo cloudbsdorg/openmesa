@@ -201,6 +201,11 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
              enum ptx_nir_space *space)
 {
    *space = modifier_space(insn);
+
+   /* CloudBSD fork: an initialized .global object is constant data. */
+   if (*space == PTX_NIR_GLOBAL &&
+       ptx_nir_operand_space(ctx, addr_op->base) == PTX_NIR_CONST)
+      *space = PTX_NIR_CONST;
    if (*space != PTX_NIR_NSPACES)
       return true;
 
@@ -298,6 +303,13 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (space == PTX_NIR_PARAM) {
       ptx_nir_fail(ctx, insn->line, "a store to the parameter space is not supported "
                             "yet");
+      return false;
+   }
+
+   if (space == PTX_NIR_CONST) {
+      ptx_nir_fail(ctx, insn->line, "a store to the constant data is refused: "
+                            "an object of .const and an initialized .global "
+                            "object are read only here");
       return false;
    }
 

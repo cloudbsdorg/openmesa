@@ -193,6 +193,33 @@ line_of_module(const struct ptx_module *module)
    return module && module->nfuncs ? module->funcs[0].line : 0;
 }
 
+/* The variable of every state space, and the constant data in the shader. */
+static bool
+make_arenas(struct ptx_nir_ctx *ctx, unsigned line)
+{
+   struct ptx_nir_arena *cnst = &ctx->arenas[PTX_NIR_CONST];
+
+   if (!make_arena(ctx, PTX_NIR_PARAM, "param", nir_var_mem_ssbo, false, line) ||
+       !make_arena(ctx, PTX_NIR_GLOBAL, "global", nir_var_mem_global, true,
+                   line) ||
+       !make_arena(ctx, PTX_NIR_SHARED, "shared", nir_var_mem_shared, false,
+                   line) ||
+       !make_arena(ctx, PTX_NIR_LOCAL, "local", nir_var_shader_temp, false,
+                   line) ||
+       !make_arena(ctx, PTX_NIR_CONST, "const", nir_var_mem_constant, false,
+                   line))
+      return false;
+
+   /* CloudBSD fork: the values of the initialized objects (constdata.c). */
+   if (cnst->used) {
+      ctx->shader->constant_data_size = (unsigned)cnst->used;
+      ctx->shader->constant_data = ralloc_memdup(ctx->shader, ctx->const_data,
+                                                 ctx->shader->constant_data_size);
+   }
+
+   return true;
+}
+
 /*
  * Build the NIR of a PTX module.
  *
@@ -251,14 +278,7 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
                                   params && params->options ? params->options
                                                             : &ptx_nir_options);
 
-   if (!make_arena(&ctx, PTX_NIR_PARAM, "param", nir_var_mem_ssbo, false,
-                    line) ||
-       !make_arena(&ctx, PTX_NIR_GLOBAL, "global", nir_var_mem_global, true,
-                    line) ||
-       !make_arena(&ctx, PTX_NIR_SHARED, "shared", nir_var_mem_shared, false,
-                    line) ||
-       !make_arena(&ctx, PTX_NIR_LOCAL, "local", nir_var_shader_temp, false,
-                    line))
+   if (!make_arenas(&ctx, line))
       goto out_fail;
 
    for (i = 0; i < ctx.nlayouts; i++) {
@@ -279,6 +299,7 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
       ctx.out->dynamic_shared = ctx.ndyn != 0;
       ctx.out->dynamic_shared_offset = ctx.shader->info.shared_size;
       ctx.out->dynamic_shared_align = ctx.dyn_align;
+      ctx.out->const_bytes = ctx.shader->constant_data_size;
    }
    ctx.shader->scratch_size = (unsigned)ctx.arenas[PTX_NIR_LOCAL].used;
 
