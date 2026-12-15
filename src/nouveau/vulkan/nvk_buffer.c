@@ -234,6 +234,12 @@ nvk_GetPhysicalDeviceExternalBufferProperties(
    if (pExternalBufferInfo->flags)
       goto unsupported;
 
+   /* CloudBSD fork: only the handle types the backend can serve. */
+   VK_FROM_HANDLE(nvk_physical_device, pdev, physicalDevice);
+   if (!(pExternalBufferInfo->handleType &
+         nvk_external_memory_handle_types(pdev->nvkmd)))
+      goto unsupported;
+
    switch (pExternalBufferInfo->handleType) {
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:

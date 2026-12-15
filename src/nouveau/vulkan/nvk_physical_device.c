@@ -347,16 +347,64 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
    };
 }
 
+/* Whether a sync type can import and export a payload through a file
+ * descriptor: an opaque fd both ways, or a sync file (the runtime takes
+ * export_sync_file as what a sync file needs).
+ */
+static bool
+nvk_sync_type_has_fd(const struct vk_sync_type *type)
+{
+   return (type->import_opaque_fd && type->export_opaque_fd) ||
+          type->export_sync_file;
+}
+
+static bool
+nvk_sync_types_have_fd(const struct vk_sync_type *const *types)
+{
+   if (types == NULL)
+      return false;
+
+   for (; *types != NULL; types++) {
+      if (nvk_sync_type_has_fd(*types))
+         return true;
+   }
+   return false;
+}
+
 /* CloudBSD fork: the extensions NVK implements, limited to what the backend
- * can serve.
+ * can serve.  An extension the backend would refuse at its first call is not
+ * advertised: an application that sees it uses it.
  */
 void
 nvkmd_get_device_extensions(const struct nvk_instance *instance,
                             const struct nvkmd_pdev *nvkmd,
                             struct vk_device_extension_table *ext)
 {
+   const struct nvkmd_info *kmd = &nvkmd->kmd_info;
+
    nvk_get_device_extensions(instance, &nvkmd->dev_info,
-                             nvkmd->kmd_info.has_alloc_tiled, ext);
+                             kmd->has_alloc_tiled, ext);
+
+   if (!kmd->has_dma_buf) {
+      ext->KHR_external_memory_fd = false;
+      ext->EXT_external_memory_dma_buf = false;
+      ext->EXT_image_drm_format_modifier = false;
+   }
+   if (nvkmd->drm.render_dev == 0 && nvkmd->drm.primary_dev == 0)
+      ext->EXT_physical_device_drm = false;
+   if (!kmd->has_map_fixed)
+      ext->EXT_map_memory_placed = false;
+   if (!nvk_sync_types_have_fd(nvkmd->sync_types)) {
+      ext->KHR_external_semaphore_fd = false;
+      ext->KHR_external_fence_fd = false;
+   }
+   if (!nvkmd->dev_info.has_video) {
+      ext->KHR_video_queue = false;
+      ext->KHR_video_decode_queue = false;
+      ext->KHR_video_decode_h264 = false;
+      ext->KHR_video_maintenance1 = false;
+      ext->KHR_video_maintenance2 = false;
+   }
 }
 
 static void
@@ -743,9 +791,9 @@ nvk_get_device_features(const struct nv_device_info *info,
       .legacyVertexAttributes = true,
 
       /* VK_EXT_map_memory_placed */
-      .memoryMapPlaced = true,
+      .memoryMapPlaced = supported_extensions->EXT_map_memory_placed,
       .memoryMapRangePlaced = false,
-      .memoryUnmapReserve = true,
+      .memoryUnmapReserve = supported_extensions->EXT_map_memory_placed,
 
       /* VK_EXT_mesh_shader */
       .taskShader = info->cls_eng3d >= TURING_A,

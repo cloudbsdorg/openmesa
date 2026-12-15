@@ -566,6 +566,11 @@ nvk_GetPhysicalDeviceImageFormatProperties2(
          UNREACHABLE("Unsupported VkImageTiling");
       }
 
+      /* CloudBSD fork: only the handle types the backend can serve. */
+      if (!(external_info->handleType &
+            nvk_external_memory_handle_types(pdev->nvkmd)))
+         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+
       switch (external_info->handleType) {
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
          /* No special restrictions */

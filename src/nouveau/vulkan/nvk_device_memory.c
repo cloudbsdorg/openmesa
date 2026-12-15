@@ -40,8 +40,14 @@ const VkExternalMemoryProperties nvk_dma_buf_mem_props = {
 };
 
 VkExternalMemoryHandleTypeFlags
-nvk_external_memory_handle_types(UNUSED const struct nvkmd_pdev *nvkmd)
+nvk_external_memory_handle_types(const struct nvkmd_pdev *nvkmd)
 {
+   /* Both handle types are dma-buf under the hood (nvkmd_dev_import_dma_buf
+    * and nvkmd_mem_export_dma_buf), so they follow that capability.
+    */
+   if (!nvkmd->kmd_info.has_dma_buf)
+      return 0;
+
    return VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 }

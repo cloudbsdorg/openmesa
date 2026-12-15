@@ -85,6 +85,18 @@ static const struct vk_sync_type *const fd_sync_types[] = {
 	NULL,
 };
 
+/* A sync type that can only import an opaque fd: it serves no fd handle. */
+static const struct vk_sync_type import_only_type = {
+	.features = VK_SYNC_FEATURE_BINARY | VK_SYNC_FEATURE_GPU_WAIT |
+	    VK_SYNC_FEATURE_CPU_WAIT | VK_SYNC_FEATURE_CPU_RESET,
+	.import_opaque_fd = fd_import,
+};
+
+static const struct vk_sync_type *const import_only_types[] = {
+	&import_only_type,
+	NULL,
+};
+
 /* A backend that has every capability: the control. */
 static void
 make_full_backend(struct nvkmd_pdev *p)
@@ -210,17 +222,33 @@ test_each_capability_carries_its_extensions(void)
 	nvkmd_get_device_extensions(&instance, &p, &ext);
 	CHECK_MAP_FIXED_EXTS(ext, true);
 	CHECK_DMA_BUF_EXTS(ext, false);
+	CHECK_EQ(nvk_external_memory_handle_types(&p), NO_HANDLE_TYPES);
 
 	p = *pdev;
 	p.drm.render_dev = makedev(TEST_DRM_RENDER_MAJOR,
 	    TEST_DRM_RENDER_MINOR);
 	nvkmd_get_device_extensions(&instance, &p, &ext);
 	CHECK_DRM_NODE_EXTS(ext, true);
+	CHECK_EQ(nvk_external_memory_handle_types(&p), NO_HANDLE_TYPES);
 
 	p = *pdev;
 	p.sync_types = fd_sync_types;
 	nvkmd_get_device_extensions(&instance, &p, &ext);
 	CHECK_FD_SYNC_EXTS(ext, true);
+	CHECK_EQ(nvk_external_memory_handle_types(&p), NO_HANDLE_TYPES);
+
+	/* half an fd interface serves nothing */
+	p = *pdev;
+	p.sync_types = import_only_types;
+	nvkmd_get_device_extensions(&instance, &p, &ext);
+	CHECK_FD_SYNC_EXTS(ext, false);
+
+	/* a DRM node is a render or a primary device number */
+	p = *pdev;
+	p.drm.primary_dev = makedev(TEST_DRM_RENDER_MAJOR,
+	    TEST_DRM_RENDER_MINOR);
+	nvkmd_get_device_extensions(&instance, &p, &ext);
+	CHECK_DRM_NODE_EXTS(ext, true);
 }
 
 /* A backend with every capability keeps what the table lists. */
