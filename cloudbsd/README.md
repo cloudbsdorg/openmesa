@@ -44,7 +44,12 @@ set up with another `llvm-config`). `configure` prints the build options and
 `-Dvulkan-drivers=nvk -Dnvk-kmd=nvrm`, then the probes. NVK and its ICD are
 installed under `WORK/prefix`. `make test` runs on libnvrm's **fake backend**
 (`NVRM_BACKEND=fake`, profiles `discrete` and `unified`), so it needs no GPU
-and no nvidia driver. It also fails if an installed file name, the installed
+and no nvidia driver. The fake profiles are test data that libnvrm links
+only when built with `NVRM_FAKE_FIXTURES`; `make build` passes
+`NVRM_SRC/tests/libnvrm/fixtures/nvrm_fake_profiles.c` (`make.sh fake-fixtures`
+prints it and refuses when it is missing), and `make test` stops up front,
+naming the libnvrm, when that library carries no fake profile (a libnvrm
+installed under `/usr/local` carries none and is never used). It also fails if an installed file name, the installed
 ICD or the program output says "nouveau".
 
 The build needs **LLVM 19**: meson takes `llvm-config23` when both LLVMs are

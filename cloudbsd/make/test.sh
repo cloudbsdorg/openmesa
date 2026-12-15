@@ -10,6 +10,10 @@ do_test() {
 	refuse_root
 	check_llvm_config
 	[ -x "$(probe_bin)" ] && [ -x "$(compute_bin)" ] && [ -x "$(draw_bin)" ] && [ -x "$(pixels_test_bin)" ] && [ -f "$(icd_json)" ] || die "no build in $work: run make build first (with the same WORK)"
+	# the fake rows need a libnvrm built with the fake profiles: say so once
+	# here (the function names the library and what is missing) and stop,
+	# and do not let thirty rows fail one by one
+	libnvrm_has_fake_profiles "$(libnvrm_dir)/libnvrm.so" || exit 1
 	mkdir -p "$work/tmp" "$work/test"
 	out=$work/test
 

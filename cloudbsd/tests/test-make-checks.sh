@@ -733,7 +733,9 @@ done
 # CloudBSD fork: the diagnostic names the variable the user set, and the
 # usage names every command on a line of its own.
 out=$fixtures/mk-llvm-config-name.out
-env MK_LLVM_CONFIG=relative sh "$top/cloudbsd/make.sh" configure-tree \
+# (LLVM_CONFIG is unset: settings.sh exports one under make test, and a set
+# LLVM_CONFIG wins over MK_LLVM_CONFIG, so the case would not see its own.)
+env -u LLVM_CONFIG MK_LLVM_CONFIG=relative sh "$top/cloudbsd/make.sh" configure-tree \
     >"$out" 2>&1 || true
 assert_has 'the refusal names the variable the user set' "$out" \
     'make.sh: MK_LLVM_CONFIG is not an absolute path'
@@ -778,7 +780,7 @@ fi
 assert_has 'the refusal names the missing file and NVRM_SRC' "$out" \
     "no fake profile fixtures at $fixtures/no-libnvrm/tests/libnvrm/fixtures/nvrm_fake_profiles.c (set NVRM_SRC)"
 
-printf 'x\0discrete\0unified\0y' >"$fixtures/libnvrm-with-profiles.so"
+printf 'x\0discrete\0unified\0altra\0untabled\0sparse\0y' >"$fixtures/libnvrm-with-profiles.so"
 printf 'x\0empty\0y' >"$fixtures/libnvrm-no-profiles.so"
 run_case 'libnvrm-fake-profiles accepts a library that carries the profiles' 0 \
     sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-with-profiles.so"
@@ -786,11 +788,71 @@ run_case 'libnvrm-fake-profiles rejects a library with no fake profile' 1 \
     sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-no-profiles.so"
 run_case 'libnvrm-fake-profiles rejects a missing library' 2 \
     sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/missing.so"
+printf 'x\0discrete\0y' >"$fixtures/libnvrm-discrete-only.so"
+printf 'x\0unified\0y' >"$fixtures/libnvrm-unified-only.so"
+printf 'discrete GPU, unified memory\0' >"$fixtures/libnvrm-decoy.so"
+run_case 'libnvrm-fake-profiles rejects a library whose text only says discrete and unified' 1 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-decoy.so"
+run_case 'libnvrm-fake-profiles refuses no argument' 2 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles
+run_case 'libnvrm-fake-profiles refuses two arguments' 2 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-with-profiles.so" \
+    "$fixtures/libnvrm-with-profiles.so"
+sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-discrete-only.so" \
+    >"$fixtures/libnvrm-discrete-only.out" 2>&1 || true
+assert_has 'the refusal names a missing profile' "$fixtures/libnvrm-discrete-only.out" \
+    'missing fake profile: unified altra untabled sparse'
+run_case 'libnvrm-fake-profiles requires unified as well as discrete' 1 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-discrete-only.so"
+run_case 'libnvrm-fake-profiles requires discrete as well as unified' 1 \
+    sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-unified-only.so"
+
+# build-libnvrm hands the fixtures file to libnvrm's make, and stops before
+# it when the checkout has none.
+mkdir -p "$nvrm/lib/libnvrm/include/nvrm"
+: >"$nvrm/lib/libnvrm/include/nvrm/nvrm.h"
+out=$fixtures/build-libnvrm.out
+STUB_MAKE_ARGS=$fixtures/stub-make.args MK_LIBNVRM_MAKE="$top/cloudbsd/tests/stub-libnvrm-make.sh" \
+    MK_NVRM_SRC=$nvrm MK_WORK=$fixtures/build-libnvrm-work \
+    sh "$top/cloudbsd/make.sh" build-libnvrm >"$out" 2>&1 && got=0 || got=$?
+if [ "$got" -eq 0 ]; then
+	printf 'ok   %s\n' 'build-libnvrm builds with the stub make'
+else
+	printf 'FAIL %s (got %s)\n' 'build-libnvrm builds with the stub make' "$got"
+	fail=1
+fi
+assert_has 'build-libnvrm gives libnvrm the fake fixtures' "$fixtures/stub-make.args" \
+    "NVRM_FAKE_FIXTURES=$nvrm/tests/libnvrm/fixtures/nvrm_fake_profiles.c"
+# a relative NVRM_SRC reaches libnvrm's make (run in another directory) as an
+# absolute path
+rm -f "$fixtures/stub-make.args"
+(cd "$fixtures" && STUB_MAKE_ARGS=$fixtures/stub-make.args \
+    MK_LIBNVRM_MAKE="$top/cloudbsd/tests/stub-libnvrm-make.sh" \
+    MK_NVRM_SRC=fake-nvrm MK_WORK=$fixtures/build-libnvrm-work \
+    sh "$top/cloudbsd/make.sh" build-libnvrm) >"$fixtures/build-libnvrm-rel.out" 2>&1 || true
+assert_has 'build-libnvrm makes a relative NVRM_SRC absolute' "$fixtures/stub-make.args" \
+    "NVRM_FAKE_FIXTURES=$fixtures/fake-nvrm/tests/libnvrm/fixtures/nvrm_fake_profiles.c"
+rm -f "$fixtures/stub-make.args"
+out=$fixtures/build-libnvrm-nofix.out
+mkdir -p "$fixtures/nofix-nvrm/lib/libnvrm/include/nvrm"
+: >"$fixtures/nofix-nvrm/lib/libnvrm/include/nvrm/nvrm.h"
+STUB_MAKE_ARGS=$fixtures/stub-make.args MK_LIBNVRM_MAKE="$top/cloudbsd/tests/stub-libnvrm-make.sh" \
+    MK_NVRM_SRC=$fixtures/nofix-nvrm MK_WORK=$fixtures/build-libnvrm-work \
+    sh "$top/cloudbsd/make.sh" build-libnvrm >"$out" 2>&1 && got=0 || got=$?
+if [ "$got" -eq 1 ]; then
+	printf 'ok   %s\n' 'build-libnvrm refuses a checkout without the fixtures'
+else
+	printf 'FAIL %s (got %s)\n' 'build-libnvrm refuses a checkout without the fixtures' "$got"
+	fail=1
+fi
+assert_has 'build-libnvrm names the missing fixtures' "$out" 'no fake profile fixtures at'
+assert_absent 'build-libnvrm ran no make without the fixtures' "$fixtures/stub-make.args"
+
 out=$fixtures/libnvrm-no-profiles.out
 sh "$top/cloudbsd/make.sh" libnvrm-fake-profiles "$fixtures/libnvrm-no-profiles.so" \
     >"$out" 2>&1 || true
 assert_has 'the refusal names the library and the fix' "$out" \
-    'carries no fake profile; run make build'
+    'has no fake GPU (missing fake profile: discrete unified altra untabled sparse)'
 
 if [ "$fail" -eq 0 ]; then
 	printf '%s\n' 'test-make-checks: ok'

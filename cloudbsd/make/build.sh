@@ -59,16 +59,72 @@ do_configure() {
 	    "build directory: $work"
 }
 
+# The fake backend's profiles are made-up test data, not part of libnvrm
+# (nvidia-gb10-freebsd commit 81f134a): the library links them only when its
+# build is given the file that holds them.  Without it the fake backend has
+# no GPU and every test row that needs one fails.
+# The path is made absolute: libnvrm's make runs in another directory.
+fake_fixtures_file() {
+	case $nvrm_src in
+	/*) fx_root=$nvrm_src ;;
+	*) fx_root=$PWD/$nvrm_src ;;
+	esac
+	printf '%s\n' "$fx_root/tests/libnvrm/fixtures/nvrm_fake_profiles.c"
+}
+
+do_fake_fixtures() {
+	f=$(fake_fixtures_file)
+	[ -f "$f" ] || die "no fake profile fixtures at $f (set NVRM_SRC)"
+	printf '%s\n' "$f"
+}
+
+# The profile names of the fixtures file.  discrete, unified and altra are
+# the ones the test rows use; untabled and sparse are made-up names only the
+# fixtures carry, so a library whose own text says "discrete" or "unified"
+# is not taken for one built with them.
+fake_profile_names="discrete unified altra untabled sparse"
+
+# libnvrm_has_fake_profiles LIB: 0 when LIB carries every fixture profile
+# name, 1 when it lacks one (the missing names are said), 2 when LIB is
+# usage-wrong, missing or unreadable.
+libnvrm_has_fake_profiles() {
+	if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+		printf 'usage: make.sh libnvrm-fake-profiles LIB\n' >&2
+		return 2
+	fi
+	if [ ! -f "$1" ] || [ ! -r "$1" ]; then
+		printf 'make.sh: libnvrm at %s is missing or unreadable; run make build\n' "$1" >&2
+		return 2
+	fi
+	missing=
+	for name in $fake_profile_names; do
+		LC_ALL=C grep -aq -- "$name" "$1" && grep_status=0 || grep_status=$?
+		case $grep_status in
+		0) ;;
+		1) missing="$missing $name" ;;
+		*) return 2 ;;
+		esac
+	done
+	[ -z "$missing" ] && return 0
+	printf 'make.sh: %s has no fake GPU (missing fake profile:%s); build libnvrm with NVRM_FAKE_FIXTURES, which make build does\n' \
+	    "$1" "$missing" >&2
+	return 1
+}
+
 build_libnvrm() {
 	src=$nvrm_src/lib/libnvrm
 	[ -f "$src/include/nvrm/nvrm.h" ] || die "no libnvrm at $src (set NVRM_SRC)"
+	fixtures=$(do_fake_fixtures) || exit 1
 	mkdir -p "$(libnvrm_dir)"
-	set -- MAKEOBJDIR="$(libnvrm_dir)" MK_PROFILE=no MK_TESTS=no WITHOUT_MAN=yes
+	set -- MAKEOBJDIR="$(libnvrm_dir)" MK_PROFILE=no MK_TESTS=no WITHOUT_MAN=yes \
+	    NVRM_FAKE_FIXTURES="$fixtures"
 	if [ -n "${MK_OGKM:-}" ]; then
 		set -- "$@" OGKM="$MK_OGKM"
 	fi
 	# libnvrm is a FreeBSD bsd.lib.mk library: build it with the base make.
-	/usr/bin/make -C "$src" "$@"
+	# MK_LIBNVRM_MAKE is a test seam: the one executable that stands in for
+	# make(1), never words.
+	"${MK_LIBNVRM_MAKE:-/usr/bin/make}" -C "$src" "$@"
 	[ -f "$(libnvrm_dir)/libnvrm.so" ] || die "libnvrm did not build"
 }
 

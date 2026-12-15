@@ -60,6 +60,10 @@ USAGE="usage: make.sh <command>
   configure-tree      set the Mesa build tree up with the chosen llvm-config
   build               build libnvrm and NVK into WORK/prefix
   test                run the tests on libnvrm's fake backend
+  fake-fixtures       print the fake profile file libnvrm is built with
+  libnvrm-fake-profiles LIB
+                      check that LIB carries the fake profiles
+  build-libnvrm       build libnvrm only
   no-nouveau          fail when a file names nouveau
   no-gallium-nouveau  fail when the gallium nouveau sources are built
   no-host-visible-vram FILE
