@@ -161,6 +161,86 @@ if "the channel is dead (error notifier 13)" not in log:
 PYEOF
 }
 
+# draw_faults_at_engine STATUS JSONL ERRLOG: the draw test's outcome on the
+# fake backend (the fake engine runs one program of its own and faults any
+# other, error notifier 13).  Required: exit status 1; the device, the two
+# shader modules, the pipeline layout and the fence made; for each of the six
+# runs (renderpass and dynamic, each of triangle, quad and depth) a
+# vkCreateGraphicsPipelines and a vkEndCommandBuffer that are VK_SUCCESS, all
+# before the first submit; every step before the submit VK_SUCCESS; exactly one
+# vkQueueSubmit, the last step, of the first run, VK_ERROR_DEVICE_LOST; a
+# verdict naming that submit with ok false; and the driver log names the dead
+# channel and the error notifier 13.  What fails is said on stderr.
+draw_faults_at_engine() {
+	if [ "$#" -ne 3 ]; then
+		printf 'draw-faults-at-engine: usage: make.sh draw-faults-at-engine STATUS JSONL ERRLOG\n' >&2
+		return 2
+	fi
+	python3 -I - "$@" <<'PYEOF'
+import json, sys
+
+try:
+    status = int(sys.argv[1])
+except ValueError:
+    print("draw-faults-at-engine: STATUS must be an integer", file=sys.stderr)
+    sys.exit(2)
+jsonl, errlog = sys.argv[2], sys.argv[3]
+
+def no(msg):
+    print("draw test: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+if status != 1:
+    no("exit status %d, want 1" % status)
+try:
+    objs = [json.loads(l) for l in open(jsonl, encoding="utf-8") if l.strip()]
+    log = open(errlog, encoding="utf-8", errors="replace").read()
+except (OSError, ValueError) as e:
+    no("cannot read the output: %s" % e)
+steps = [o for o in objs if "step" in o]
+if not steps:
+    no("no step in the output")
+for need in ["vkCreateDevice", "vkCreateShaderModule vertex",
+             "vkCreateShaderModule fragment", "vkCreatePipelineLayout",
+             "vkCreateFence"]:
+    if not any(o["step"] == need and o.get("run") == "" for o in steps):
+        no("step %s missing" % need)
+runs = ["%s/%s" % (p, c) for p in ("renderpass", "dynamic")
+        for c in ("triangle", "quad", "depth")]
+if steps[-1]["step"] != "vkQueueSubmit" or \
+        [o["step"] for o in steps].count("vkQueueSubmit") != 1:
+    no("want exactly one vkQueueSubmit, as the last step")
+for r in runs:
+    for need in ["vkCreateGraphicsPipelines", "vkEndCommandBuffer"]:
+        if not any(o["step"] == need and o.get("run") == r for o in steps):
+            no("run %s: step %s missing" % (r, need))
+for o in steps[:-1]:
+    if o.get("result") != "VK_SUCCESS":
+        no("step %s (run %s) did not succeed: %s" % (o["step"], o.get("run"), o.get("result")))
+last = steps[-1]
+if last.get("result") != "VK_ERROR_DEVICE_LOST":
+    no("vkQueueSubmit result is %s, want VK_ERROR_DEVICE_LOST" % last.get("result"))
+if last.get("run") != runs[0]:
+    no("the first submit is of run %s, want %s" % (last.get("run"), runs[0]))
+v = [o for o in objs if "verdict" in o]
+if len(v) != 1 or v[0].get("verdict") != "a step failed: %s vkQueueSubmit" % runs[0] or v[0].get("ok") is not False:
+    no("verdict is not a failed vkQueueSubmit of %s: %s" % (runs[0], v))
+if "the channel is dead (error notifier 13)" not in log:
+    no("the driver log does not name the dead channel and error notifier 13")
+PYEOF
+}
+
+# draw_usage_refused OUTDIR ARG...: the draw test, run with these arguments,
+# is refused: exit status 4, the usage on stderr, nothing on stdout.
+draw_usage_refused() {
+	du_out=$1
+	shift
+	run_fake discrete "$(draw_bin)" "$@" >"$du_out/usage.draw.out" \
+	    2>"$du_out/usage.draw.err" && du_status=0 || du_status=$?
+	[ "$du_status" -eq 4 ] && [ ! -s "$du_out/usage.draw.out" ] &&
+	    grep -q '^usage: nvk-nvrm-draw ' "$du_out/usage.draw.err"
+}
+
 no_nouveau() {
 	if [ "$#" -eq 0 ]; then
 		printf '%s\n' 'no_nouveau: no file given (usage: make.sh no-nouveau FILE...)' >&2

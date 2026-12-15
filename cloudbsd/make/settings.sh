@@ -49,7 +49,8 @@ PKGS="meson ninja pkgconf python312 py312-mako py312-pyyaml py312-packaging \
 rust rust-bindgen-cli llvm19 libclc-llvm19 spirv-llvm-translator-llvm19 \
 spirv-tools glslang libdrm expat bison vulkan-headers vulkan-loader \
 vulkan-tools"
-TOOLS="git cc meson ninja rustc bindgen python3 pkg-config vulkaninfo"
+TOOLS="git cc meson ninja rustc bindgen python3 pkg-config vulkaninfo \
+glslangValidator"
 # CloudBSD fork: one command per line, with a short description, so that no
 # command name is split when the terminal is eighty columns wide.
 USAGE="usage: make.sh <command>
@@ -65,4 +66,6 @@ USAGE="usage: make.sh <command>
                       check a probe JSON Lines file for host-visible VRAM
   compute-faults-at-engine STATUS JSONL ERRLOG
                       check that the compute probe faulted at the engine
+  draw-faults-at-engine STATUS JSONL ERRLOG
+                      check that the draw test faulted at the engine
   clean               remove the build directory"

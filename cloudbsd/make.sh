@@ -34,6 +34,7 @@ test) do_test ;;
 no-nouveau) no_nouveau "$@" ;;
 no-host-visible-vram) no_host_visible_vram "$@" ;;
 compute-faults-at-engine) compute_faults_at_engine "$@" ;;
+draw-faults-at-engine) draw_faults_at_engine "$@" ;;
 no-gallium-nouveau) no_gallium_nouveau "$@" ;;
 clean) do_clean ;;
 *) printf '%s\n' "$USAGE" >&2; exit 1 ;;

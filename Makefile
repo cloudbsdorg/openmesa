@@ -57,8 +57,8 @@ help:
 		"  make build         build libnvrm, then NVK into WORK/prefix" \
 		"                     (see make configure for the options)" \
 		"  make test          the backend's unit tests, vulkaninfo --summary," \
-		"                     the probes and a compute dispatch on libnvrm's" \
-		"                     fake backend" \
+		"                     the probes, a compute dispatch and a draw test on" \
+		"                     libnvrm's fake backend" \
 		"  make clean         remove the build directory" \
 		"" \
 		"Switches:" \
