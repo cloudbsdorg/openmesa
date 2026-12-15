@@ -266,7 +266,24 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
       uint64_t offset;
 
       if (!ptx_nir_symbol_offset(ctx, op->name, &offset)) {
+         int func = ptx_nir_find_func(ctx, op->name);
          unsigned dline = ptx_nir_declared_line(ctx, op->name);
+
+         /*
+          * CloudBSD fork: the name of a function is its address, an opaque
+          * value of its own that the program may copy and compare.  An
+          * object that is declared somewhere else keeps the diagnostic below.
+          */
+         if (func >= 0 && !dline) {
+            if (ty->bits != 64) {
+               ptx_nir_fail(ctx, line, "the address of the function %s is 64 "
+                            "bits wide: use a 64-bit type", op->name);
+               return NULL;
+            }
+            return nir_imm_intN_t(&ctx->b, PTX_FUNC_ADDRESS_BASE +
+                                  (uint64_t)func * PTX_FUNC_ADDRESS_STRIDE,
+                                  64);
+         }
 
          /*
           * CloudBSD fork: a name that is declared somewhere else is not

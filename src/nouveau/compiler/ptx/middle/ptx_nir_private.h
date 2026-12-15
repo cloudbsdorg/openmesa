@@ -81,6 +81,15 @@ struct ptx_nir_symbol {
 };
 
 /*
+ * The address of a function: the base and the distance between two functions.
+ * The value is opaque.  The base is a tag bit above every offset an arena
+ * can reach (an address is a 48-bit offset), so that no function has the
+ * null address and none equals the address of an object.
+ */
+#define PTX_FUNC_ADDRESS_BASE   (1ull << 48)
+#define PTX_FUNC_ADDRESS_STRIDE 0x100ull
+
+/*
  * CloudBSD fork: a pointer spilled to the local memory.  The builder
  * remembers the space of the value stored at an address of the local memory,
  * so that a pointer loaded back keeps the space it names.
