@@ -67,7 +67,7 @@ struct ptx_refusal {
 
 /* Every row of a table of refusals. */
 void
-refused_insns(const struct ptx_refusal *rows, unsigned n);
+refused_named(const struct ptx_refusal *rows, unsigned n);
 
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);

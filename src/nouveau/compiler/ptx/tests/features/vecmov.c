@@ -131,7 +131,7 @@ test_refused(void)
         "mov.b32 {%r1, %r2}, %r3;", "holds 32 bits" },
    };
 
-   refused_insns(cases, ARRAY_SIZE(cases));
+   refused_named(cases, ARRAY_SIZE(cases));
 }
 
 void

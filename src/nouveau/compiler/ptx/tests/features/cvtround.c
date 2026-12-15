@@ -274,7 +274,7 @@ test_refused(void)
    };
    unsigned i;
 
-   refused_insns(cases, ARRAY_SIZE(cases));
+   refused_named(cases, ARRAY_SIZE(cases));
    for (i = 0; i < ARRAY_SIZE(half_cases); i++) {
       char *body = ralloc_asprintf(
          NULL, ".visible .entry k()\n{\n\t.reg .b16 %%h<3>;\n\t%s\n\tret;\n}\n",

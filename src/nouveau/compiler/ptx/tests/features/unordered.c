@@ -130,7 +130,7 @@ test_refused(void)
         "setp.gtz.f32 %p1, %f1, %f2;", "comparison gtz does not exist" },
    };
 
-   refused_insns(cases, ARRAY_SIZE(cases));
+   refused_named(cases, ARRAY_SIZE(cases));
 }
 
 void

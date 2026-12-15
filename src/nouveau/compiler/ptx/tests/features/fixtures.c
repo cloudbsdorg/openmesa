@@ -67,7 +67,7 @@ refused_insn(const char *name, const char *insn, const char *msg)
 }
 
 void
-refused_insns(const struct ptx_refusal *rows, unsigned n)
+refused_named(const struct ptx_refusal *rows, unsigned n)
 {
    unsigned i;
 
