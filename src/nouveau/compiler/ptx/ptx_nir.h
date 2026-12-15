@@ -117,8 +117,9 @@ enum ptx_nir_round {
 
 /*
  * The approximation of the square root of x that sqrt starts from (x is a
- * normal positive float): the result is any value within a few ulps, even
- * a few percent, of the root; the rounded root does not depend on it.
+ * normal positive float): the result is any value within a few ulps, even up to
+ * 2^-16 (f32) or 2^-24 (f64), of the root; the rounded root does not depend
+ * on it inside that bound (the hardware's is far closer).
  */
 typedef nir_def *(*ptx_sqrt_fn)(nir_builder *b, nir_def *x, void *data);
 

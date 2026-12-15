@@ -399,6 +399,10 @@ PTX_NIR_LOWER_DECL(ptx_nir_lower_count);
 PTX_NIR_LOWER_DECL(ptx_nir_lower_abs);
 PTX_NIR_LOWER_DECL(ptx_nir_lower_copysign);
 
+/* ex2, lg2, sin, cos, rsqrt, tanh; testp (mathfn.c). */
+PTX_NIR_LOWER_DECL(ptx_nir_lower_fmath);
+PTX_NIR_LOWER_DECL(ptx_nir_lower_testp);
+
 /* sqrt (sqrt.c). */
 PTX_NIR_LOWER_DECL(ptx_nir_lower_sqrt);
 

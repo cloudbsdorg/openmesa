@@ -139,6 +139,8 @@ static const struct {
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "popc", "clz", "brev" }, ptx_nir_lower_count },
    { { "sqrt" }, ptx_nir_lower_sqrt },
+   { { "ex2", "lg2", "sin", "cos", "rsqrt", "tanh" }, ptx_nir_lower_fmath },
+   { { "testp" }, ptx_nir_lower_testp },
    { { "abs" }, ptx_nir_lower_abs },
    { { "copysign" }, ptx_nir_lower_copysign },
    { { "trap", "brkpt" }, lower_trap },

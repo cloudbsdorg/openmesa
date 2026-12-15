@@ -16,9 +16,9 @@
  *      exact; the root is scaled back at the end (an exact multiply).
  *   2. r0 is the approximation of the root (NAK's MUFU or its lowering of
  *      the double square root).  Two Newton steps with one reciprocal,
- *      h = 0.5 / r0, give r within about half an ulp of the root, however
- *      far off r0 is: each step is an exact residual e = x - r*r (fused) and
- *      a fused correction r + e*h.
+ *      h = 0.5 / r0, give r within about half an ulp of the root when r0 is
+ *      within 2^-16 (f32) or 2^-24 (f64) of it: each step is an exact
+ *      residual e = x - r*r (fused) and a fused correction r + e*h.
  *   3. For the rounding to nearest even, e = x - r*r is exact once r is
  *      within an ulp (Boldo, "Pitfalls of a full floating-point proof",
  *      the residual of a square root), and the decision whether the root

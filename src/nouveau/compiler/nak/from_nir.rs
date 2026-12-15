@@ -1413,6 +1413,14 @@ impl<'a> ShaderFromNir<'a> {
                 )
                 .into()
             }
+            // CloudBSD fork: PTX tanh.approx.f32 (the builder of libnvptx
+            // makes it from nir_op_ftanh): MUFU.TANH, which sm75 and newer
+            // have.
+            nir_op_ftanh => {
+                assert!(self.sm.sm() >= 75);
+                assert!(alu.def.bit_size() == 32);
+                b.mufu(MuFuOp::Tanh, srcs(0), FloatType::F32).into()
+            }
             nir_op_fsqrt => b
                 .mufu(
                     MuFuOp::Sqrt,

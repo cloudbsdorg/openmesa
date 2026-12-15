@@ -64,6 +64,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/call.c` | the inlining of a call |
 | `middle/layout.c` | the layout of the state spaces |
 | `middle/callgraph.c` | the walk of the calls and the layout of a module |
+| `middle/mathfn.c` | ex2, lg2, sin, cos, rsqrt and tanh (the approximate forms) and testp |
 | `middle/sqrt.c` | sqrt.rn, .rz, .rm, .rp and .approx of f32 and f64, from fused multiply-adds |
 | `middle/div.c` | div.rn.f32 from fused multiply-adds |
 | `middle/lower.c` | ptx_nir_lower: the lowering for NAK |
@@ -212,11 +213,20 @@ The builder turns the tree of a module into NIR.  The model:
   `copysign d, a, b` puts the sign bit of `a` on the value of `b`, as the
   ISA words it.  All five are exact, bit for bit, and any other type or
   modifier is refused;
+- `ex2`, `lg2`, `sin`, `cos` (`.approx{.ftz}.f32`), `rsqrt`
+  (`.approx{.ftz}.f32` and `.f64`) and `tanh` (`.approx.f32`, sm_75 and newer;
+  an older target is refused) are one NIR operation each, the one NAK maps to
+  the hardware, so their precision is the ISA's, not IEEE.  `.ftz` flushes a
+  denormal operand and a denormal result.  `testp` takes `.finite`,
+  `.infinite`, `.number`, `.notanumber`, `.normal` and `.subnormal` of `f32`
+  and `f64` and reads the class from the bits.  NAK lowers `tanh` to
+  `MUFU.TANH`;
 - `sqrt` takes `.rn`, `.rz`, `.rm` and `.rp` (IEEE, correctly rounded in the
   mode, for f32 and f64) and `.approx` (f32 only, NAK's hardware root); `.ftz`
   is a form of f32 and flushes a denormal operand.  The rounded roots are
   built from fused multiply-adds (`middle/sqrt.c` says how), and the result
-  does not depend on how good the hardware's first approximation is;
+  does not depend on the hardware's first approximation while that is within
+  2^-16 (f32) or 2^-24 (f64) of the root, far looser than the hardware;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is
