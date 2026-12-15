@@ -76,6 +76,16 @@ struct ptx_nir_out {
    unsigned dynamic_shared_offset; /* where they start (= shared_size) */
    unsigned dynamic_shared_align;  /* their alignment, 1 when there are none */
    unsigned const_bytes;           /* the constant data (ptx_launch.h) */
+
+   /*
+    * The printf table of the kernel (ptx_launch.h): the formats of its
+    * vprintf calls and the strings of their "%s" conversions.  The bytes
+    * belong to the memory context of the build; a kernel without printf has
+    * none.
+    */
+   unsigned printf_entries;
+   unsigned printf_bytes;
+   const uint8_t *printf_data;
 };
 
 struct nir_shader *

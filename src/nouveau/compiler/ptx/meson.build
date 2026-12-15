@@ -118,6 +118,7 @@ nvptx_features_test = executable(
     files('tests/features/matrix.c'),
     files('tests/features/minmax.c'),
     files('tests/features/mem.c'),
+    files('tests/features/printf.c'),
     files('tests/features/prototypes.c'),
     files('tests/features/ptx_features_test.c'),
     files('tests/features/rcp.c'),

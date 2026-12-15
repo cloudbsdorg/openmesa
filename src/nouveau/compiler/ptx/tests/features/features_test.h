@@ -182,4 +182,7 @@ run_unordered(void);
 void
 run_cvtround(void);
 
+void
+run_printf(void);
+
 #endif

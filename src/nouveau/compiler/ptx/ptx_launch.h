@@ -47,6 +47,57 @@ extern "C" {
 #define PTX_CBUF_MAX_PARAM_BYTES 32764
 
 /*
+ * Device printf: the contract between a kernel that calls vprintf and the
+ * launch that prints what it wrote (version PTX_PRINTF_VERSION).
+ *
+ * The launch of a kernel whose image carries a printf table (NVPTXIMG 3, see
+ * nvptx-compile(1)) allocates a buffer of device memory, writes its header,
+ * and puts the 64-bit address of the buffer in constant buffer 0 at
+ * PTX_CBUF_PRINTF (two 32-bit words, low word first).  A launch that cannot
+ * do this must refuse the image: a kernel that prints must print, so it is
+ * never run with the buffer left out.  After the launch has finished (the
+ * synchronize) the host reads the buffer, prints every record and clears
+ * write_offset and dropped.
+ *
+ * The buffer, all values little endian:
+ *
+ *   PTX_PRINTF_OFF_VERSION   u32 PTX_PRINTF_VERSION, written by the launch
+ *   PTX_PRINTF_OFF_CAPACITY  u32 the bytes of the records area, set by the
+ *                            launch (a multiple of PTX_PRINTF_RECORD_ALIGN)
+ *   PTX_PRINTF_OFF_WRITE     u32 the bytes of records the kernels reserved,
+ *                            advanced atomically; may exceed the capacity
+ *   PTX_PRINTF_OFF_DROPPED   u32 the count of records that did not fit
+ *   PTX_PRINTF_RECORDS       the records, one after the other
+ *
+ * A record is PTX_PRINTF_RECORD_HEADER bytes (u32 size, u32 table index of
+ * the format) followed by one PTX_PRINTF_SLOT_BYTES slot per conversion of
+ * the format, in the order of the format.  size counts the whole record.  A
+ * slot holds the bits of the argument zero-extended to 64 bits: an integer,
+ * a pointer, or a double.  The slot of an "%s" holds the table index of the
+ * string.  A record whose reserved range ends past the capacity is not
+ * written and counts in dropped; no record after it fits either, because
+ * write_offset only grows.  The host reads records from PTX_PRINTF_RECORDS
+ * up to min(write_offset, capacity).
+ *
+ * The table: the format strings and the "%s" strings of the kernel, written
+ * into the image by the compiler: a u32 count, then for each entry a u32
+ * length and that many bytes (no terminator).
+ */
+#define PTX_PRINTF_VERSION 1
+#define PTX_CBUF_PRINTF 0x18
+#define PTX_PRINTF_OFF_VERSION 0
+#define PTX_PRINTF_OFF_CAPACITY 4
+#define PTX_PRINTF_OFF_WRITE 8
+#define PTX_PRINTF_OFF_DROPPED 12
+#define PTX_PRINTF_RECORDS 16
+#define PTX_PRINTF_RECORD_HEADER 8
+#define PTX_PRINTF_SLOT_BYTES 8
+#define PTX_PRINTF_RECORD_ALIGN 8
+#define PTX_PRINTF_MAX_ARGS 32
+#define PTX_PRINTF_MAX_FORMAT_BYTES 1024
+#define PTX_PRINTF_MAX_ENTRIES 4096
+
+/*
  * Constant buffer PTX_CBUF_CONST_INDEX of a launch holds the constant data of
  * the module: the values of its initialized .const and .global objects, at
  * the offsets the objects were given.  The compiler reports the bytes
