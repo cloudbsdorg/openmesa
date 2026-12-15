@@ -348,14 +348,14 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
 }
 
 /* Whether a sync type can import and export a payload through a file
- * descriptor: an opaque fd both ways, or a sync file (the runtime takes
- * export_sync_file as what a sync file needs).
+ * descriptor, an opaque fd or a sync file: the extensions promise both
+ * directions.
  */
 static bool
 nvk_sync_type_has_fd(const struct vk_sync_type *type)
 {
    return (type->import_opaque_fd && type->export_opaque_fd) ||
-          type->export_sync_file;
+          (type->import_sync_file && type->export_sync_file);
 }
 
 static bool

@@ -85,6 +85,18 @@ static const struct vk_sync_type *const fd_sync_types[] = {
 	NULL,
 };
 
+/* A sync type that can only export a sync file. */
+static const struct vk_sync_type export_sync_file_only_type = {
+	.features = VK_SYNC_FEATURE_BINARY | VK_SYNC_FEATURE_GPU_WAIT |
+	    VK_SYNC_FEATURE_CPU_WAIT | VK_SYNC_FEATURE_CPU_RESET,
+	.export_sync_file = fd_export,
+};
+
+static const struct vk_sync_type *const export_sync_file_only_types[] = {
+	&export_sync_file_only_type,
+	NULL,
+};
+
 /* A sync type that can only import an opaque fd: it serves no fd handle. */
 static const struct vk_sync_type import_only_type = {
 	.features = VK_SYNC_FEATURE_BINARY | VK_SYNC_FEATURE_GPU_WAIT |
@@ -240,6 +252,11 @@ test_each_capability_carries_its_extensions(void)
 	/* half an fd interface serves nothing */
 	p = *pdev;
 	p.sync_types = import_only_types;
+	nvkmd_get_device_extensions(&instance, &p, &ext);
+	CHECK_FD_SYNC_EXTS(ext, false);
+
+	p = *pdev;
+	p.sync_types = export_sync_file_only_types;
 	nvkmd_get_device_extensions(&instance, &p, &ext);
 	CHECK_FD_SYNC_EXTS(ext, false);
 
