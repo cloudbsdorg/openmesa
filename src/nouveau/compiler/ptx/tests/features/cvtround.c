@@ -16,39 +16,23 @@
 
 /* The direction of a conversion: the registers and the form it writes. */
 struct cvt_dir {
-   const char *src_decl, *src_mov, *dst_decl, *dst_mov, *form;
+   unsigned src_bits, dst_bits; /* the width of each register, as .bN */
+   const char *form;
 };
 
-static const struct cvt_dir f32_to_bf16 = {
-   ".b32", "b32", ".b16", "b16", "cvt.%s.bf16.f32"
-};
-static const struct cvt_dir f32_to_bf16_relu = {
-   ".b32", "b32", ".b16", "b16", "cvt.%s.relu.bf16.f32"
-};
-static const struct cvt_dir f32_to_bf16_sat = {
-   ".b32", "b32", ".b16", "b16", "cvt.%s.satfinite.bf16.f32"
-};
-static const struct cvt_dir f16_to_bf16 = {
-   ".b16", "b16", ".b16", "b16", "cvt.%s.bf16.f16"
-};
-static const struct cvt_dir bf16_to_f16 = {
-   ".b16", "b16", ".b16", "b16", "cvt.%s.f16.bf16"
-};
-static const struct cvt_dir bf16_to_s32 = {
-   ".b16", "b16", ".b32", "b32", "cvt.%s.s32.bf16"
-};
-static const struct cvt_dir f32_to_s32 = {
-   ".b32", "b32", ".b32", "b32", "cvt.%s.s32.f32"
-};
-static const struct cvt_dir f32_to_f32 = {
-   ".b32", "b32", ".b32", "b32", "cvt.%s.f32.f32"
-};
-static const struct cvt_dir f64_to_f64 = {
-   ".b64", "b64", ".b64", "b64", "cvt.%s.f64.f64"
-};
-static const struct cvt_dir s16_to_bf16 = {
-   ".b16", "b16", ".b16", "b16", "cvt.%s.bf16.s16"
-};
+static const struct cvt_dir f32_to_bf16 = { 32, 16, "cvt.%s.bf16.f32" };
+static const struct cvt_dir f32_to_bf16_relu = { 32, 16, "cvt.%s.relu.bf16.f32" };
+static const struct cvt_dir f32_to_bf16_sat = { 32, 16, "cvt.%s.satfinite.bf16.f32" };
+static const struct cvt_dir f16_to_bf16 = { 16, 16, "cvt.%s.bf16.f16" };
+static const struct cvt_dir bf16_to_f16 = { 16, 16, "cvt.%s.f16.bf16" };
+static const struct cvt_dir bf16_to_s32 = { 16, 32, "cvt.%s.s32.bf16" };
+static const struct cvt_dir f32_to_s32 = { 32, 32, "cvt.%s.s32.f32" };
+static const struct cvt_dir f32_to_f32 = { 32, 32, "cvt.%s.f32.f32" };
+static const struct cvt_dir f64_to_f64 = { 64, 64, "cvt.%s.f64.f64" };
+static const struct cvt_dir u32_to_u16_wide = { 32, 32, "cvt.u16.u32%s" };
+static const struct cvt_dir s32_to_s16_wide = { 32, 32, "cvt.s16.s32%s" };
+static const struct cvt_dir f32_to_f16_wide = { 32, 32, "cvt.%s.f16.f32" };
+static const struct cvt_dir s16_to_bf16 = { 16, 16, "cvt.%s.bf16.s16" };
 
 /* The kernel of one conversion: the value in, the form, the value out. */
 static char *
@@ -60,11 +44,11 @@ cvt_kernel(void *ctx, const struct cvt_dir *dir, const char *mode,
    snprintf(form, sizeof(form), dir->form, mode);
    return ralloc_asprintf(
       ctx, ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<2>;\n"
-           "\t.reg %s %%s<2>;\n\t.reg %s %%d<2>;\n"
-           "\tld.param.u64 %%rd1, [p];\n\tmov.%s %%s1, %#llx;\n"
-           "\t%s %%d1, %%s1;\n\tst.global.%s [%%rd1], %%d1;\n\tret;\n}\n",
-      dir->src_decl, dir->dst_decl, dir->src_mov, (unsigned long long)value,
-      form, dir->dst_mov);
+           "\t.reg .b%u %%s<2>;\n\t.reg .b%u %%d<2>;\n"
+           "\tld.param.u64 %%rd1, [p];\n\tmov.b%u %%s1, %#llx;\n"
+           "\t%s %%d1, %%s1;\n\tst.global.b%u [%%rd1], %%d1;\n\tret;\n}\n",
+      dir->src_bits, dir->dst_bits, dir->src_bits,
+      (unsigned long long)value, form, dir->dst_bits);
 }
 
 /* One case: the conversion of a value gives the bits of the result. */
@@ -167,6 +151,10 @@ test_table(void)
       { &bf16_to_f16, "rn", 0x3f80, 0x3c00 },
       { &bf16_to_f16, "rn", 0xbf80, 0xbc00 },
       { &bf16_to_f16, "rz", 0x3f81, 0x3c08 },   /* exact: 1 + 2^-7 */
+      /* a result register wider than the type takes the extended value */
+      { &u32_to_u16_wide, "", 0x12345, 0x2345 },
+      { &s32_to_s16_wide, "", 0x1fffe, 0xfffffffe },
+      { &f32_to_f16_wide, "rn", 0xbf800000, 0xbc00 }, /* a float keeps its bits */
       { &s16_to_bf16, "rn", 3, 0x4040 },        /* 3.0 */
       { &s16_to_bf16, "rn", 0xfffd, 0xc040 },   /* -3.0 */
       { &s16_to_bf16, "rz", 0x0101, 0x4380 },   /* 257 rounds down to 256 */
@@ -264,6 +252,8 @@ static void
 test_refused(void)
 {
    static const struct ptx_refusal cases[] = {
+      { "a modifier that is no type, rounding or flag is refused",
+        "cvt.rn.tf32.f32 %r1, %f1;", "modifier tf32" },
       { "bf16 from f64 is refused: it would round twice",
         "cvt.rn.bf16.f64 %r1, %q1;", "bf16 from a 64-bit float" },
       { "bf16 from a 32-bit integer is refused: it would round twice",

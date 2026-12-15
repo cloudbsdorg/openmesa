@@ -282,6 +282,25 @@ convert_value(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return from_integer(ctx, insn, value, mode, src, dst);
 }
 
+/* A modifier of cvt the builder knows: a type, a rounding or a flag. */
+static bool
+known_modifier(const char *mod)
+{
+   struct ptx_nir_ty ty;
+   unsigned i;
+
+   if (ptx_nir_ty_of_modifier(mod, &ty) || !strcmp(mod, "relu") ||
+       !strcmp(mod, "satfinite"))
+      return true;
+
+   for (i = 0; i < ARRAY_SIZE(cvt_rounds); i++) {
+      if (!strcmp(mod, cvt_rounds[i].name))
+         return true;
+   }
+
+   return false;
+}
+
 /* The rounding and the flags of a cvt: one rounding at most. */
 static bool
 cvt_mode_of(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -306,6 +325,11 @@ cvt_mode_of(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       }
       mode->relu |= !strcmp(mod, "relu");
       mode->satfinite |= !strcmp(mod, "satfinite");
+      if (!known_modifier(mod)) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction cvt "
+                      "is not supported yet", mod);
+         return false;
+      }
    }
 
    return true;
@@ -364,11 +388,34 @@ refuse_mods(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    return true;
 }
 
+/* Write the converted value to the result register, extended to its width. */
+static bool
+store_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *r,
+             const struct ptx_nir_ty *dst)
+{
+   struct ptx_nir_ty reg_ty;
+
+   if (!ptx_nir_reg_ty(ctx, insn->operands[0].name, &reg_ty, insn->line))
+      return false;
+   if (reg_ty.bits < dst->bits) {
+      ptx_nir_fail(ctx, insn->line, "the register %s holds %u bits: cvt writes "
+                   "%u bits", insn->operands[0].name, reg_ty.bits, dst->bits);
+      return false;
+   }
+   /* A wider register takes the value extended by its sign; a float keeps its bits. */
+   if (reg_ty.bits > dst->bits) {
+      r = dst->is_float ? nir_u2uN(&ctx->b, r, reg_ty.bits) :
+                          ptx_nir_widen(ctx, r, dst, reg_ty.bits);
+   }
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+}
+
 /* cvt: the conversion of a value. */
 bool
 ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   struct ptx_nir_ty dst, src, reg_ty;
+   struct ptx_nir_ty dst, src;
    struct cvt_mode mode;
    nir_def *value, *r;
 
@@ -413,13 +460,5 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!r)
       return false;
 
-   if (!ptx_nir_reg_ty(ctx, insn->operands[0].name, &reg_ty, insn->line))
-      return false;
-   if (reg_ty.bits != dst.bits) {
-      ptx_nir_fail(ctx, insn->line, "the register %s holds %u bits: cvt writes "
-                   "%u bits", insn->operands[0].name, reg_ty.bits, dst.bits);
-      return false;
-   }
-
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+   return store_result(ctx, insn, r, &dst);
 }
