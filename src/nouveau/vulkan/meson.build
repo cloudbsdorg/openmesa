@@ -339,6 +339,7 @@ if _nvrm_static.found()
       '../../../cloudbsd/tests/nvkmd/bar.c',
       '../../../cloudbsd/tests/nvkmd/ctx.c',
       '../../../cloudbsd/tests/nvkmd/decisions.c',
+      '../../../cloudbsd/tests/nvkmd/ext_caps.c',
       '../../../cloudbsd/tests/nvkmd/fixtures.c',
       '../../../cloudbsd/tests/nvkmd/mem.c',
       '../../../cloudbsd/tests/nvkmd/nvkmd-nvrm-test.c',

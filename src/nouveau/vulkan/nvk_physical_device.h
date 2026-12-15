@@ -93,6 +93,17 @@ nvk_video_enabled(const struct nvk_instance *instance,
           info->has_video && VIDEO_CODEC_H264DEC;
 }
 
+/* The device extensions this device advertises: the table of what NVK
+ * implements, limited to what the kernel-mode backend can serve.
+ */
+void nvkmd_get_device_extensions(const struct nvk_instance *instance,
+                                 const struct nvkmd_pdev *nvkmd,
+                                 struct vk_device_extension_table *ext);
+
+/* The external memory handle types this device can import and export. */
+VkExternalMemoryHandleTypeFlags
+nvk_external_memory_handle_types(const struct nvkmd_pdev *nvkmd);
+
 /* CloudBSD fork: nouveau DRM physical-device declaration removed; NVK runs on
  * libnvrm.
  */

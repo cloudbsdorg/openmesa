@@ -155,4 +155,7 @@ run_bar(void);
 void
 run_decisions(void);
 
+void
+run_ext_caps(void);
+
 #endif

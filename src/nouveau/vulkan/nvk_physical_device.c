@@ -347,6 +347,18 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
    };
 }
 
+/* CloudBSD fork: the extensions NVK implements, limited to what the backend
+ * can serve.
+ */
+void
+nvkmd_get_device_extensions(const struct nvk_instance *instance,
+                            const struct nvkmd_pdev *nvkmd,
+                            struct vk_device_extension_table *ext)
+{
+   nvk_get_device_extensions(instance, &nvkmd->dev_info,
+                             nvkmd->kmd_info.has_alloc_tiled, ext);
+}
+
 static void
 nvk_get_device_features(const struct nv_device_info *info,
                         const struct vk_device_extension_table *supported_extensions,
@@ -1582,9 +1594,7 @@ nvk_create_physical_device_for_nvkmd(struct nvk_instance *instance,
       &dispatch_table, &wsi_physical_device_entrypoints, false);
 
    struct vk_device_extension_table supported_extensions;
-   nvk_get_device_extensions(instance, &nvkmd->dev_info,
-                             nvkmd->kmd_info.has_alloc_tiled,
-                             &supported_extensions);
+   nvkmd_get_device_extensions(instance, nvkmd, &supported_extensions);
 
    struct vk_features supported_features;
    nvk_get_device_features(&nvkmd->dev_info, &supported_extensions,
