@@ -93,8 +93,57 @@ test_brx_idx(void)
            "use brx.idx or brx.idx.uni");
 }
 
+/*
+ * The .branchtargets of a label belong to the function the label is in: the
+ * call of another function inlines its body in the middle of the caller, and
+ * the brx.idx after the call still finds the list of its own label.  The same
+ * label name in the callee names the callee's own list, not the caller's.
+ */
+static void
+test_brx_idx_scope(void)
+{
+   static const char callee[] =
+      ".func (.param .b32 func_retval0) one(.param .b32 a)\n"
+      "{\n\t.reg .b32 %r<4>;\n\tld.param.b32 %r1, [a];\n"
+      "$ts: .branchtargets $L0, $L1;\n"
+      "\tbrx.idx %r1, $ts;\n"
+      "$L0:\n\tmov.b32 %r2, 1;\n\tbra $Ldone;\n"
+      "$L1:\n\tmov.b32 %r2, 2;\n"
+      "$Ldone:\n\tst.param.b32 [func_retval0+0], %r2;\n\tret;\n}\n";
+   static const char call_site[] =
+      "\t{\n\t.param .b32 param0;\n\t.param .b32 retval0;\n"
+      "\tst.param.b32 [param0+0], %r1;\n"
+      "\tcall.uni (retval0), one, (param0);\n"
+      "\tld.param.b32 %r2, [retval0+0];\n\t}\n";
+   static const char caller_tail[] =
+      "$ts: .branchtargets $M0, $M1;\n"
+      "\tbrx.idx %r2, $ts;\n"
+      "$M0:\n\tmov.u32 %r3, 10;\n\tbra $Mdone;\n"
+      "$M1:\n\tmov.u32 %r3, 20;\n"
+      "$Mdone:\n\tst.global.b32 [%rd1], %r3;\n\tret;\n}\n";
+   void *ctx = ralloc_context(NULL);
+   char *body;
+
+   body = ralloc_asprintf(
+      ctx, "%s.visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<2>;\n"
+           "\t.reg .b32 %%r<4>;\n\tld.param.u64 %%rd1, [p];\n"
+           "\tmov.u32 %%r1, %%tid.x;\n%s%s", callee, call_site, caller_tail);
+   accepted(ctx, "a brx.idx after the call of a function that has its own "
+            "brx.idx under the same label name lowers", body, "k");
+
+   body = ralloc_asprintf(
+      ctx, "%s.visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<2>;\n"
+           "\t.reg .b32 %%r<4>;\n\tld.param.u64 %%rd1, [p];\n"
+           "\tmov.u32 %%r1, %%tid.x;\n%s\tbrx.idx %%r2, $ts;\n"
+           "$M0:\n\tret;\n}\n", callee, call_site);
+   refused("a brx.idx does not use the .branchtargets of the callee's label "
+           "of the same name", body, "k", "add a .branchtargets declaration");
+   ralloc_free(ctx);
+}
+
 void
 run_brx(void)
 {
    test_brx_idx();
+   test_brx_idx_scope();
 }
