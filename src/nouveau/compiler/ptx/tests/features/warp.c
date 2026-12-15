@@ -273,7 +273,7 @@ test_prefetch(void)
 {
    static const char *const forms[] = {
       "prefetch.global.L1 [%rd1+64];", "prefetch.L2 [%rd1];",
-      "prefetch.local.L1 [%rd1];", "prefetch.global.L2::evict_last [%rd1];",
+      "prefetch.local.L1 [%rd1];", "prefetch.global.L2::evict_last [%rd1];", "prefetch.global.L2::evict_first [%rd1];",
       "prefetchu.L1 [%rd1];",
    };
    unsigned i;
@@ -295,28 +295,59 @@ test_prefetch(void)
 static void
 test_warp_refusals(void)
 {
-   static const struct ptx_insn_refusal r[] = {
-      { "bar.warp 0xffffffff;", "needs .sync" },
-      { "bar.warp.sync;", "takes 1 operand" },
-      { "bar.warp.sync 0xffffffff, 32;", "takes 1 operand" },
-      { "bar.warp.arrive 0xffffffff;", "modifier arrive" },
-      { "activemask.b64 %q1;", "takes the type .b32" },
-      { "activemask.b32 %q1;", "needs a 32-bit integer register" },
-      { "match.sync.b32 %r1, %r2, 0xffffffff;", "needs one mode" },
-      { "match.any.all.sync.b32 %r1, %r2, 0xffffffff;", "needs one mode" },
-      { "match.any.sync.b16 %r1, %r2, 0xffffffff;", "modifier b16" },
-      { "match.any.sync.b32 %r1|%p1, %r2, 0xffffffff;", "only match.all.sync takes d|p" },
-      { "match.all.sync.b32 %r1|%r2, %r3, 0xffffffff;", "is a .pred register" },
-      { "match.all.sync.b32 %r1, 0xffffffff;", "takes 3 operands" },
+   static const struct ptx_insn_refusal r1[] = {
+      { "bar.warp 0xffffffff;",
+        "needs .sync" },
+      { "bar.warp.sync;",
+        "takes 1 operand" },
+      { "bar.warp.sync 0xffffffff, 32;",
+        "takes 1 operand" },
+      { "bar.warp.arrive 0xffffffff;",
+        "modifier arrive" },
+      { "activemask.b64 %q1;",
+        "takes the type .b32" },
    };
    static const struct ptx_insn_refusal r2[] = {
-      { "exit %r1;", "takes 0 operands" },
-      { "exit.uni;", "modifier uni" },
-      { "prefetch.tensormap [%rd1];", "modifier tensormap" },
-      { "prefetch.L1 %rd1;", "does not name an address" },
+      { "activemask.b32 %q1;",
+        "needs a 32-bit integer register" },
+      { "match.sync.b32 %r1, %r2, 0xffffffff;",
+        "needs one mode" },
+      { "match.any.all.sync.b32 %r1, %r2, 0xffffffff;",
+        "names one mode" },
+      { "match.any.sync.b16 %r1, %r2, 0xffffffff;",
+        "modifier b16" },
+      { "match.any.sync.b32 %r1|%p1, %r2, 0xffffffff;",
+        "only match.all.sync takes d|p" },
    };
-   refused_insns(r, ARRAY_SIZE(r));
+   static const struct ptx_insn_refusal r3[] = {
+      { "match.all.sync.b32 %r1|%r2, %r3, 0xffffffff;",
+        "is a .pred register" },
+      { "match.all.sync.b32 %r1, 0xffffffff;",
+        "takes 3 operands" },
+      { "bar.warp.sync.sync 0xffffffff;",
+        "names each of .warp and .sync once" },
+      { "match.any.any.sync.b32 %r1, %r2, 0xffffffff;",
+        "names one mode" },
+      { "prefetch.global.local.L1 [%rd1];",
+        "two hints of one kind" },
+   };
+   static const struct ptx_insn_refusal r4[] = {
+      { "prefetch.L1.L2 [%rd1];",
+        "two hints of one kind" },
+      { "exit %r1;",
+        "takes 0 operands" },
+      { "exit.uni;",
+        "modifier uni" },
+      { "prefetch.tensormap [%rd1];",
+        "modifier tensormap" },
+      { "prefetch.L1 %rd1;",
+        "does not name an address" },
+   };
+
+   refused_insns(r1, ARRAY_SIZE(r1));
    refused_insns(r2, ARRAY_SIZE(r2));
+   refused_insns(r3, ARRAY_SIZE(r3));
+   refused_insns(r4, ARRAY_SIZE(r4));
 }
 
 void

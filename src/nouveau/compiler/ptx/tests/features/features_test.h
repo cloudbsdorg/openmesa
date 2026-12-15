@@ -100,6 +100,9 @@ ev_def_component(struct ev *e, nir_def *d, unsigned comp);
  */
 #define EV_GLOBAL_BASE 0x10000u
 
+/* A 32-bit word of a parameter other than the first reads this plus its offset. */
+#define EV_PARAM_BASE 0xa0000000u
+
 void
 ev_mem_set(const uint8_t *bytes, unsigned n);
 

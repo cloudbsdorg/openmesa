@@ -28,14 +28,15 @@ ev_mem_set(const uint8_t *bytes, unsigned n)
 
 /* The little-endian value of the bytes at an index of the image. */
 static bool
-image_read(unsigned idx, unsigned bytes, uint64_t *val)
+image_read(uint64_t idx, unsigned bytes, uint64_t *val)
 {
    unsigned i;
 
-   if (bytes > sizeof(*val) || idx + bytes > ev_image_len)
+   *val = 0;
+   if (bytes > sizeof(*val) || idx > ev_image_len ||
+       bytes > ev_image_len - idx)
       return false;
 
-   *val = 0;
    for (i = 0; i < bytes; i++)
       *val |= (uint64_t)ev_image[idx + i] << (8 * i);
    return true;
@@ -51,10 +52,15 @@ ev_mem_intrinsic(struct ev *e, nir_intrinsic_instr *i, unsigned comp,
    switch (i->intrinsic) {
    case nir_intrinsic_ldc_nv:
       /* The first parameter of the kernel is a global pointer. */
-      if (i->def.bit_size != 64 ||
-          ev_def(e, i->src[1].ssa) != PTX_CBUF_PARAMS)
+      addr = ev_def(e, i->src[1].ssa);
+      if (i->def.bit_size == 64 && addr == PTX_CBUF_PARAMS) {
+         *val = EV_GLOBAL_BASE;
+         return true;
+      }
+      /* A word of another parameter is its offset, in a known pattern. */
+      if (i->def.bit_size != 32 || addr < PTX_CBUF_PARAMS)
          return false;
-      *val = EV_GLOBAL_BASE;
+      *val = EV_PARAM_BASE + (addr - PTX_CBUF_PARAMS);
       return true;
 
    case nir_intrinsic_load_global:

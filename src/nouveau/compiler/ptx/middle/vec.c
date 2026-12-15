@@ -41,8 +41,9 @@ width_of_modifier(const char *mod)
 
 /*
  * The width of the vector an instruction names: 1 when it names none.  A
- * word that looks like a width and is not one of the three the ISA has (v1,
- * v3, v16) is refused rather than ignored.
+ * word that looks like a width and is not one the builder takes (.v2 and
+ * .v4; .v8 is valid PTX that the parser does not read) is refused rather
+ * than ignored.
  */
 bool
 ptx_nir_vec_width(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -63,8 +64,10 @@ ptx_nir_vec_width(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
          }
          *width = w;
       } else if (m[0] == 'v' && m[1] >= '0' && m[1] <= '9') {
-         ptx_nir_fail(ctx, insn->line, "the vector width %s of the instruction "
-                               "%s is not supported: the widths are .v2 and .v4", m, insn->opcode);
+         ptx_nir_fail(ctx, insn->line, "the vector width .%s of the instruction "
+                               "%s is not supported (.v8 is valid PTX, but this "
+                               "compiler reads vectors of two and four "
+                               "elements): use .v2 or .v4", m, insn->opcode);
          return false;
       }
    }
@@ -110,12 +113,15 @@ check_vec_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
  */
 static bool
 check_vec_alignment(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                    const struct ptx_operand *addr_op, unsigned bytes)
+                    enum ptx_nir_space space, const struct ptx_operand *addr_op,
+                    unsigned bytes)
 {
    const struct ptx_nir_symbol *sym;
    uint64_t addr, align;
 
-   if (!addr_op->base || addr_op->base->kind != PTX_OPERAND_SYMBOL)
+   /* The parameter space is read one element at a time: no alignment needed. */
+   if (space == PTX_NIR_PARAM || !addr_op->base ||
+       addr_op->base->kind != PTX_OPERAND_SYMBOL)
       return true;
 
    sym = ptx_nir_find_symbol(ctx, addr_op->base->name);
@@ -126,10 +132,13 @@ check_vec_alignment(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    addr = sym->offset + (uint64_t)addr_op->offset;
    if (addr % align != 0) {
       ptx_nir_fail(ctx, insn->line, "the address %s%+lld of the vector access "
-                            "is not a multiple of its size (%llu): the ISA "
-                            "asks a vector to be aligned to its size",
+                            "is not a multiple of %llu: the ISA asks a vector "
+                            "of %u bytes to be aligned to its size (checked "
+                            "up to %u bytes); use an offset that is a multiple "
+                            "of %llu or declare the object with .align %llu",
                    addr_op->base->name, (long long)addr_op->offset,
-                   (unsigned long long)align);
+                   (unsigned long long)align, bytes, PTX_NIR_VEC_ALIGN_MAX,
+                   (unsigned long long)align, (unsigned long long)align);
       return false;
    }
 
@@ -275,8 +284,9 @@ lower_vec_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    unsigned bytes = ty->bits / 8, i;
 
    if (space == PTX_NIR_PARAM) {
-      ptx_nir_fail(ctx, insn->line, "a store to the parameter space is not "
-                            "supported yet");
+      ptx_nir_fail(ctx, insn->line, "the parameter space is read only: a "
+                            "kernel cannot store to it; use .local or "
+                            ".global");
       return false;
    }
 
@@ -315,7 +325,7 @@ ptx_nir_lower_vec_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    if (!check_vec_form(ctx, insn, space, ty, width) ||
        !check_vec_operand(ctx, insn, &insn->operands[is_load ? 0 : 1], width) ||
-       !check_vec_alignment(ctx, insn, addr_op, width * ty->bits / 8))
+       !check_vec_alignment(ctx, insn, space, addr_op, width * ty->bits / 8))
       return false;
 
    if (is_load)

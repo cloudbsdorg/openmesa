@@ -116,15 +116,15 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       ptx_nir_fail(ctx, insn->line, "the scope .sys of %s with an acquire or a "
                             "release is not supported: NIR has no system "
                             "scope", insn->opcode);
-   } else if (a->noftz && !a->ty.is_float) {
-      ptx_nir_fail(ctx, insn->line, "the modifier .noftz of %s is for a float "
-                            "add: the type .%s is not a float", insn->opcode,
-                   ptx_type_name(a->ty.type));
    } else if (a->ty.type == PTX_TYPE_F16X2 || a->ty.type == PTX_TYPE_BF16X2) {
       ptx_nir_fail(ctx, insn->line, "the type .%s of %s is not supported: the "
                             "atomic add of NIR is on 32-bit floats, not on two "
                             "halves in a word", ptx_type_name(a->ty.type),
                    insn->opcode);
+   } else if (a->noftz && a->ty.type != PTX_TYPE_F32) {
+      ptx_nir_fail(ctx, insn->line, "the modifier .noftz of %s is for a float "
+                            "add and is taken on .f32 only: the type is .%s",
+                   insn->opcode, ptx_type_name(a->ty.type));
    } else if (a->ty.is_float && strcmp(ptx_nir_atomics[a->op].name, "add")) {
       ptx_nir_fail(ctx, insn->line, "the operation %s is not supported on floats",
                    ptx_nir_atomics[a->op].name);
@@ -180,15 +180,12 @@ lower_vec_red(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
    }
    if (a->ty.type != PTX_TYPE_F32) {
-      ptx_nir_fail(ctx, insn->line, "red.v%u takes .f32, not .%s: NIR has no "
-                            "atomic on halves, so use red.global.add.v%u.f32 "
-                            "or one scalar red for each half", width,
-                   ptx_type_name(a->ty.type), width);
-      return false;
-   }
-   if (strcmp(ptx_nir_atomics[a->op].name, "add")) {
-      ptx_nir_fail(ctx, insn->line, "red.v%u takes .add, not .%s", width,
-                   ptx_nir_atomics[a->op].name);
+      ptx_nir_fail(ctx, insn->line, "red.v%u takes .f32, not .%s: %s; use "
+                            "red.global.add.v%u.f32 or one scalar red for "
+                            "each element", width, ptx_type_name(a->ty.type),
+                   a->ty.is_float ? "NIR has no atomic on halves"
+                                  : "the ISA has no vector reduction on "
+                                    "integers", width);
       return false;
    }
    if (insn->noperands != 2 || insn->operands[0].kind != PTX_OPERAND_ADDRESS ||

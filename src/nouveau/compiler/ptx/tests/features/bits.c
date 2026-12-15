@@ -383,12 +383,12 @@ test_bit_refusals(void)
       { "shf.clamp.b32 %r1, %r2, %r3, %r4;", "needs one direction" },
       { "shf.l.r.clamp.b32 %r1, %r2, %r3, %r4;", "needs one direction" },
       { "shf.l.b32 %r1, %r2, %r3, %r4;", "one mode" },
-      { "shf.l.wrap.b64 %q1, %q2, %q1, %r4;", "modifier b64" },
+      { "shf.l.wrap.b64 %q1, %q2, %q1, %r4;", "shf.{l,r}.{clamp,wrap}.b32" },
    };
    static const struct ptx_insn_refusal r2[] = {
-      { "bfi.b16 %r1, %r2, %r3, %r4, %r1;", "modifier b16" },
+      { "bfi.b16 %r1, %r2, %r3, %r4, %r1;", "takes the type .b32 or .b64" },
       { "bfi.b64 %r1, %q1, %q2, %r3, %r4;", "needs an integer register of 64" },
-      { "bfind.f32 %r1, %f1;", "modifier f32" },
+      { "bfind.f32 %r1, %f1;", "takes .u32, .s32, .u64 or .s64" },
       { "bfind.u32 %q1, %r1;", "needs an integer register of 32 bits" },
       { "lop3.b32 %r1, %r2, %r3, %r4, %r1;", "not a constant" },
       { "lop3.b32 %r1, %r2, %r3, %r4, 256;", "not a constant of 0 to 255" },

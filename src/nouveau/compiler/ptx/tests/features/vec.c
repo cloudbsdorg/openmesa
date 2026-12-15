@@ -253,11 +253,11 @@ test_vector_refusals(void)
       { .name = "ld.shared.v4.u32 at an address that is not a multiple of 16",
         .insn = "\t.shared .align 16 .b8 buf[64];\n"
         "\tld.shared.v4.u32 {%r1, %r2, %r3, %r4}, [buf+4];",
-        .msg = "not a multiple of its size" },
+        .msg = "is not a multiple of 16" },
       { .name = "st.local.v2.u64 at an address that is not a multiple of 16",
         .insn = "\t.local .align 16 .b8 buf[64];\n"
         "\tst.local.v2.u64 [buf+8], {%q1, %q2};",
-        .msg = "not a multiple of its size" },
+        .msg = "is not a multiple of 16" },
       { .name = "ld.shared.v4.u64 is for global memory",
         .insn = "\t.shared .align 16 .b8 buf[64];\n"
         "\tld.shared.v4.u64 {%q1, %q2, %q1, %q2}, [buf];",
@@ -324,6 +324,87 @@ test_vector_spaces(void)
               1, 1, nir_intrinsic_load_scratch);
 }
 
+/* The forms the first tests did not reach: sinks, immediates, wide global. */
+static void
+test_vector_extras(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ev_store st;
+   nir_shader *s;
+   nir_intrinsic_instr *ld;
+   unsigned shown = 0;
+
+   /* The elements of the parameter are read one by one, at their offsets. */
+   check(eval_case(".visible .entry k(.param .u64 p, .param .align 8 .b8 pp[16])"
+                   "\n{\n" REGS "\tld.param.u64 %rd1, [p];\n"
+                   "\tld.param.v2.u32 {%r1, %r2}, [pp+4];\n"
+                   "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n", "k",
+                   EV_PARAM_BASE + 16, &shown, "ld.param.v2 element 1"),
+         "ld.param.v2.u32 reads the second element at its own offset", "");
+
+   /* A sink skips an element; an immediate is an element of a store. */
+   s = lower_full(ctx, ralloc_asprintf(ctx, ".visible .entry k(.param .u64 p)"
+                  "\n{\n%s\tld.param.u64 %%rd1, [p];\n\tmov.b32 %%r1, 5;\n"
+                  "\tld.global.v2.u32 {%%r2, _}, [%%rd1];\n"
+                  "\tst.global.v2.u32 [%%rd1], {%%r1, 7};\n"
+                  "\tst.global.b32 [%%rd1+8], %%r2;\n\tret;\n}\n", REGS),
+                  "k", NULL, &diag);
+   ld = s ? find_intr(s, nir_intrinsic_load_global, 0) : NULL;
+   check(s && ld && ld->def.num_components == 2,
+         "a sink in ld.v2 and an immediate in st.v2 build", "%s", diag.msg);
+   check(eval_store_vec(ctx, ralloc_asprintf(ctx, ".visible .entry k(.param "
+                        ".u64 p)\n{\n%s\tld.param.u64 %%rd1, [p];\n"
+                        "\tmov.b32 %%r1, 5;\n\tst.global.v2.u32 [%%rd1], "
+                        "{%%r1, 7};\n\tret;\n}\n", REGS), "k",
+                        nir_intrinsic_store_global, 0, &diag, &st) &&
+            st.vals[0] == 5 && st.vals[1] == 7,
+         "an immediate element of st.v2 is its value", "%s", diag.msg);
+
+   /* A vector of 32 bytes in global memory is one access of four elements. */
+   s = lower_full(ctx, ralloc_asprintf(ctx, ".visible .entry k(.param .u64 p)"
+                  "\n{\n%s\tld.param.u64 %%rd1, [p];\n"
+                  "\tld.global.v4.u64 {%%q1, %%q2, %%q3, %%q4}, [%%rd1+32];\n"
+                  "\tst.global.b64 [%%rd1], %%q4;\n\tret;\n}\n", REGS),
+                  "k", NULL, &diag);
+   ld = s ? find_intr(s, nir_intrinsic_load_global, 0) : NULL;
+   check(ld && ld->def.num_components == 4 && ld->def.bit_size == 64 &&
+            nir_intrinsic_align_mul(ld) == PTX_NIR_VEC_ALIGN_MAX,
+         "ld.global.v4.u64 is one access of four 64-bit elements", "%s",
+         diag.msg);
+
+   /* The vector arguments of a call go through the objects of the call. */
+   check(lower_full(ctx, ".func (.param .b32 rv) sum2(.param .align 8 .b8 v[8])"
+                    "\n{\n\t.reg .b32 %r<5>;\n"
+                    "\tld.param.v2.b32 {%r1, %r2}, [v+0];\n"
+                    "\tadd.s32 %r3, %r1, %r2;\n\tst.param.b32 [rv+0], %r3;\n"
+                    "\tret;\n}\n.visible .entry k(.param .u64 p)\n{\n"
+                    "\t.reg .b64 %rd<2>;\n\t.reg .b32 %r<4>;\n"
+                    "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+                    "\t{\n\t.param .align 8 .b8 param0[8];\n"
+                    "\t.param .b32 retval0;\n"
+                    "\tst.param.v2.b32 [param0+0], {%r1, %r1};\n"
+                    "\tcall.uni (retval0), sum2, (param0);\n"
+                    "\tld.param.b32 %r2, [retval0+0];\n\t}\n"
+                    "\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n", "k", NULL,
+                    &diag) != NULL,
+         "st.param.v2 and ld.param.v2 through the objects of a call", "%s",
+         diag.msg);
+   /* The evaluator reads inside its image only: below the base it is bad. */
+   {
+      uint64_t value = 0;
+
+      check(!eval_stored(ctx, ralloc_asprintf(ctx, ".visible .entry k(.param "
+                         ".u64 p)\n{\n%s\tld.param.u64 %%rd1, [p];\n"
+                         "\tadd.s64 %%rd2, %%rd1, -4;\n"
+                         "\tld.global.b32 %%r1, [%%rd2];\n"
+                         "\tst.global.b32 [%%rd1], %%r1;\n\tret;\n}\n", REGS),
+                         "k", &diag, &value),
+            "the evaluator refuses a load below the base of its image", "");
+   }
+   ralloc_free(ctx);
+}
+
 void
 run_vec(void)
 {
@@ -331,4 +412,5 @@ run_vec(void)
    test_vector_stores();
    test_vector_refusals();
    test_vector_spaces();
+   test_vector_extras();
 }

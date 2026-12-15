@@ -57,7 +57,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/mem.c` | ld and st |
 | `middle/bits.c` | prmt, shf, bfi, bfind and lop3 |
 | `middle/warp.c` | bar.warp.sync, activemask, match.sync, exit and prefetch |
-| `middle/vec.c` | ld and st of a vector (.v2, .v4, .v8) |
+| `middle/vec.c` | ld and st of a vector (.v2 and .v4) |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
 | `middle/atomic.c` | atom and red |
@@ -384,7 +384,7 @@ deeper is refused with the limit.
   and `ptx_param_layout`, the one function that lays the `.param` list out
   (the builder and `nvptx-compile` both use it).
 
-## Vectors, bit forms and warp forms
+## Vectors
 
 - `ld` and `st` take a vector of two or four elements in every state space
   (`ld.global.v4.u32 {a, b, c, d}, [addr]`): the access is one NIR access of
@@ -399,7 +399,9 @@ deeper is refused with the limit.
   vectors of at most four elements).
 
 - `red.global.add.v2.f32` and `.v4.f32` are one atomic add of each element at
-  the address of the element, each element is atomic on its own, the vector as a whole is not.  The half-float forms are refused (NIR has no atomic on halves), and so
+  the address of the element: the `.v2` form adds independently at `a` and
+  `a+4`, and the `.v4` form at `a`, `a+4`, `a+8` and `a+12`, so each element is
+  atomic on its own and the vector as a whole is not.  The half-float forms are refused (NIR has no atomic on halves), and so
   is `.noftz` on anything but a float add.
 
 ## Bit forms
@@ -409,11 +411,16 @@ them where NIR has no operation that does (NAK has the instruction in some
 cases and NIR has no way to ask for it; the sequence is then what NAK folds
 back).
 
-- `prmt.b32{.mode} d, a, b, c`: the generic mode is NIR's `prmt_nv`, with
-  the selector `c` (the four nibbles of its low half; the msb of a nibble
-  replicates the sign).  `.f4e`, `.b4e`, `.rc8`, `.ecl`, `.ecr` and `.rc16`
-  make the selector of the generic form from the two low bits of `c`, from
-  the tables of the ISA; the sign is not replicated in them.
+- `prmt.b32{.mode} d, a, b, c`: the source is the eight bytes of `{b, a}`
+  (byte 0 is the low byte of `a`).  The generic mode is NIR's `prmt_nv`: the
+  four nibbles of the low half of `c` name the source byte of each result
+  byte (the low three bits), and the msb of a nibble replicates the sign of
+  that byte.  The other modes read only `n = c & 3` and take no sign: for the
+  result bytes 0 to 3, `.f4e` takes the bytes `n + i`, `.b4e` the bytes
+  `(n - i) mod 8`, `.rc8` the byte `n`, `.ecl` the byte `n` when `i < n` and
+  `i` otherwise, `.ecr` the byte `n` when `i > n` and `i` otherwise, and
+  `.rc16` the half word `n & 1` twice (bytes `2*(n&1)` and `2*(n&1)+1`).  So
+  `prmt.b32.f4e d, a, b, 1` is bytes 1 to 4 of `{b, a}`.
 - `shf.{l,r}.{clamp,wrap}.b32 d, a, b, c`: the funnel shift of `{b, a}`.  NIR
   has the right shift by the wrapped amount (`shfr`); the left shift, the
   amount 32 of the clamped form and the amount 0 are the edge cases around it.
@@ -425,9 +432,11 @@ back).
   their `_rev` forms for `.shiftamt`) on 32 bits; the 64-bit forms are made of
   the two halves, because NAK's find-first-one takes 32 bits.  No bit found is
   `0xffffffff`.
-- `lop3.b32 d, a, b, c, immLut`: NAK has the LOP3 but NIR has no operation for
-  it, so the table is made of and, or and not (a mux of two functions of b and
-  c) and NAK folds it back into one LOP3.  The table is a constant; the forms
+- `lop3.b32 d, a, b, c, immLut`: for each bit, the row is `a*4 + b*2 + c` and
+  the result bit is bit `row` of `immLut`; so `immLut = 0xe8` is the majority
+  of the three inputs.  NAK has the LOP3 but NIR has no operation for it, so
+  the table is made of and, or and not (a mux of two functions of b and c) and
+  NAK folds it back into one LOP3.  The table is a constant; the forms
   with a predicate result (`lop3.or`, `lop3.and`) are refused.
 
 ## Warp forms
@@ -454,8 +463,10 @@ gives, except where this text says otherwise.
   a return from the kernel.
 - `prefetch` and `prefetchu` are hints with no effect on the program: NAK has
   no instruction for them, so they lower to nothing after the address is
-  checked.  `.tensormap` is refused, and `.L1::32B` is not read by the lexer
-  (a scope that starts with a digit).
+  checked.  One space (`.global`, `.local`), one level (`.L1`, `.L2`) and one
+  priority (`.L2::evict_first`, `.L2::evict_normal`, `.L2::evict_last`) are
+  taken; `.tensormap` is refused, and `.L1::32B` is not read by the lexer (a
+  scope that starts with a digit).
 
 ## Slice 3: NAK and `nvptx-compile`
 

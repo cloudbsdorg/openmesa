@@ -12,7 +12,6 @@
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d);
 
-
 static uint64_t
 ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp);
 

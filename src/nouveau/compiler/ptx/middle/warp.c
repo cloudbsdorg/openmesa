@@ -78,21 +78,30 @@ check_mask_dest(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 bool
 ptx_nir_lower_bar_warp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   unsigned i;
+   unsigned i, nwarp = 0, nsync = 0;
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];
 
-      if (strcmp(m, "warp") && strcmp(m, "sync")) {
+      if (!strcmp(m, "warp")) {
+         nwarp++;
+      } else if (!strcmp(m, "sync")) {
+         nsync++;
+      } else {
          ptx_nir_fail(ctx, insn->line, "the modifier %s of bar.warp.sync is not "
                                "supported: the form is bar.warp.sync "
                                "membermask", m);
          return false;
       }
    }
-   if (!ptx_nir_has_modifier(insn, "sync")) {
+   if (nsync == 0) {
       ptx_nir_fail(ctx, insn->line, "bar.warp needs .sync: the form is "
                             "bar.warp.sync membermask");
+      return false;
+   }
+   if (nwarp != 1 || nsync != 1) {
+      ptx_nir_fail(ctx, insn->line, "bar.warp.sync names each of .warp and "
+                            ".sync once");
       return false;
    }
    if (!ptx_nir_check_form(ctx, insn, 1, false))
@@ -133,6 +142,19 @@ struct match_form {
    const struct ptx_nir_ty *ty;
 };
 
+/* How many times a modifier is named. */
+static unsigned
+count_modifier(const struct ptx_insn *insn, const char *mod)
+{
+   unsigned i, n = 0;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      if (!strcmp(insn->modifiers[i], mod))
+         n++;
+   }
+   return n;
+}
+
 static bool
 match_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
            struct match_form *f)
@@ -162,6 +184,12 @@ match_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       }
    }
 
+   if (count_modifier(insn, "any") + count_modifier(insn, "all") > 1 ||
+       count_modifier(insn, "sync") > 1) {
+      ptx_nir_fail(ctx, insn->line, "match names one mode (.any or .all) and "
+                            ".sync once");
+      return false;
+   }
    if (any == f->all || !f->sync || !f->ty) {
       ptx_nir_fail(ctx, insn->line, "the instruction match needs one mode (.any "
                             "or .all), .sync and a type (.b32 or .b64)");
@@ -251,10 +279,26 @@ ptx_nir_lower_exit(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    return true;
 }
 
+/* The kinds of modifier of prefetch: a form takes at most one of each. */
+enum prefetch_kind {
+   PREFETCH_SPACE,
+   PREFETCH_LEVEL,
+   PREFETCH_PRIORITY,
+   PREFETCH_KINDS,
+};
+
 /* The modifiers of prefetch and prefetchu that are hints of the cache. */
-static const char *const prefetch_hints[] = {
-   "global", "local", "L1", "L2", "L1::32B", "valid_addr", "L2::evict_last",
-   "L2::evict_normal",
+static const struct {
+   const char *name;
+   enum prefetch_kind kind;
+} prefetch_hints[] = {
+   { "global", PREFETCH_SPACE },
+   { "local", PREFETCH_SPACE },
+   { "L1", PREFETCH_LEVEL },
+   { "L2", PREFETCH_LEVEL },
+   { "L2::evict_last", PREFETCH_PRIORITY },
+   { "L2::evict_normal", PREFETCH_PRIORITY },
+   { "L2::evict_first", PREFETCH_PRIORITY },
 };
 
 /*
@@ -265,18 +309,27 @@ static const char *const prefetch_hints[] = {
 bool
 ptx_nir_lower_prefetch(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   unsigned i, k;
+   unsigned i, k, seen[PREFETCH_KINDS] = { 0 };
 
    for (i = 0; i < insn->nmodifiers; i++) {
       for (k = 0; k < ARRAY_SIZE(prefetch_hints); k++) {
-         if (!strcmp(insn->modifiers[i], prefetch_hints[k]))
+         if (!strcmp(insn->modifiers[i], prefetch_hints[k].name))
             break;
       }
       if (k == ARRAY_SIZE(prefetch_hints)) {
          ptx_nir_fail(ctx, insn->line, "the modifier %s of %s is not supported: "
-                               "the hints are the spaces .global and .local and "
-                               "the levels .L1 and .L2", insn->modifiers[i],
+                               "the hints are the spaces .global and .local, "
+                               "the levels .L1 and .L2 and the priorities "
+                               ".L2::evict_first, .L2::evict_normal and "
+                               ".L2::evict_last", insn->modifiers[i],
                       insn->opcode);
+         return false;
+      }
+      if (seen[prefetch_hints[k].kind]++) {
+         ptx_nir_fail(ctx, insn->line, "%s names two hints of one kind (%s "
+                               "and another): a form takes one space, one "
+                               "level and one priority", insn->opcode,
+                      insn->modifiers[i]);
          return false;
       }
    }

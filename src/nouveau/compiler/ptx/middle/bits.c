@@ -214,7 +214,8 @@ ptx_nir_lower_shf(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    bad = unknown_modifier(insn, names, ARRAY_SIZE(names));
    if (bad) {
       ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction shf is "
-                            "not supported", bad);
+                            "not supported: the form is shf.{l,r}."
+                            "{clamp,wrap}.b32", bad);
       return false;
    }
    left = ptx_nir_has_modifier(insn, "l");
@@ -282,7 +283,8 @@ ptx_nir_lower_bfi(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    bad = unknown_modifier(insn, names, ARRAY_SIZE(names));
    if (bad) {
       ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction bfi is "
-                            "not supported", bad);
+                            "not supported: bfi takes the type .b32 or "
+                            ".b64", bad);
       return false;
    }
    if (!ptx_nir_ty_of_insn(ctx, insn, &ty))
@@ -348,7 +350,8 @@ ptx_nir_lower_bfind(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    if (bad) {
       ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction bfind "
-                            "is not supported", bad);
+                            "is not supported: bfind takes .u32, .s32, "
+                            ".u64 or .s64, and .shiftamt", bad);
       return false;
    }
    if (!ptx_nir_ty_of_insn(ctx, insn, &ty))
