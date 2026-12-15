@@ -178,9 +178,17 @@ build_funcs_by_name(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
 {
    unsigned i;
 
-   /* the first function of a name wins, as the scan it replaces did */
+   /*
+    * The first function of a name wins, as the scan it replaces did, except
+    * that a definition wins over a prototype of the name that came before
+    * it: the compiler writes the prototypes ahead of the code.
+    */
    for (i = 0; i < module->nfuncs; i++) {
-      if (!ptx_nir_hash_find(ctx->funcs_by_name, module->funcs[i].name))
+      void *prev = ptx_nir_hash_find(ctx->funcs_by_name, module->funcs[i].name);
+
+      if (!prev ||
+          (!module->funcs[(uintptr_t)prev - 1].has_body &&
+           module->funcs[i].has_body))
          _mesa_hash_table_insert(ctx->funcs_by_name, module->funcs[i].name,
                                  (void *)(uintptr_t)(i + 1));
    }

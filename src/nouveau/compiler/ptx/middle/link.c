@@ -29,14 +29,20 @@
 static const struct ptx_func *
 find_func(const struct ptx_module *m, const char *name)
 {
+   const struct ptx_func *found = NULL;
    unsigned i;
 
+   /* A definition wins over a prototype of the name, wherever it is. */
    for (i = 0; i < m->nfuncs; i++) {
-      if (!strcmp(m->funcs[i].name, name))
+      if (strcmp(m->funcs[i].name, name))
+         continue;
+      if (m->funcs[i].has_body)
          return &m->funcs[i];
+      if (!found)
+         found = &m->funcs[i];
    }
 
-   return NULL;
+   return found;
 }
 
 /* The declaration of a module that a name names, or NULL. */

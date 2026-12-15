@@ -163,4 +163,7 @@ run_matrix(void);
 void
 run_trap(void);
 
+void
+run_prototypes(void);
+
 #endif
