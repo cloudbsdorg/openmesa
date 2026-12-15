@@ -146,15 +146,17 @@ test_errors(void)
                "\tmov.b64 %rd1, nowhere;\n\tret;\n}\n",
                "the symbol nowhere is not declared");
 
-   check_error("error: a vector operand",
+   check_error("error: a pack of elements as wide as the register",
                ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
-               "\tmov.v2.b32 %r1, {%r1, %r2};\n\tret;\n}\n",
-               "the operand of the instruction is not supported yet");
+               "\tmov.b32 %r1, {%r1, %r2};\n\tret;\n}\n",
+               "the register %r1 holds 32 bits: an element of the vector of mov "
+               "holds 16 bits");
 
-   check_error("error: a vector destination",
+   check_error("error: a vector on both sides",
                ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
-               "\tmov.v2.b32 {%r1, %r2}, {%r1, %r2};\n\tret;\n}\n",
-               "the first operand of the instruction mov is not a register");
+               "\tmov.b32 {%r1, %r2}, {%r1, %r2};\n\tret;\n}\n",
+               "mov names a vector on both sides: a vector is on one side "
+               "only");
 
    check_error("error: a 32-bit address space",
                ".version 9.0\n.target sm_120\n.address_size 32\n"
