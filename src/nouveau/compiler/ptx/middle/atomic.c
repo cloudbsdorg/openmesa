@@ -28,7 +28,7 @@ static const struct {
 struct ptx_nir_atom {
    unsigned op; /* an index of ptx_nir_atomics, or the count when none */
    struct ptx_nir_ty ty;
-   bool have_ty, acquire, release, sys;
+   bool have_ty, acquire, release, sys, noftz;
    enum ptx_nir_space space;
    mesa_scope scope;
 };
@@ -55,14 +55,23 @@ parse_atom_mods(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    a->op = ARRAY_SIZE(ptx_nir_atomics);
    a->space = PTX_NIR_NSPACES;
    a->scope = SCOPE_DEVICE;
-   a->have_ty = a->acquire = a->release = a->sys = false;
+   a->have_ty = a->acquire = a->release = a->sys = a->noftz = false;
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];
       mesa_scope s;
       bool is_sys;
 
-      if (ptx_nir_space_of_modifier(m, &a->space) || !strcmp(m, "relaxed")) {
+      if (!strcmp(m, "noftz")) {
+         /*
+          * .noftz keeps the denormals of a float add, which is what the
+          * atomic of the hardware does; it is for a float add only.
+          */
+         a->noftz = true;
+      } else if (ptx_nir_space_of_modifier(m, &a->space) ||
+                 !strcmp(m, "relaxed") || !strcmp(m, "v2") ||
+                 !strcmp(m, "v4")) {
+         /* The vector width is read by ptx_nir_vec_width. */
          continue;
       } else if (!strcmp(m, "acquire")) {
          a->acquire = true;
@@ -107,6 +116,15 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       ptx_nir_fail(ctx, insn->line, "the scope .sys of %s with an acquire or a "
                             "release is not supported: NIR has no system "
                             "scope", insn->opcode);
+   } else if (a->noftz && !a->ty.is_float) {
+      ptx_nir_fail(ctx, insn->line, "the modifier .noftz of %s is for a float "
+                            "add: the type .%s is not a float", insn->opcode,
+                   ptx_type_name(a->ty.type));
+   } else if (a->ty.type == PTX_TYPE_F16X2 || a->ty.type == PTX_TYPE_BF16X2) {
+      ptx_nir_fail(ctx, insn->line, "the type .%s of %s is not supported: the "
+                            "atomic add of NIR is on 32-bit floats, not on two "
+                            "halves in a word", ptx_type_name(a->ty.type),
+                   insn->opcode);
    } else if (a->ty.is_float && strcmp(ptx_nir_atomics[a->op].name, "add")) {
       ptx_nir_fail(ctx, insn->line, "the operation %s is not supported on floats",
                    ptx_nir_atomics[a->op].name);
@@ -138,6 +156,96 @@ check_atom_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 }
 
 /*
+ * red.global.add.noftz.v2.f32 and .v4.f32 [a], {b, ...}: the ISA says the
+ * atomicity of a vector reduction is that of each scalar element, not of the
+ * whole vector, so the reduction is one atomic add for each element, at the
+ * address of the element.
+ */
+static bool
+lower_vec_red(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+              const struct ptx_nir_atom *a, unsigned width)
+{
+   const struct ptx_operand *vec = &insn->operands[1];
+   nir_def *addr, *vals[PTX_MAX_VECTOR];
+   unsigned i, bytes;
+
+   if (strcmp(insn->opcode, "red")) {
+      ptx_nir_fail(ctx, insn->line, "the vector form of atom is not in the ISA: "
+                            "only red takes .v2 and .v4");
+      return false;
+   }
+   if (a->space != PTX_NIR_GLOBAL) {
+      ptx_nir_fail(ctx, insn->line, "red.v%u on .shared is not supported: the "
+                            "vector form is for .global", width);
+      return false;
+   }
+   if (a->ty.type != PTX_TYPE_F32) {
+      ptx_nir_fail(ctx, insn->line, "red.v%u takes .f32, not .%s: NIR has no "
+                            "atomic on halves, so use red.global.add.v%u.f32 "
+                            "or one scalar red for each half", width,
+                   ptx_type_name(a->ty.type), width);
+      return false;
+   }
+   if (strcmp(ptx_nir_atomics[a->op].name, "add")) {
+      ptx_nir_fail(ctx, insn->line, "red.v%u takes .add, not .%s", width,
+                   ptx_nir_atomics[a->op].name);
+      return false;
+   }
+   if (insn->noperands != 2 || insn->operands[0].kind != PTX_OPERAND_ADDRESS ||
+       vec->kind != PTX_OPERAND_VECTOR || vec->nelems != width) {
+      ptx_nir_fail(ctx, insn->line, "the vector form red.v%u takes an address and "
+                            "a vector of %u values in braces", width, width);
+      return false;
+   }
+
+   addr = ptx_nir_address_value(ctx, &insn->operands[0], insn);
+   if (!addr)
+      return false;
+   for (i = 0; i < width; i++) {
+      vals[i] = ptx_nir_operand_value(ctx, &vec->elems[i], &a->ty, insn);
+      if (!vals[i])
+         return false;
+   }
+
+   bytes = a->ty.bits / 8;
+   if (a->release)
+      ptx_nir_emit_barrier(ctx, SCOPE_NONE, a->scope, NIR_MEMORY_RELEASE,
+                           nir_var_mem_global);
+   for (i = 0; i < width; i++) {
+      nir_global_atomic(&ctx->b, a->ty.bits,
+                        nir_iadd_imm(&ctx->b, addr, i * bytes), vals[i],
+                        .atomic_op = nir_atomic_op_fadd);
+   }
+   if (a->acquire)
+      ptx_nir_emit_barrier(ctx, SCOPE_NONE, a->scope, NIR_MEMORY_ACQUIRE,
+                           nir_var_mem_global);
+   return true;
+}
+
+/* The atomic of the form: shared or global, with a compare or without. */
+static nir_def *
+emit_atomic(struct ptx_nir_ctx *ctx, const struct ptx_nir_atom *a,
+            nir_atomic_op aop, nir_def *addr, nir_def *value, nir_def *cmp)
+{
+   nir_builder *bld = &ctx->b;
+
+   if (a->space == PTX_NIR_SHARED) {
+      nir_def *off = nir_u2u32(bld, addr);
+
+      if (cmp)
+         return nir_shared_atomic_swap(bld, a->ty.bits, off, value, cmp,
+                                       .base = 0, .atomic_op = aop);
+      return nir_shared_atomic(bld, a->ty.bits, off, value, .base = 0,
+                               .atomic_op = aop);
+   }
+
+   if (cmp)
+      return nir_global_atomic_swap(bld, a->ty.bits, addr, value, cmp,
+                                    .atomic_op = aop);
+   return nir_global_atomic(bld, a->ty.bits, addr, value, .atomic_op = aop);
+}
+
+/*
  * atom and red: an atomic read-modify-write of global or shared memory.
  * red is atom without the old value.  The semantic of the ISA (.release,
  * .acquire, .acq_rel) is a fence before, after or around the atomic;
@@ -152,13 +260,16 @@ ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    unsigned first = is_red ? 0 : 1; /* the operand of the address */
    struct ptx_nir_atom a;
    nir_atomic_op aop;
-   unsigned nsrc;
+   unsigned nsrc, width;
    nir_def *addr, *value, *cmp = NULL, *res;
    nir_variable_mode mode;
-   nir_builder *bld = &ctx->b;
 
-   if (!parse_atom_mods(ctx, insn, &a) || !check_atom_form(ctx, insn, &a))
+   if (!ptx_nir_vec_width(ctx, insn, &width) ||
+       !parse_atom_mods(ctx, insn, &a) || !check_atom_form(ctx, insn, &a))
       return false;
+
+   if (width > 1)
+      return lower_vec_red(ctx, insn, &a, width);
 
    if (a.ty.is_float)
       aop = ptx_nir_atomics[a.op].fop;
@@ -181,21 +292,7 @@ ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (a.release)
       ptx_nir_emit_barrier(ctx, SCOPE_NONE, a.scope, NIR_MEMORY_RELEASE, mode);
 
-   if (a.space == PTX_NIR_SHARED) {
-      nir_def *off = nir_u2u32(bld, addr);
-
-      if (nsrc == 2)
-         res = nir_shared_atomic_swap(bld, a.ty.bits, off, value, cmp,
-                                      .base = 0, .atomic_op = aop);
-      else
-         res = nir_shared_atomic(bld, a.ty.bits, off, value, .base = 0,
-                                 .atomic_op = aop);
-   } else if (nsrc == 2) {
-      res = nir_global_atomic_swap(bld, a.ty.bits, addr, value, cmp,
-                                   .atomic_op = aop);
-   } else {
-      res = nir_global_atomic(bld, a.ty.bits, addr, value, .atomic_op = aop);
-   }
+   res = emit_atomic(ctx, &a, aop, addr, value, cmp);
 
    if (a.acquire)
       ptx_nir_emit_barrier(ctx, SCOPE_NONE, a.scope, NIR_MEMORY_ACQUIRE, mode);

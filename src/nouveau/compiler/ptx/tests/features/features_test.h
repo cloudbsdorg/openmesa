@@ -199,4 +199,7 @@ run_trap(void);
 void
 run_vec(void);
 
+void
+run_vecred(void);
+
 #endif

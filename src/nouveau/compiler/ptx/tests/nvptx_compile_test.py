@@ -849,5 +849,15 @@ for sm in (75, 80, 90, 120):
           % sm, (vec if isinstance(vec, str) else len(vec[0][1]),
                  sca if isinstance(sca, str) else len(sca[0][1])))
 
+# red.global.add.v2.f32 is one atomic add of each element: NAK takes both.
+RED_VEC = ("\tmov.f32 %f1, 0f3f800000;\n\tmov.f32 %f2, 0f40000000;\n"
+           "\tred.global.add.noftz.v2.f32 [%rd1+16], {%f1, %f2};\n")
+for sm in (75, 80, 90, 120):
+    rc, out, err = run(["--sm", str(sm)],
+                       vec_module(sm, RED_VEC).replace(".reg .b32 %r<9>;",
+                                                       ".reg .f32 %f<3>;"))
+    check(rc == 0 and isinstance(parse_frame(out), list),
+          "red.global.add.v2.f32 compiles for sm_%d" % sm, err)
+
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

@@ -396,6 +396,10 @@ deeper is refused with the limit.
   than that is for global memory only.  `.v8` is not parsed (the parser reads
   vectors of at most four elements).
 
+- `red.global.add.v2.f32` and `.v4.f32` are one atomic add of each element at
+  the address of the element, each element is atomic on its own, the vector as a whole is not.  The half-float forms are refused (NIR has no atomic on halves), and so
+  is `.noftz` on anything but a float add.
+
 ## Slice 3: NAK and `nvptx-compile`
 
 `ptx_nir_lower` (`middle/lower.c`) takes the NIR of the builder, built for
