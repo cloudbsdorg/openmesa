@@ -823,5 +823,31 @@ def described(schema, path="$"):
 check(described(dry_schema) is None, "every property of the dry schema says what it is",
       described(dry_schema))
 
+# Vector loads and stores: NAK takes the vector access whole, so the code of a
+# ld.v4 is the one wide memory instruction, not four narrow ones.
+def vec_module(sm, body):
+    return (".version 9.0\n.target sm_%d\n.address_size 64\n" % sm +
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<3>;\n"
+            "\t.reg .b32 %r<9>;\n\tld.param.u64 %rd1, [p];\n" + body +
+            "\tret;\n}\n")
+
+
+VEC_LOAD = ("\tld.global.v4.u32 {%r1, %r2, %r3, %r4}, [%rd1+16];\n"
+            "\tst.global.v4.u32 [%rd1+48], {%r1, %r2, %r3, %r4};\n")
+SCALAR_LOAD = "".join(
+    "\tld.global.u32 %%r%d, [%%rd1+%d];\n" % (i + 1, 16 + 4 * i) for i in range(4)
+) + "".join(
+    "\tst.global.u32 [%%rd1+%d], %%r%d;\n" % (48 + 4 * i, i + 1) for i in range(4))
+for sm in (75, 80, 90, 120):
+    rc, out, err = run(["--sm", str(sm)], vec_module(sm, VEC_LOAD))
+    vec = parse_frame(out) if rc == 0 else err
+    rc, out, err = run(["--sm", str(sm)], vec_module(sm, SCALAR_LOAD))
+    sca = parse_frame(out) if rc == 0 else err
+    check(isinstance(vec, list) and isinstance(sca, list) and
+          len(vec[0][1]) < len(sca[0][1]),
+          "ld.v4 and st.v4 compile to less code than four scalar accesses on sm_%d"
+          % sm, (vec if isinstance(vec, str) else len(vec[0][1]),
+                 sca if isinstance(sca, str) else len(sca[0][1])))
+
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

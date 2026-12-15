@@ -55,6 +55,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
+| `middle/vec.c` | ld and st of a vector (.v2, .v4, .v8) |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
 | `middle/atomic.c` | atom and red |
@@ -278,7 +279,7 @@ deeper is refused with the limit.
 
 ## What slice 2 does not cover yet
 
-- the vector types, the warp-level instructions other than `shfl.sync`,
+- the warp-level instructions other than `shfl.sync`,
   `vote.sync` and `redux.sync`, and
   the rest of the ISA: each is refused with a message that names it.
 - refused on purpose, with the reason in the message: `bar.arrive` and
@@ -380,6 +381,20 @@ deeper is refused with the limit.
 - `ptx_launch.h` is the one exported header: the layout of constant buffer 0
   and `ptx_param_layout`, the one function that lays the `.param` list out
   (the builder and `nvptx-compile` both use it).
+
+## Vectors, bit forms and warp forms
+
+- `ld` and `st` take a vector of two or four elements in every state space
+  (`ld.global.v4.u32 {a, b, c, d}, [addr]`): the access is one NIR access of
+  a vector type, so NAK has the whole vector and makes the widest memory
+  instruction the alignment allows.  The elements go to their registers; a
+  register wider than the type is extended as for a scalar load, and a
+  pointer in a vector keeps its state space through a vector spill.  The ISA
+  asks the address of a vector to be a multiple of its size: an object of the
+  module at an address that is wrong for sure is refused, and the address in
+  a register is taken as the program wrote it.  A vector of 16 bytes or more
+  than that is for global memory only.  `.v8` is not parsed (the parser reads
+  vectors of at most four elements).
 
 ## Slice 3: NAK and `nvptx-compile`
 

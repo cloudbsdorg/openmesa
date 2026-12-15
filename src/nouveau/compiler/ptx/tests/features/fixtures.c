@@ -12,8 +12,6 @@
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d);
 
-static uint64_t
-ev_def_component(struct ev *e, nir_def *d, unsigned comp);
 
 static uint64_t
 ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp);
@@ -389,10 +387,11 @@ ev_redux(struct ev *e, nir_intrinsic_instr *i)
 }
 
 /* The value of one component of a def. */
-static uint64_t
+uint64_t
 ev_def_component(struct ev *e, nir_def *d, unsigned comp)
 {
    nir_instr *instr = nir_def_instr(d);
+   uint64_t mem_val;
 
    if (instr->type == nir_instr_type_intrinsic) {
       nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
@@ -404,6 +403,8 @@ ev_def_component(struct ev *e, nir_def *d, unsigned comp)
        */
       if (i->intrinsic == nir_intrinsic_load_local_invocation_id)
          return comp == 0 ? e->lane : 0;
+      if (ev_mem_intrinsic(e, i, comp, &mem_val))
+         return mem_val;
    }
 
    if (instr->type == nir_instr_type_alu) {
@@ -425,6 +426,7 @@ static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d)
 {
    nir_instr *instr = nir_def_instr(d);
+   uint64_t mem_val;
 
    /*
     * The intrinsics are asked before the width is checked: a system value
@@ -444,6 +446,8 @@ ev_def_uncached(struct ev *e, nir_def *d)
           nir_src_is_const(i->src[1]) &&
           nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
          return e->in[nir_src_as_uint(i->src[1]) / 4];
+      if (ev_mem_intrinsic(e, i, 0, &mem_val))
+         return mem_val;
       e->bad = true;
       return 0;
    }

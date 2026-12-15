@@ -350,6 +350,11 @@ nir_deref_instr *
 ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
                          nir_def *addr, const struct ptx_nir_ty *ty);
 
+nir_deref_instr *
+ptx_nir_deref_of_access(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                        nir_def *addr, const struct ptx_nir_ty *ty,
+                        unsigned count);
+
 bool
 ptx_nir_reg_ty(struct ptx_nir_ctx *ctx, const char *name, struct ptx_nir_ty *ty,
                unsigned line);
@@ -437,6 +442,30 @@ bool
 ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                      const struct ptx_operand *addr_op, const char *verbs,
                      enum ptx_nir_space *space);
+
+/* The base of an address as the spill map knows it, or NULL. */
+const void *
+ptx_nir_address_base(struct ptx_nir_ctx *ctx, const struct ptx_operand *base);
+
+void
+ptx_nir_spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+                     unsigned bytes, enum ptx_nir_space space);
+
+enum ptx_nir_space
+ptx_nir_spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+                     unsigned bytes);
+
+/* The width of the vector an instruction names (.v2, .v4, .v8), or 1. */
+bool
+ptx_nir_vec_width(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  unsigned *width);
+
+/* ld and st of a vector of two or more elements (middle/vec.c). */
+bool
+ptx_nir_lower_vec_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                      enum ptx_nir_space space, nir_def *addr, const void *base,
+                      uint64_t offset, const struct ptx_nir_ty *ty,
+                      unsigned width);
 
 bool
 ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);

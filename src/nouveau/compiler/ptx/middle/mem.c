@@ -46,8 +46,8 @@ ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base)
  * The base of an address as the spill map knows it: the variable of a
  * register or the object of the module.  NULL when the base is neither.
  */
-static const void *
-address_base(struct ptx_nir_ctx *ctx, const struct ptx_operand *base)
+const void *
+ptx_nir_address_base(struct ptx_nir_ctx *ctx, const struct ptx_operand *base)
 {
    if (!base)
       return NULL;
@@ -90,8 +90,8 @@ ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base)
  * through two bases that overlap could get a stale space; it is a known
  * limit of this slice.
  */
-static void
-spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+void
+ptx_nir_spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
              unsigned bytes, enum ptx_nir_space space)
 {
    unsigned i, n = 0;
@@ -120,8 +120,8 @@ spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
 }
 
 /* The space of the value stored at an address, or NSPACES. */
-static enum ptx_nir_space
-spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+enum ptx_nir_space
+ptx_nir_spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
              unsigned bytes)
 {
    unsigned i;
@@ -261,7 +261,7 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (space == PTX_NIR_PARAM && ty->bits == 64)
       prov = PTX_NIR_GLOBAL;
    else if (space == PTX_NIR_LOCAL)
-      prov = spill_lookup(ctx, base, offset, bytes);
+      prov = ptx_nir_spill_lookup(ctx, base, offset, bytes);
 
    value = nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty));
    if (dst_ty.bits > ty->bits)
@@ -304,7 +304,7 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
 
    if (space == PTX_NIR_LOCAL)
-      spill_record(ctx, base, offset, bytes,
+      ptx_nir_spill_record(ctx, base, offset, bytes,
                    ptx_nir_operand_space(ctx, &insn->operands[1]));
 
    return true;
@@ -336,9 +336,13 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const char *verbs = is_load ? "reads" : "writes";
    const void *base;
    uint64_t offset;
+   unsigned width;
    nir_def *addr;
 
-   if (!ptx_nir_check_form(ctx, insn, 2, is_load) ||
+   if (!ptx_nir_vec_width(ctx, insn, &width))
+      return false;
+
+   if (!ptx_nir_check_form(ctx, insn, 2, is_load && width == 1) ||
        !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
 
@@ -360,8 +364,12 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!addr)
       return false;
 
-   base = address_base(ctx, addr_op->base);
+   base = ptx_nir_address_base(ctx, addr_op->base);
    offset = (uint64_t)addr_op->offset;
+
+   if (width > 1)
+      return ptx_nir_lower_vec_mem(ctx, insn, space, addr, base, offset, &ty,
+                                   width);
 
    if (is_load)
       return lower_load(ctx, insn, space, addr, base, offset, &ty);

@@ -20,6 +20,13 @@
 #include "ptx.h"
 #include "ptx_launch.h"
 
+/*
+ * The widest alignment, in bytes, that the lowering states for a vector
+ * access: the ISA asks a vector to be aligned to its whole size, and 16 bytes
+ * is the widest access the hardware makes in one instruction.
+ */
+#define PTX_NIR_VEC_ALIGN_MAX 16
+
 #ifdef __cplusplus
 extern "C" {
 #endif

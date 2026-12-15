@@ -78,6 +78,44 @@ count_functions(nir_shader *shader);
 uint64_t
 ev_def(struct ev *e, nir_def *d);
 
+/* The value of one component of a def (evmem.c reads a vector load with it). */
+uint64_t
+ev_def_component(struct ev *e, nir_def *d, unsigned comp);
+
+/*
+ * The memory the evaluator reads (evmem.c): one image of bytes.  A global
+ * address is EV_GLOBAL_BASE plus an index of the image, the kernel's first
+ * parameter is EV_GLOBAL_BASE, and a shared or a scratch offset is an index
+ * of the image.
+ */
+#define EV_GLOBAL_BASE 0x10000u
+
+void
+ev_mem_set(const uint8_t *bytes, unsigned n);
+
+/* The load a memory intrinsic makes of the component, or false. */
+bool
+ev_mem_intrinsic(struct ev *e, nir_intrinsic_instr *i, unsigned comp,
+                 uint64_t *val);
+
+/* What eval_stored_vec found: the address, the elements and the write mask. */
+struct ev_store {
+   uint64_t addr;
+   uint64_t vals[NIR_MAX_VEC_COMPONENTS];
+   unsigned ncomp;
+   unsigned mask;
+   unsigned align_mul;
+};
+
+/*
+ * The nth store of the kind a kernel makes, evaluated; false when the kernel
+ * is refused or the store is not there.
+ */
+bool
+eval_store_vec(void *ctx, const char *body, const char *entry,
+               nir_intrinsic_op op, unsigned nth, struct ptx_diag *diag,
+               struct ev_store *out);
+
 /*
  * The value a kernel stores to the address of its parameter, or false when
  * the kernel is refused or the value cannot be computed.
@@ -157,5 +195,8 @@ run_matrix(void);
 
 void
 run_trap(void);
+
+void
+run_vec(void);
 
 #endif

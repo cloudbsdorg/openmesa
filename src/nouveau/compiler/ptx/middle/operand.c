@@ -332,21 +332,36 @@ build_deref_var64(struct ptx_nir_ctx *ctx, nir_variable *var)
    return deref;
 }
 
-/* The dereference of an address in a state space. */
+/*
+ * The dereference of an access of a number of elements of one type at an
+ * address of a state space: a scalar for one element, a vector for more.
+ */
 nir_deref_instr *
-ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
-                         nir_def *addr, const struct ptx_nir_ty *ty)
+ptx_nir_deref_of_access(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                        nir_def *addr, const struct ptx_nir_ty *ty,
+                        unsigned count)
 {
    struct ptx_nir_arena *arena = &ctx->arenas[space];
    const struct glsl_type *type = ptx_nir_glsl_type_of_access(ty);
    nir_deref_instr *base = build_deref_var64(ctx, arena->var);
    nir_deref_instr *elem;
 
+   if (count > 1)
+      type = glsl_vector_type(glsl_get_base_type(type), count);
+
    /* An address is 64 bits wide already: the index keeps all of it. */
    addr = nir_u2uN(&ctx->b, addr, 64);
 
    elem = nir_build_deref_array(&ctx->b, base, addr);
    return nir_build_deref_cast(&ctx->b, &elem->def, arena->mode, type, 0);
+}
+
+/* The dereference of an address in a state space. */
+nir_deref_instr *
+ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                         nir_def *addr, const struct ptx_nir_ty *ty)
+{
+   return ptx_nir_deref_of_access(ctx, space, addr, ty, 1);
 }
 
 /* The type of the register of a name. */

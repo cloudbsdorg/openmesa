@@ -145,7 +145,8 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    nir_deref_instr *deref;
    nir_variable *var;
    nir_def *addr = NULL, *res = NULL, *off;
-   unsigned bits, bytes;
+   nir_def *elems[NIR_MAX_VEC_COMPONENTS];
+   unsigned bits, bytes, ncomp, align, i;
 
    if (intr->intrinsic != nir_intrinsic_load_deref &&
        intr->intrinsic != nir_intrinsic_store_deref)
@@ -163,7 +164,14 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
 
    bits = is_load ? intr->def.bit_size : intr->src[1].ssa->bit_size;
+   ncomp = is_load ? intr->def.num_components : intr->src[1].ssa->num_components;
    bytes = bits / 8;
+   /*
+    * The ISA asks a vector access to be aligned to its whole size, so the
+    * access is as aligned as the vector is wide, up to the widest alignment
+    * the hardware cares about.
+    */
+   align = MIN2(bytes * ncomp, PTX_NIR_VEC_ALIGN_MAX);
    b->cursor = nir_before_instr(&intr->instr);
 
    /* Every space but the global one is addressed with 32 bits. */
@@ -172,32 +180,34 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    switch (var->data.mode) {
    case nir_var_mem_global:
       if (is_load) {
-         res = nir_load_global(b, 1, bits, addr, .align_mul = bytes,
+         res = nir_load_global(b, ncomp, bits, addr, .align_mul = align,
                                .align_offset = 0);
       } else {
-         nir_store_global(b, intr->src[1].ssa, addr, .align_mul = bytes,
-                          .align_offset = 0, .write_mask = 1);
+         nir_store_global(b, intr->src[1].ssa, addr, .align_mul = align,
+                          .align_offset = 0,
+                          .write_mask = BITFIELD_MASK(ncomp));
       }
       break;
 
    case nir_var_mem_shared:
       if (is_load) {
-         res = nir_load_shared(b, 1, bits, off, .base = 0, .align_mul = bytes,
-                               .align_offset = 0);
+         res = nir_load_shared(b, ncomp, bits, off, .base = 0,
+                               .align_mul = align, .align_offset = 0);
       } else {
          nir_store_shared(b, intr->src[1].ssa, off, .base = 0,
-                          .align_mul = bytes, .align_offset = 0,
-                          .write_mask = 1);
+                          .align_mul = align, .align_offset = 0,
+                          .write_mask = BITFIELD_MASK(ncomp));
       }
       break;
 
    case nir_var_shader_temp:
       if (is_load) {
-         res = nir_load_scratch(b, 1, bits, off, .align_mul = bytes,
+         res = nir_load_scratch(b, ncomp, bits, off, .align_mul = align,
                                 .align_offset = 0);
       } else {
-         nir_store_scratch(b, intr->src[1].ssa, off, .align_mul = bytes,
-                           .align_offset = 0, .write_mask = 1);
+         nir_store_scratch(b, intr->src[1].ssa, off, .align_mul = align,
+                           .align_offset = 0,
+                           .write_mask = BITFIELD_MASK(ncomp));
       }
       break;
 
@@ -213,10 +223,14 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
                             "yet");
          return false;
       }
-      res = nir_ldc_nv(b, 1, bits, nir_imm_int(b, PTX_CBUF_INDEX),
-                       nir_iadd_imm(b, off, PTX_CBUF_PARAMS),
-                       .access = ACCESS_CAN_REORDER, .align_mul = bytes,
-                       .align_offset = 0);
+      /* One read of the constant buffer for each element of the vector. */
+      for (i = 0; i < ncomp; i++) {
+         elems[i] = nir_ldc_nv(b, 1, bits, nir_imm_int(b, PTX_CBUF_INDEX),
+                               nir_iadd_imm(b, off, PTX_CBUF_PARAMS + i * bytes),
+                               .access = ACCESS_CAN_REORDER, .align_mul = bytes,
+                               .align_offset = 0);
+      }
+      res = ncomp == 1 ? elems[0] : nir_vec(b, elems, ncomp);
       break;
 
    default:
