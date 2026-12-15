@@ -176,4 +176,7 @@ run_funcaddr(void);
 void
 run_vecmov(void);
 
+void
+run_unordered(void);
+
 #endif
