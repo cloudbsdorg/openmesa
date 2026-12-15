@@ -38,4 +38,7 @@ mesa_dir() { printf '%s\n' "$work/mesa"; }
 icd_json() { printf '%s\n' "$work/prefix/share/vulkan/icd.d/nvk_nvrm_icd.$(arch_name).json"; }
 probe_bin() { printf '%s\n' "$work/probe/nvk-nvrm-probe"; }
 compute_bin() { printf '%s\n' "$work/probe/nvk-nvrm-compute"; }
+draw_gen_dir() { printf '%s\n' "$work/probe/gen"; }
+draw_bin() { printf '%s\n' "$work/probe/nvk-nvrm-draw"; }
+pixels_test_bin() { printf '%s\n' "$work/probe/nvk-nvrm-pixels-test"; }
 native_file() { printf '%s\n' "$work/native-llvm.ini"; }

@@ -235,6 +235,75 @@ run_case 'compute-faults-at-engine rejects missing steps' 1 \
 run_case 'compute-faults-at-engine rejects a log without the dead channel' 1 \
     cf 1 "$fixtures/cf-ok.jsonl" "$fixtures/cf-none.err"
 
+# draw_faults_at_engine, driven through make.sh: fixtures of the draw test's
+# output (six runs; the first submit faults)
+ds() { printf '{"schema":"nvk-nvrm-draw/1","run":"%s","step":"%s","result":"%s","code":0,"reason":""}\n' "$1" "$2" "$3"; }
+draw_head() {
+	for st in vkCreateDevice "vkCreateShaderModule vertex" "vkCreateShaderModule fragment" \
+	    vkCreatePipelineLayout vkCreateFence; do
+		ds '' "$st" VK_SUCCESS
+	done
+	for r in renderpass/triangle renderpass/quad renderpass/depth dynamic/triangle dynamic/quad dynamic/depth; do
+		ds "$r" vkCreateGraphicsPipelines VK_SUCCESS
+	done
+	for r in renderpass/triangle renderpass/quad renderpass/depth dynamic/triangle dynamic/quad dynamic/depth; do
+		ds "$r" vkEndCommandBuffer VK_SUCCESS
+	done
+}
+dfault='{"schema":"nvk-nvrm-draw/1","run":"renderpass/triangle","step":"vkQueueSubmit","result":"VK_ERROR_DEVICE_LOST","code":-4,"reason":"x"}'
+dverdict='{"schema":"nvk-nvrm-draw/1","verdict":"a step failed: renderpass/triangle vkQueueSubmit","ok":false}'
+{ draw_head; printf '%s\n%s\n' "$dfault" "$dverdict"; } >"$fixtures/df-ok.jsonl"
+{ draw_head | grep -v '"run":"dynamic/depth","step":"vkCreateGraphicsPipelines"'; printf '%s\n%s\n' "$dfault" "$dverdict"; } >"$fixtures/df-no-pipeline.jsonl"
+{ draw_head | grep -v '"run":"dynamic/quad","step":"vkEndCommandBuffer"'; printf '%s\n%s\n' "$dfault" "$dverdict"; } >"$fixtures/df-no-end.jsonl"
+{ draw_head; ds renderpass/triangle vkQueueSubmit VK_SUCCESS; printf '%s\n%s\n' "$dfault" "$dverdict"; } >"$fixtures/df-two-submits.jsonl"
+{ draw_head; ds renderpass/triangle vkQueueSubmit VK_SUCCESS; printf '%s\n' '{"schema":"nvk-nvrm-draw/1","verdict":"draws completed","ok":true}'; } >"$fixtures/df-success.jsonl"
+{ draw_head | sed 's/"run":"renderpass\/quad","step":"vkCreateGraphicsPipelines","result":"VK_SUCCESS"/"run":"renderpass\/quad","step":"vkCreateGraphicsPipelines","result":"VK_ERROR_UNKNOWN"/'; printf '%s\n%s\n' "$dfault" "$dverdict"; } >"$fixtures/df-failed-pipeline.jsonl"
+{ draw_head; printf '%s\n%s\n' "$(printf '%s' "$dfault" | sed 's/renderpass\/triangle/dynamic\/quad/')" "$dverdict"; } >"$fixtures/df-other-run.jsonl"
+{ draw_head; printf '%s\n' "$dfault"; } >"$fixtures/df-no-verdict.jsonl"
+df() { sh "$top/cloudbsd/make.sh" draw-faults-at-engine "$@"; }
+run_case 'draw-faults-at-engine accepts the fake engine fault' 0 \
+    df 1 "$fixtures/df-ok.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects exit status 0' 1 \
+    df 0 "$fixtures/df-ok.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a missing pipeline' 1 \
+    df 1 "$fixtures/df-no-pipeline.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a missing command buffer' 1 \
+    df 1 "$fixtures/df-no-end.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects two submits' 1 \
+    df 1 "$fixtures/df-two-submits.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a completed draw' 1 \
+    df 1 "$fixtures/df-success.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a pipeline that failed' 1 \
+    df 1 "$fixtures/df-failed-pipeline.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a submit of another run' 1 \
+    df 1 "$fixtures/df-other-run.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a missing verdict' 1 \
+    df 1 "$fixtures/df-no-verdict.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a log without the dead channel' 1 \
+    df 1 "$fixtures/df-ok.jsonl" "$fixtures/cf-none.err"
+run_case 'draw-faults-at-engine rejects a missing file' 1 \
+    df 1 "$fixtures/df-missing.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects a status that is no number' 2 \
+    df x "$fixtures/df-ok.jsonl" "$fixtures/cf-ok.err"
+run_case 'draw-faults-at-engine rejects wrong arguments' 2 \
+    df 1 "$fixtures/df-ok.jsonl"
+
+# spv2h.sh, the draw test's SPIR-V to C words
+spv=$top/cloudbsd/tests/draw/spv2h.sh
+printf '\003\002\043\007\000\003\001\000' >"$fixtures/words.spv"
+: >"$fixtures/empty.spv"
+run_case 'spv2h makes the words of a SPIR-V file' 0 \
+    sh "$spv" some_words "$fixtures/words.spv"
+sh "$spv" some_words "$fixtures/words.spv" >"$fixtures/words.out" 2>&1 || :
+assert_has 'spv2h prints the words in file order' "$fixtures/words.out" '0x07230203, 0x00010300'
+assert_has 'spv2h names the array' "$fixtures/words.out" 'static const uint32_t some_words[] = {'
+run_case 'spv2h rejects a name that is no C identifier' 2 \
+    sh "$spv" 'a b' "$fixtures/words.spv"
+run_case 'spv2h rejects an empty name' 2 sh "$spv" '' "$fixtures/words.spv"
+run_case 'spv2h rejects an empty file' 2 sh "$spv" some_words "$fixtures/empty.spv"
+run_case 'spv2h rejects a missing file' 2 sh "$spv" some_words "$fixtures/none.spv"
+run_case 'spv2h rejects no arguments' 2 sh "$spv"
+
 # CloudBSD fork: the build picks the LLVM that was asked for, and the
 # pkg-config directory of that LLVM.  A fake llvm-config and a fake meson
 # stand in for the real ones: nothing is built here.

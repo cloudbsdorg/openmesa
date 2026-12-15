@@ -9,7 +9,7 @@
 do_test() {
 	refuse_root
 	check_llvm_config
-	[ -x "$(probe_bin)" ] && [ -x "$(compute_bin)" ] && [ -f "$(icd_json)" ] || die "no build in $work: run make build first (with the same WORK)"
+	[ -x "$(probe_bin)" ] && [ -x "$(compute_bin)" ] && [ -x "$(draw_bin)" ] && [ -x "$(pixels_test_bin)" ] && [ -f "$(icd_json)" ] || die "no build in $work: run make build first (with the same WORK)"
 	mkdir -p "$work/tmp" "$work/test"
 	out=$work/test
 
@@ -114,10 +114,77 @@ do_test() {
 		    >"$out/$p.compute.jsonl" 2>"$out/$p.compute.err" && cp_status=0 || cp_status=$?
 		check "$p: compute: the submit reaches the channel, which faults (the fake runs no NVK shader)" \
 		    compute_faults_at_engine "$cp_status" "$out/$p.compute.jsonl" "$out/$p.compute.err"
+
+		# The draw test: the same ending as the compute dispatch, later.
+		# NVK compiles the six pipelines (a triangle, a quad and a depth
+		# test, through a render pass and through dynamic rendering),
+		# allocates the images and records the six command buffers, and
+		# the first submit reaches the channel, which faults at the engine.
+		# The draws and the pixel checks run only on the card.
+		run_fake "$p" "$(draw_bin)" --submit-only \
+		    >"$out/$p.draw.jsonl" 2>"$out/$p.draw.err" && dr_status=0 || dr_status=$?
+		check "$p: draw: six pipelines and command buffers made, the first submit faults at the engine (the fake runs no NVK shader)" \
+		    draw_faults_at_engine "$dr_status" "$out/$p.draw.jsonl" "$out/$p.draw.err"
 		check "$p: program output contains no nouveau names" \
 		    no_nouveau "$out/$p.jsonl" "$out/$p.err" "$out/$p.vulkaninfo" \
-		    "$out/$p.compute.jsonl" "$out/$p.compute.err"
+		    "$out/$p.compute.jsonl" "$out/$p.compute.err" \
+		    "$out/$p.draw.jsonl" "$out/$p.draw.err"
 	done
+
+	# The draw test's own refusals, none of which needs a GPU.  A bad command
+	# line is refused before any Vulkan call: exit status 4, the usage on
+	# stderr, nothing on stdout.
+	for args in "--bogus" "extra" "--path" "--path sideways" "--case" \
+	    "--case cube" "--submit-only --submit-only=1"; do
+		check "draw: the command line '$args' is refused with the usage" \
+		    draw_usage_refused "$out" $args
+	done
+	# No GPU: with no device in any ICD the loader itself answers
+	# VK_ERROR_INITIALIZATION_FAILED to the enumeration, so the test fails that
+	# step (status 1) and names it; its own "no device" (status 2, the
+	# enumeration succeeded and listed none) cannot be reached on the fake.
+	run_fake discrete NVRM_FAKE_FAIL=nogpu "$(draw_bin)" \
+	    >"$out/nogpu.draw.jsonl" 2>"$out/nogpu.draw.err" && ng_status=0 || ng_status=$?
+	check "no GPU: the draw test fails with status 1" test "$ng_status" -eq 1
+	check "no GPU: the failing step is the enumeration, with its reason" \
+	    has "$out/nogpu.draw.jsonl" '"step":"vkEnumeratePhysicalDevices","result":"VK_ERROR_INITIALIZATION_FAILED"'
+	check "no GPU: the verdict names that step and is not ok" \
+	    has "$out/nogpu.draw.jsonl" '"verdict":"a step failed: vkEnumeratePhysicalDevices","ok":false'
+	check "no GPU: no run was started" \
+	    lacks "$out/nogpu.draw.jsonl" 'vkCreateImage'
+	# the channel refused: the failing step is named, and no later step runs
+	run_fake discrete NVRM_FAKE_FAIL=chancreate "$(draw_bin)" --submit-only \
+	    >"$out/chancreate.draw.jsonl" 2>"$out/chancreate.draw.err" \
+	    && dcc_status=0 || dcc_status=$?
+	check "channel creation refused: the draw test fails with status 1" \
+	    test "$dcc_status" -eq 1
+	check "channel creation refused: the failing step is named" \
+	    has "$out/chancreate.draw.jsonl" '"step":"vkCreateDevice","result":"VK_ERROR_INITIALIZATION_FAILED"'
+	check "channel creation refused: nothing runs after the device" \
+	    lacks "$out/chancreate.draw.jsonl" 'vkCreateShaderModule'
+	check "channel creation refused: the driver log has the reason" \
+	    has "$out/chancreate.draw.err" "channel creation"
+	# one run only: --path and --case pick it, and its submit is the first
+	run_fake discrete "$(draw_bin)" --submit-only --path dynamic --case depth \
+	    >"$out/one.draw.jsonl" 2>"$out/one.draw.err" && one_status=0 || one_status=$?
+	check "draw --path dynamic --case depth: one run, its submit faults at the engine" \
+	    test "$one_status" -eq 1 -a "$(grep -c vkCreateGraphicsPipelines "$out/one.draw.jsonl")" = 1
+	check "draw --path dynamic --case depth: the verdict names that run" \
+	    has "$out/one.draw.jsonl" '"verdict":"a step failed: dynamic/depth vkQueueSubmit"'
+	# where the RM cannot bind the copy engine on a graphics channel the draw
+	# test ends as it does on discrete
+	run_fake discrete NVRM_FAKE_FAIL=nocopygraphics "$(draw_bin)" --submit-only \
+	    >"$out/nocopy.draw.jsonl" 2>"$out/nocopy.draw.err" && ndr_status=0 || ndr_status=$?
+	check "no copy engine on the graphics channel: the draw test faults at the engine as on discrete" \
+	    draw_faults_at_engine "$ndr_status" "$out/nocopy.draw.jsonl" "$out/nocopy.draw.err"
+
+	# The pixel check on images the CPU makes: green on right ones, red on
+	# wrong ones, and it must have run its checks.
+	"$(pixels_test_bin)" >"$out/pixels-test.log" 2>&1 && pt_status=0 || pt_status=$?
+	check "draw pixel check: green on CPU-made images, red on wrong ones" \
+	    test "$pt_status" -eq 0
+	check "draw pixel check: its checks ran" \
+	    grep -Eq 'pixels-test: [1-9][0-9]* checks, 0 failed' "$out/pixels-test.log"
 
 	# Where the RM cannot bind the copy engine on a graphics channel (what the
 	# RM backend answers today), the device is made without it, the pipeline

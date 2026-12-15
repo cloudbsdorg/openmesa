@@ -12,11 +12,12 @@ and never submitted upstream.
 | `make/llvm.sh`, `make/llvm_native.sh` | the version check, the choice and the check of the `llvm-config`; the meson native file and the pkg-config directory |
 | `make/host.sh` | the host: refusing root, the job count, the architecture and the paths of the build |
 | `make/build.sh` | the commands `preflight`, `install-deps`, `configure` and `build` |
-| `make/checks.sh` | the checks of `make test` (`no-nouveau`, `no-host-visible-vram`, `compute-faults-at-engine`, `no-gallium-nouveau`) |
+| `make/checks.sh` | the checks of `make test` (`no-nouveau`, `no-host-visible-vram`, `compute-faults-at-engine`, `draw-faults-at-engine`, `no-gallium-nouveau`) |
 | `make/test.sh`, `make/clean.sh` | the commands `test` and `clean` |
 | `preflight.sh` | the tool check (`make preflight`, `JSON=1` for `--json`) |
 | `tests/nvk-nvrm-probe.c` | lists Vulkan devices as JSON Lines and tries `vkCreateDevice` |
 | `tests/nvk-nvrm-compute.c` | the compute dispatch proof, one JSON Lines object per step |
+| `tests/draw/` | the draw test `nvk-nvrm-draw`: a triangle, a full-screen quad and a depth test through a render pass and through dynamic rendering, the pixels checked exactly (`main.c` is main; `pixels.c` holds the expected image and the check, `pixels-test.c` tests that check on CPU-made images; `draw.vert`, `draw.frag` and their SPIR-V made into a header at build by `spv2h.sh`) |
 | `tests/nvkmd/` | unit tests of the backend against libnvrm's fake backend, one file per concern (`nvkmd-nvrm-test.c` is main) |
 | `tests/test-make-checks.sh` | checks `make.sh` check-command exit codes with fixture files |
 
@@ -31,7 +32,8 @@ make test
 
 `make.sh` takes one command: `preflight`, `install-deps`, `configure`,
 `configure-tree`, `build`, `test`, `no-nouveau`, `no-gallium-nouveau`,
-`no-host-visible-vram FILE`, `compute-faults-at-engine STATUS JSONL ERRLOG` or
+`no-host-visible-vram FILE`, `compute-faults-at-engine STATUS JSONL ERRLOG`,
+`draw-faults-at-engine STATUS JSONL ERRLOG` or
 `clean`. `configure-tree` configures only the Mesa build tree: it writes the
 native file and runs `meson setup` (with `--reconfigure` when the tree was
 set up with another `llvm-config`). `configure` prints the build options and
@@ -128,6 +130,44 @@ command buffer recorded, and the submit reaches the channel and gets that one
 fault. The completed dispatch and the data check run on the card (the test-boot row `nvk-nvrm-vulkan` in
 nvidia-gb10-freebsd). The shader source is `tests/nvk-nvrm-compute.comp`; its
 SPIR-V is kept as words in the program.
+
+## nvk-nvrm-draw
+
+`nvk-nvrm-draw` is the first graphics work NVK on libnvrm runs. For each case
+and each path it clears an offscreen 64 x 64 `R8G8B8A8_UNORM` image, draws
+into it with a graphics pipeline, copies the image to a host-visible buffer,
+waits on a fence and checks the pixels:
+
+| Case | What is drawn | What the pixels must be |
+|---|---|---|
+| `triangle` | one red triangle on a black clear | red inside, black outside, exact at the left and top edges (they lie on pixel boundaries) |
+| `quad` | one green full-screen quad (two triangles) | every pixel green: a gap on the shared diagonal shows black |
+| `depth` | a green quad at depth 0.5, a blue triangle at 0.25, a red triangle at 0.75, depth test `LESS` | green around the triangle, blue inside it, red nowhere |
+
+The paths are a render pass with a framebuffer and dynamic rendering
+(`vkCmdBeginRendering`), so six runs. Every colour component is 0 or 255, so
+the comparison is exact. The one rule that is left to the implementation is a
+pixel whose centre lies exactly on the triangle's slanted edge: it may hold
+either colour, and nothing else (`tests/draw/pixels.h` has the whole rule).
+Each step prints one JSON Lines object (schema `nvk-nvrm-draw/1`) with the
+run, the step, the `VkResult` and, for a failure, the reason; the chosen
+pixels print as `point` objects and a wrong pixel as a `mismatch` object. The
+exit status is 0 (all right), 1 (a step failed), 2 (no Vulkan device), 3 (the
+draws completed and an image is wrong) or 4 (a bad command line):
+
+```
+nvk-nvrm-draw [--submit-only] [--path renderpass|dynamic] [--case triangle|quad|depth]
+```
+
+On the fake backend the test builds all six pipelines and records all six
+command buffers, then the first submit faults at the engine (the fake runs no
+NVK shader), as the compute dispatch does; `make test` checks that and the
+refusals (a bad command line, no GPU, a refused channel). `--submit-only`
+skips the pixel check. The draws and the pixel checks run on the card, in the
+test-boot row `nvk-nvrm-vulkan`. The pixel check itself is tested on images
+the CPU makes (`nvk-nvrm-pixels-test`: green on right images, red on wrong
+ones). The shaders are `tests/draw/draw.vert` and `draw.frag`; their SPIR-V is
+made into words in a header by `make build`, so the test needs no shader compiler to run.
 
 ## The backend
 

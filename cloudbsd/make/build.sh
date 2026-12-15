@@ -105,6 +105,24 @@ build_mesa() {
 	meson install -C "$(mesa_dir)" --quiet
 }
 
+# The SPIR-V of the draw test's two shaders as words in a header made here
+# (spv2h.sh), so the test carries them and nothing else needs the compiler.
+build_draw_shaders() {
+	d=$top/cloudbsd/tests/draw
+	g=$(draw_gen_dir)
+	mkdir -p "$g"
+	glslangValidator -V --target-env vulkan1.1 -o "$g/draw.vert.spv" "$d/draw.vert"
+	glslangValidator -V --target-env vulkan1.1 -o "$g/draw.frag.spv" "$d/draw.frag"
+	{
+		printf '%s\n' '/* made by cloudbsd/make.sh build from draw.vert and draw.frag */' \
+		    '#ifndef NVK_NVRM_DRAW_SHADERS_H' \
+		    '#define NVK_NVRM_DRAW_SHADERS_H' '#include <stdint.h>'
+		sh "$d/spv2h.sh" draw_vert_spv "$g/draw.vert.spv"
+		sh "$d/spv2h.sh" draw_frag_spv "$g/draw.frag.spv"
+		printf '%s\n' '#endif'
+	} >"$g/shaders.h"
+}
+
 build_probe() {
 	mkdir -p "$work/probe"
 	${CC:-cc} -std=c11 -Wall -Wextra -Werror -I/usr/local/include \
@@ -113,6 +131,15 @@ build_probe() {
 	${CC:-cc} -std=c11 -Wall -Wextra -Werror -I/usr/local/include \
 	    -o "$(compute_bin)" "$top/cloudbsd/tests/nvk-nvrm-compute.c" \
 	    -L/usr/local/lib -lvulkan
+	# the draw test (tests/draw/) and the test of its pixel check
+	build_draw_shaders
+	d=$top/cloudbsd/tests/draw
+	${CC:-cc} -std=c11 -Wall -Wextra -Werror -I/usr/local/include \
+	    -I"$(draw_gen_dir)" -o "$(draw_bin)" "$d/main.c" "$d/device.c" "$d/run.c" \
+	    "$d/record.c" "$d/report.c" "$d/pixels.c" \
+	    -L/usr/local/lib -lvulkan
+	${CC:-cc} -std=c11 -Wall -Wextra -Werror \
+	    -o "$(pixels_test_bin)" "$d/pixels-test.c" "$d/pixels.c"
 }
 
 do_build() {
@@ -122,5 +149,5 @@ do_build() {
 	build_mesa
 	build_probe
 	printf '%s\n' "build: ok" "  ICD: $(icd_json)" "  probe: $(probe_bin)" \
-	    "  compute probe: $(compute_bin)"
+	    "  compute probe: $(compute_bin)" "  draw test: $(draw_bin)"
 }
