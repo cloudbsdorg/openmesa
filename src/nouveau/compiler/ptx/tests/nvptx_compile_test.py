@@ -177,7 +177,7 @@ for f, kernels in corpus:
         check(local >= lo, "%s/%s local bytes cover %d" % (f, name, lo), local)
     rc, js, err = run(["--sm", "120", "--json"], read(f))
     doc = json.loads(js) if rc == 0 else {}
-    check(doc.get("schema_version") == 3 and doc.get("sm") == 120,
+    check(doc.get("schema_version") == 4 and doc.get("sm") == 120,
           "%s --json has the schema version and the sm" % f, js[:80])
     schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
     check(validate(doc, schema) is None, "%s --json follows its schema" % f,
@@ -432,7 +432,7 @@ refused("a parameter without bytes", ["--sm", "120"],
 schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
 good_doc = json.loads(run(["--sm", "120", "--json"], read("vector_add.ptx"))[1])
 check(validate(good_doc, schema) is None, "the schema takes a real document")
-good_doc["schema_version"] = 4
+good_doc["schema_version"] = 5
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
 
@@ -650,6 +650,56 @@ check(rc == 1 and "the array holds" in err,
 rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tret;\n}\n")
 check(rc == 0 and out.startswith(b"NVPTXIMG 1\n"),
       "a build with no table stays image version 1", out[:20])
+
+# A kernel that prints: the image is version 3, the entry line ends with the
+# bytes of the constant data and the bytes of the printf table, and the table
+# follows the constant data (ptx_launch.h).  A kernel that does not print
+# keeps the older versions.
+PRINTF = (HEADER +
+          ".extern .func (.param .b32 func_retval0) vprintf "
+          "(.param .b64 a, .param .b64 b);\n"
+          ".global .align 1 .b8 fmt[7] = {104, 105, 32, 37, 100, 10};\n"
+          ".visible .entry k()\n{\n"
+          "\t.local .align 8 .b8 depot[16];\n"
+          "\t.reg .b64 %SP;\n\t.reg .b64 %SPL;\n\t.reg .b32 %r<4>;\n"
+          "\t.reg .b64 %rd<4>;\n"
+          "\tmov.b64 %SPL, depot;\n\tcvta.local.u64 %SP, %SPL;\n"
+          "\tmov.u32 %r1, 7;\n\tst.b32 [%SP], %r1;\n"
+          "\t{\n\t.param .b64 p0;\n\t.param .b64 p1;\n\t.param .b32 r0;\n"
+          "\tst.param.b64 [p1], %SP;\n"
+          "\tmov.b64 %rd2, fmt;\n\tcvta.global.u64 %rd3, %rd2;\n"
+          "\tst.param.b64 [p0], %rd3;\n"
+          "\tcall.uni (r0), vprintf, (p0, p1);\n\t}\n\tret;\n}\n")
+TABLE = (1).to_bytes(4, "little") + (6).to_bytes(4, "little") + b"hi %d\n"
+rc, out, err = run(["--sm", "120"], PRINTF)
+head = out.split(b"\n", 2)
+fields = head[1].decode(errors="replace").split(" ") if len(head) > 2 else []
+check(rc == 0 and head[0] == b"NVPTXIMG 3" and len(fields) == 8 and
+      fields[6] == "7" and fields[7] == str(len(TABLE)),
+      "a kernel that prints writes image version 3 with the sizes of the data "
+      "and of the table", (rc, out[:70], err[:200]))
+check(rc == 0 and out.endswith(b"\n" + TABLE + b"\nend\n"),
+      "the printf table follows the constant data in the image", out[-60:])
+rc, js, err = run(["--sm", "120", "--json"], PRINTF)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc["kernels"][0]["printf_bytes"] == len(TABLE) and
+      doc["kernels"][0]["printf_entries"] == 1 and
+      doc["abi"]["printf_cbuf_offset"] == 0x18 and
+      doc["abi"]["printf_version"] == 1 and
+      validate(doc, schema) is None,
+      "--json reports the printf table and the buffer contract", js[:200])
+rc, js, err = run(["--sm", "120", "--json"], INIT)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc["kernels"][0]["printf_bytes"] == 0 and
+      doc["kernels"][0]["printf_entries"] == 0,
+      "--json reports no table for a kernel that does not print", js[:200])
+rc, out, err = run(["--sm", "120"], INIT)
+check(rc == 0 and out.startswith(b"NVPTXIMG 2\n"),
+      "a kernel that does not print keeps image version 2", out[:20])
+rc, out, err = run(["--sm", "120"], PRINTF.replace("st.param.b64 [p0], %rd3",
+                                                   "st.param.b64 [p0], %rd1"))
+check(rc == 1 and "the format of vprintf is not a constant string" in err,
+      "a build refuses a vprintf whose format it cannot read", err[:200])
 
 BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
        "\tbrx.idx %r1, $L_brx_0;\n"
