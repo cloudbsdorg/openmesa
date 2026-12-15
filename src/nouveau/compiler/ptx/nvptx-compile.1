@@ -91,6 +91,28 @@ and that many bytes of constant data follow the code and a newline.
 The launch binds them as constant buffer 1 (ptx_launch.h); a reader of
 version 1 refuses the image, so that no table is run unbound.
 .Pp
+A module in which a kernel calls
+.Li vprintf
+is answered as
+.Li NVPTXIMG 3 :
+each entry line, of a kernel that prints or not, ends with
+.Va const_bytes
+and
+.Va printf_bytes ,
+the constant data follows the code and a newline, and the printf table of
+that many bytes follows the constant data and a newline (an empty block is
+still followed by its newline).
+The table is a little endian 32-bit count, then for each entry a 32-bit
+length and that many bytes: the format strings of the kernel and the strings
+of its
+.Li %s
+arguments.
+The launch allocates the printf buffer, passes its address at the offset
+0x18 of constant buffer 0, and prints the records after the kernel has
+finished; the layout of the buffer and of a record is in ptx_launch.h
+(version 1).
+A launch that cannot do this refuses the image.
+.Pp
 .Va name
 is the name of the kernel in the PTX.
 .Va gprs
@@ -107,9 +129,14 @@ With
 .Fl Fl json
 the answer is one JSON object with
 .Va schema_version
-(3),
+(4),
 .Va sm ,
 .Va abi
+(the offsets of constant buffer 0 and its limits, with
+.Va printf_cbuf_offset
+and
+.Va printf_version
+for the printf buffer)
 and
 .Va kernels .
 Each kernel has
@@ -120,6 +147,8 @@ Each kernel has
 .Va local_bytes ,
 .Va param_bytes ,
 .Va const_bytes ,
+.Va printf_bytes ,
+.Va printf_entries ,
 .Va dynamic_shared
 (whether the kernel has
 .Li extern .shared
@@ -135,6 +164,7 @@ The code reads what a launch gives it from constant buffer 0:
 .It Em offset Ta Em value
 .It 0x00 Ta Li %nctaid.x, .y, .z : three 32-bit values
 .It 0x0c Ta Li %ntid.x, .y, .z : three 32-bit values
+.It 0x18 Ta the 64-bit address of the printf buffer, set when the image has a printf table
 .It 0x20 Ta the parameters of the kernel, laid out as its .param list says
 .El
 .Pp

@@ -678,7 +678,7 @@ check(rc == 0 and head[0] == b"NVPTXIMG 3" and len(fields) == 8 and
       fields[6] == "7" and fields[7] == str(len(TABLE)),
       "a kernel that prints writes image version 3 with the sizes of the data "
       "and of the table", (rc, out[:70], err[:200]))
-check(rc == 0 and out.endswith(b"\n" + TABLE + b"\nend\n"),
+check(rc == 0 and out.endswith(b"\nhi %d\n\x00\n" + TABLE + b"\nend\n"),
       "the printf table follows the constant data in the image", out[-60:])
 rc, js, err = run(["--sm", "120", "--json"], PRINTF)
 doc = json.loads(js) if rc == 0 else {}
@@ -700,6 +700,14 @@ rc, out, err = run(["--sm", "120"], PRINTF.replace("st.param.b64 [p0], %rd3",
                                                    "st.param.b64 [p0], %rd1"))
 check(rc == 1 and "the format of vprintf is not a constant string" in err,
       "a build refuses a vprintf whose format it cannot read", err[:200])
+PARAM_FMT = (PRINTF.replace(".visible .entry k()", ".visible .entry k(.param .u64 q)")
+             .replace("mov.b64 %rd2, fmt;\n\tcvta.global.u64 %rd3, %rd2;",
+                      "ld.param.u64 %rd3, [q];"))
+rc, out, err = run(["--sm", "120"], PARAM_FMT)
+check(rc == 1 and "the format of vprintf is not a constant string" in err and
+      "same basic block as the call" in err,
+      "a build refuses a vprintf whose format comes from a parameter and "
+      "says what to write", err[:200])
 
 BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
        "\tbrx.idx %r1, $L_brx_0;\n"

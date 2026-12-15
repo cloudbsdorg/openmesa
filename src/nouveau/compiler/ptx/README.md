@@ -421,8 +421,37 @@ stays version 1) and reports `const_bytes`; the launch must bind them.  A
 `.local` initializer is a store of every element at the start of the function
 that declares it.
 
-The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c
-and the parameters of the kernel, laid out as its `.param` list says, at 0x20
+Device printf: a call of `vprintf(format, args)` is lowered by the compiler to
+an append of one record to the printf buffer of the launch.  The kernel
+reserves the room with an atomic add on the `write_offset` of the buffer,
+stores the size of the record, the index of the format in the printf table
+and one 8-byte slot per conversion of the format, and counts a record that
+does not fit in `dropped`; the result of the call is the number of arguments,
+or -1 for a dropped record.  The layout of the buffer and of a record, and
+its version (`PTX_PRINTF_VERSION`, 1), are named in `ptx_launch.h`.  The
+buffer address is at `PTX_CBUF_PRINTF` (0x18) of constant buffer 0; the
+launch allocates the buffer, writes its header (`version`, `capacity`), and
+after the synchronize reads the records, prints them from the table of the
+image and clears `write_offset` and `dropped`.  A launch that cannot do this
+refuses the image: a kernel that prints must print.  The compiler has to
+read the format, so it is refused unless the first parameter of the call
+holds the address of an initialized `.global` string, stored in the same
+basic block as the call, with no label and no predicated instruction between
+the store and the call (what clang writes: `mov.b64 %rd, str; cvta.global.u64
+%rd2, %rd; st.param.b64 [param0], %rd2; call.uni (retval0), vprintf, ...`).
+An initialized `.global` object is read only here, so the string the table
+holds is the one the kernel prints.  A kernel has at most 4096 table entries
+(formats and strings).  The same holds for the string of a `%s` argument, which the compiler
+copies into the table of the image, so the host never reads device memory for
+a string.  `%n`, a width or a precision given by an argument (`*`), a long
+double and a format with more than 32 conversions are refused.  The table is
+written into the image of the kernel (`NVPTXIMG 3`, see `nvptx-compile.1`),
+which a reader of an older version refuses.  `--json` reports `printf_bytes`
+and `printf_entries` of each kernel and the buffer contract in `abi`.
+
+The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c,
+the address of the printf buffer at `PTX_CBUF_PRINTF` (a kernel that
+prints) and the parameters of the kernel, laid out as its `.param` list says, at 0x20
 (at most 32764 bytes of them).  The launch (libnvrm) fills it.
 
 `nvptx-compile --sm N` is the helper libcuda starts: PTX on standard input,

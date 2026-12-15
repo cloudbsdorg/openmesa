@@ -5,11 +5,11 @@
   "required": ["schema_version", "sm", "abi", "kernels"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "const": 3 },
+    "schema_version": { "const": 4 },
     "sm": { "type": "integer", "minimum": 50 },
     "abi": {
       "type": "object",
-      "required": ["cbuf_index", "nctaid_offset", "ntid_offset", "params_offset", "max_param_bytes", "const_cbuf_index", "max_const_bytes"],
+      "required": ["cbuf_index", "nctaid_offset", "ntid_offset", "params_offset", "max_param_bytes", "const_cbuf_index", "max_const_bytes", "printf_cbuf_offset", "printf_version"],
       "additionalProperties": false,
       "properties": {
         "cbuf_index": { "type": "integer" },
@@ -18,14 +18,16 @@
         "params_offset": { "type": "integer" },
         "max_param_bytes": { "type": "integer" },
         "const_cbuf_index": { "type": "integer" },
-        "max_const_bytes": { "type": "integer" }
+        "max_const_bytes": { "type": "integer" },
+        "printf_cbuf_offset": { "type": "integer" },
+        "printf_version": { "type": "integer", "minimum": 1 }
       }
     },
     "kernels": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "code_bytes", "gprs", "shared_bytes", "local_bytes", "param_bytes", "const_bytes", "dynamic_shared", "params"],
+        "required": ["name", "code_bytes", "gprs", "shared_bytes", "local_bytes", "param_bytes", "const_bytes", "printf_bytes", "printf_entries", "dynamic_shared", "params"],
         "additionalProperties": false,
         "properties": {
           "name": { "type": "string", "maxLength": 255 },
@@ -35,6 +37,8 @@
           "local_bytes": { "type": "integer", "minimum": 0 },
           "param_bytes": { "type": "integer", "minimum": 0, "maximum": 32764 },
           "const_bytes": { "type": "integer", "minimum": 0, "maximum": 65536 },
+          "printf_bytes": { "type": "integer", "minimum": 0 },
+          "printf_entries": { "type": "integer", "minimum": 0, "maximum": 4096 },
           "dynamic_shared": {
             "type": "object",
             "required": ["used", "offset", "align"],

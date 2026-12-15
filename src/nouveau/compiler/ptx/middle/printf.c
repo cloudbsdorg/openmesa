@@ -252,8 +252,10 @@ read_format(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
        space != PTX_NIR_CONST || !const_string(ctx, off, text, len)) {
       ptx_nir_fail(ctx, insn->line, "the format of vprintf is not a constant "
                    "string: store the address of an initialized .global "
-                   "string in the first parameter, in the same block of "
-                   "code (a label or a guarded instruction forgets it)");
+                   "string in the first parameter, in the same basic "
+                   "block as the call, with no label or predicated "
+                   "instruction between them (see Device printf in the "
+                   "README)");
       return false;
    }
 
