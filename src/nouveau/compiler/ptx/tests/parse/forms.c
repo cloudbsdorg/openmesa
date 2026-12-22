@@ -277,6 +277,24 @@ test_perf_directives(void)
          m ? "the function is not as written" : diag.msg);
    ralloc_free(ctx);
 
+   /* The cluster directives are kept and printed back (CloudBSD fork). */
+   {
+      char cluster_text[sizeof(header) + 128];
+
+      snprintf(cluster_text, sizeof(cluster_text), "%s%s", header,
+               ".visible .entry k()\n.reqnctapercluster 1, 1, 1\n"
+               ".maxclusterrank 4\n{\n\tret;\n}\n");
+      ctx = ralloc_context(NULL);
+      m = parse_round_trip("the round trip of the cluster directives",
+                           cluster_text, ctx, &diag);
+   }
+   check(m && m->nfuncs == 1 && m->funcs[0].nreqnctapercluster == 3 &&
+         m->funcs[0].reqnctapercluster[2] == 1 &&
+         m->funcs[0].maxclusterrank == 4,
+         "the cluster directives keep their values", "%s",
+         m ? "the function is not as written" : diag.msg);
+   ralloc_free(ctx);
+
    /* In the header a directive is followed by ';', another directive or
     * '{'; anything else is refused with that choice. */
    snprintf(text, sizeof(text),

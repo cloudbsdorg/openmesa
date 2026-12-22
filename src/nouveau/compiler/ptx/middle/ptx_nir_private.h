@@ -323,6 +323,14 @@ ptx_nir_space_of_modifier(const char *mod, enum ptx_nir_space *space);
 bool
 ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod);
 
+/* The first target of the thread block cluster (the PTX ISA: sm_90). */
+#define PTX_NIR_SM_CLUSTER 90
+
+/* A feature of the ISA that needs a target of at least sm_MIN_SM. */
+bool
+ptx_nir_require_sm(struct ptx_nir_ctx *ctx, unsigned line, unsigned min_sm,
+                   const char *what);
+
 bool
 ptx_nir_ty_of_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    struct ptx_nir_ty *ty);

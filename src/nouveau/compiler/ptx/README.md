@@ -58,6 +58,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/mem.c` | ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
+| `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
 | `middle/atomic.c` | atom and red |
 | `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |
 | `middle/body.c` | the body of a function: declarations, labels and statements |
@@ -241,6 +242,31 @@ The builder turns the tree of a module into NIR.  The model:
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;
+- a cluster is its one block: this device launches no cluster of more than one
+  block.  `.reqnctapercluster` of 1, 1, 1 is accepted and a larger component
+  or a zero is refused; `.maxclusterrank` is accepted for any rank of at
+  least 1, because it bounds the size of the cluster and one block is within
+  every bound.  A kernel names one of the two directives, not both.  The
+  registers: `%clusterid.{x,y,z}` is `%ctaid.{x,y,z}` and
+  `%nclusterid.{x,y,z}` is `%nctaid.{x,y,z}` (the number of clusters along
+  the axis); `%cluster_ctaid.{x,y,z}` and `%cluster_ctarank` are 0;
+  `%cluster_nctaid.{x,y,z}` and `%cluster_nctarank` are 1;
+  `%is_explicit_cluster` is 1 when the kernel has `.reqnctapercluster` and 0
+  when it does not (a `.maxclusterrank` alone leaves it 0).
+  `barrier.cluster.arrive` is a release at the scope of the block
+  (`.release`, the default, or `.relaxed`, which makes no fence),
+  `barrier.cluster.wait` is the barrier of the block with an acquire.  These
+  are refused: a modifier written twice, `.release` or `.relaxed` on a wait,
+  and `.acquire` on an arrive.  `mapa{.shared::cluster}.{u32,u64}` of rank 0
+  is the address it is given; another rank is refused when it is a constant,
+  and a rank in a register is taken as 0 (the ISA leaves a rank outside the
+  cluster undefined).  With `.shared::cluster` it takes a shared address.
+  `getctarank` is 0.  The cluster features, the registers, the directives,
+  `barrier.cluster`, `mapa` and `getctarank`, need a `.target` of sm_90 or
+  higher on every target the module names, and the directives are checked for
+  the kernel that is compiled.  The wait is where the threads of the block
+  meet, so a thread that arrives, waits for a flag another thread sets after
+  its own wait, and only then waits, deadlocks;
 - the special registers `%tid`, `%ctaid`, `%ntid` and `%nctaid` with the
   components x, y and z (`%tid.w` is the zero the ISA gives it);
 - the work group of the shader follows the PTX ISA: `.reqntid` is the exact

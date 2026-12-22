@@ -169,4 +169,7 @@ run_prototypes(void);
 void
 run_vecmov(void);
 
+void
+run_cluster(void);
+
 #endif

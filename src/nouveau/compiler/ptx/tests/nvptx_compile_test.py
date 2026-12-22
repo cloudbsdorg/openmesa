@@ -154,6 +154,7 @@ GOOD = HEADER + ENTRY + "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n\tst
 corpus = [
     ("vector_add.ptx", {"_Z4vaddPKfS0_Pfi": (28, 0, 0)}),
     ("saxpy.ptx", {"_Z5saxpyPfS_fi": (24, 0, 0)}),
+    ("gaps_cluster.ptx", {"gaps_cluster": (8, 0, 0)}),
     ("reduce_part.ptx", {"_Z12reduce_partPKfPfi": (20, 0, 0)}),
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),

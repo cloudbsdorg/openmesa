@@ -212,6 +212,38 @@ ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod)
    return false;
 }
 
+/*
+ * Does the module target an architecture that has the feature?  The PTX ISA
+ * names the first target of each feature ("requires sm_90 or higher"); the
+ * module has it when every .target it names is at least that (the parser
+ * refuses a module that names none).
+ */
+bool
+ptx_nir_require_sm(struct ptx_nir_ctx *ctx, unsigned line, unsigned min_sm,
+                   const char *what)
+{
+   const struct ptx_module *m = ctx->module;
+   unsigned i;
+
+   /* The parser refuses a module with no .target; if one got here it fails. */
+   if (!m->ntargets) {
+      ptx_nir_fail(ctx, line, "%s needs a target of sm_%u or higher, and the "
+                            "module has none", what, min_sm);
+      return false;
+   }
+
+   for (i = 0; i < m->ntargets; i++) {
+      if (m->targets[i].sm < min_sm) {
+         ptx_nir_fail(ctx, line, "%s needs a target of sm_%u or higher, and "
+                               "the module targets %s", what, min_sm,
+                      m->targets[i].name);
+         return false;
+      }
+   }
+
+   return true;
+}
+
 /* The type of an instruction: the modifier that names it. */
 bool
 ptx_nir_ty_of_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,

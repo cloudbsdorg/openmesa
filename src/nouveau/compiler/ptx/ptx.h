@@ -305,6 +305,9 @@ struct ptx_func {
    unsigned nmaxntid;
    unsigned reqntid[3];
    unsigned nreqntid;
+   unsigned reqnctapercluster[3]; /* .reqnctapercluster (CloudBSD fork) */
+   unsigned nreqnctapercluster;
+   unsigned maxclusterrank; /* 0 when absent */
    unsigned minnctapersm; /* 0 when absent */
    unsigned maxnreg;     /* 0 when absent */
    unsigned line;

@@ -212,6 +212,15 @@ print_perf_directives(FILE *f, const struct ptx_func *fn)
          fprintf(f, "%s%u", i ? ", " : " ", fn->reqntid[i]);
       fputs(";\n", f);
    }
+   if (fn->nreqnctapercluster) {
+      fputs(".reqnctapercluster", f);
+      /* Time: O(n) Space: O(1) */
+      for (i = 0; i < fn->nreqnctapercluster; i++)
+         fprintf(f, "%s%u", i ? ", " : " ", fn->reqnctapercluster[i]);
+      fputs(";\n", f);
+   }
+   if (fn->maxclusterrank)
+      fprintf(f, ".maxclusterrank %u;\n", fn->maxclusterrank);
    if (fn->minnctapersm)
       fprintf(f, ".minnctapersm %u;\n", fn->minnctapersm);
    if (fn->maxnreg)

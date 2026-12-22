@@ -48,9 +48,10 @@ ptx_type_bits(enum ptx_type type)
 
 /* The special registers of the PTX ISA. */
 static const char *const ptx_sregs[] = {
-   "clock",     "clock64",  "clusterid",  "ctaid",       "globaltimer",
-   "globaltimer_hi", "globaltimer_lo", "gridid",   "laneid",     "lanemask_eq",
-   "lanemask_lt", "maxnreg", "maxntid",   "nctaid",      "nsmid",
+   "clock",     "clock64",  "cluster_ctaid", "cluster_ctarank", "cluster_nctaid",
+   "cluster_nctarank", "clusterid", "ctaid", "globaltimer", "globaltimer_hi",
+   "globaltimer_lo", "gridid", "is_explicit_cluster", "laneid", "lanemask_eq",
+   "lanemask_lt", "maxnreg", "maxntid", "nclusterid", "nctaid", "nsmid",
    "ntid",      "nwarpid",  "pm",         "smid",        "tid",
    "warpid",    "warpsz",
 };

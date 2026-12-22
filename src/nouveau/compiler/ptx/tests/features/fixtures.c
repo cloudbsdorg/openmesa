@@ -411,6 +411,10 @@ ev_def_component(struct ev *e, nir_def *d, unsigned comp)
          return comp == 0 ? e->lane : 0;
    }
 
+   /* A constant of several components: the component asked for. */
+   if (instr->type == nir_instr_type_load_const)
+      return cv_get(nir_instr_as_load_const(instr)->value[comp], d->bit_size);
+
    if (instr->type == nir_instr_type_alu) {
       nir_alu_instr *alu = nir_instr_as_alu(instr);
 

@@ -10,35 +10,93 @@
 
 #include "ptx_nir_private.h"
 
-/* A special register: its name, the system value it reads, its components. */
+/*
+ * A special register: its name, the system value it reads, its components, and
+ * the first target that has it (0 for every target).
+ */
 struct ptx_nir_sreg {
    const char *name;
-   nir_def *(*load)(nir_builder *b);
+   nir_def *(*load)(struct ptx_nir_ctx *ctx);
    unsigned ncomp;
+   unsigned min_sm;
 };
 
 static nir_def *
-load_tid(nir_builder *b)
+load_tid(struct ptx_nir_ctx *ctx)
 {
+   nir_builder *b = &ctx->b;
+
    return nir_load_local_invocation_id(b);
 }
 
 static nir_def *
-load_ctaid(nir_builder *b)
+load_ctaid(struct ptx_nir_ctx *ctx)
 {
+   nir_builder *b = &ctx->b;
+
    return nir_load_workgroup_id(b);
 }
 
 static nir_def *
-load_ntid(nir_builder *b)
+load_ntid(struct ptx_nir_ctx *ctx)
 {
+   nir_builder *b = &ctx->b;
+
    return nir_load_workgroup_size(b);
 }
 
 static nir_def *
-load_nctaid(nir_builder *b)
+load_nctaid(struct ptx_nir_ctx *ctx)
 {
+   nir_builder *b = &ctx->b;
+
    return nir_load_num_workgroups(b);
+}
+
+/*
+ * CloudBSD fork: the cluster registers.  Every launch runs clusters of one
+ * block (a larger .reqnctapercluster is refused, workgroup.c), so the cluster
+ * is the block: its index is the block's, the grid of clusters is the grid,
+ * the block is rank 0 of 1 in its cluster.  %is_explicit_cluster is true when
+ * the cluster is named (a .reqnctapercluster on the kernel).
+ */
+static nir_def *
+load_zero3(struct ptx_nir_ctx *ctx)
+{
+   nir_builder *b = &ctx->b;
+
+   return nir_imm_ivec3(b, 0, 0, 0);
+}
+
+static nir_def *
+load_one3(struct ptx_nir_ctx *ctx)
+{
+   nir_builder *b = &ctx->b;
+
+   return nir_imm_ivec3(b, 1, 1, 1);
+}
+
+static nir_def *
+load_zero(struct ptx_nir_ctx *ctx)
+{
+   nir_builder *b = &ctx->b;
+
+   return nir_imm_int(b, 0);
+}
+
+/* %is_explicit_cluster: true when the kernel names a cluster. */
+static nir_def *
+load_explicit(struct ptx_nir_ctx *ctx)
+{
+   return nir_imm_int(&ctx->b, ctx->root && ctx->root->nreqnctapercluster);
+}
+
+static nir_def *
+load_one(struct ptx_nir_ctx *ctx)
+{
+   nir_builder *b = &ctx->b;
+
+   return nir_imm_int(b, 1);
 }
 
 /*
@@ -54,6 +112,13 @@ load_nctaid(nir_builder *b)
  * value zero.  A component beyond what a register has is refused.
  */
 static const struct ptx_nir_sreg ptx_nir_sregs[] = {
+   { "clusterid", load_ctaid, 3, PTX_NIR_SM_CLUSTER },
+   { "nclusterid", load_nctaid, 3, PTX_NIR_SM_CLUSTER },
+   { "cluster_ctaid", load_zero3, 3, PTX_NIR_SM_CLUSTER },
+   { "cluster_nctaid", load_one3, 3, PTX_NIR_SM_CLUSTER },
+   { "cluster_ctarank", load_zero, 1, PTX_NIR_SM_CLUSTER },
+   { "cluster_nctarank", load_one, 1, PTX_NIR_SM_CLUSTER },
+   { "is_explicit_cluster", load_explicit, 1, PTX_NIR_SM_CLUSTER },
    { "tid", load_tid, 4 },
    { "ctaid", load_ctaid, 3 },
    { "ntid", load_ntid, 3 },
@@ -97,7 +162,10 @@ sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line)
    if (comp == 3)
       return nir_imm_int(&ctx->b, 0);
 
-   return nir_channel(&ctx->b, sreg->load(&ctx->b), comp);
+   if (sreg->min_sm && !ptx_nir_require_sm(ctx, line, sreg->min_sm, name))
+      return NULL;
+
+   return nir_channel(&ctx->b, sreg->load(ctx), comp);
 }
 
 /*

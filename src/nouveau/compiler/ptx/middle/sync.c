@@ -8,7 +8,7 @@
  * the warp shuffle.
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /*
  * CloudBSD fork: synchronization and shuffles.
@@ -62,6 +62,10 @@ ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    bool sync = false;
    unsigned i;
+
+   /* CloudBSD fork: the cluster of one block (cluster.c). */
+   if (ptx_nir_has_modifier(insn, "cluster"))
+      return ptx_nir_lower_barrier_cluster(ctx, insn);
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];

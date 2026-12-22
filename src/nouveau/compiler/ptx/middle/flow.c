@@ -8,7 +8,7 @@
  * branches, returns and the guard of an instruction.
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /* A new block at the end of the body of the function. */
 nir_block *
@@ -138,6 +138,8 @@ static const struct {
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "trap", "brkpt" }, lower_trap },
+   { { "mapa" }, ptx_nir_lower_mapa },
+   { { "getctarank" }, ptx_nir_lower_getctarank },
 };
 
 /* The instruction of a statement, without its guard. */
