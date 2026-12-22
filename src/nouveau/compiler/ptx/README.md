@@ -414,10 +414,20 @@ of the objects (`mov.b64 %rd, table` is the offset; `cvta.const` and
 initializer zero fills the elements it leaves out (the ISA, as clang writes
 a string without its last zero); a value must fit its element, an integer is refused in a float table
 (write the bits as `0f` or `0d`) and the address of an object is not a value
-yet.  The object is read only: a store to it is refused, an initialized
-`.global` table included.  `nvptx-compile` writes the bytes after the code of
-each kernel in an image of version 2 (`NVPTXIMG 2`; an image with no table
-stays version 1) and reports `const_bytes`; the launch must bind them.  A
+yet.  A `.const` object is read only: a store to it is refused.  `nvptx-compile` writes
+the bytes after the code of each kernel in an image of version 2
+(`NVPTXIMG 2`; an image with no data stays version 1) and reports
+`const_bytes`; the launch must bind them.
+
+A `.global` object, with or without values, is writable (an initialized one too) and lives in the
+module data region: one block of device memory the launch allocates, fills
+with the values and points constant buffer 0 at (offset 0x18, a 64-bit
+address).  The address of the object is that value plus the offset the
+compiler gave it, so `mov.u64 %rd, tab` and `ld.global [tab+8]` both work.
+The image describes the region with a `module` line and one `var` line per
+object, before the first entry; the grammar is in `nvptx-compile.1`.  An
+`.extern .global` declaration is not an object: a kernel that uses its name is
+refused as undeclared, so define the object in the module.  A
 `.local` initializer is a store of every element at the start of the function
 that declares it.
 
@@ -426,7 +436,8 @@ and the parameters of the kernel, laid out as its `.param` list says, at 0x20
 (at most 32764 bytes of them).  The launch (libnvrm) fills it.
 
 `nvptx-compile --sm N` is the helper libcuda starts: PTX on standard input,
-the answer of `lib/libcuda/cuda_compiler.c` (`NVPTXIMG 1`) on standard
+the answer of `lib/libcuda/cuda_compiler.c` (`NVPTXIMG 1`, or `NVPTXIMG 2`
+for a module with data) on standard
 output, a refusal as exit status 1 with the diagnostic on standard error.
 `--json` describes the kernels instead (`nvptx-compile.schema.json`).  See
 `nvptx-compile.1`.  It refuses: bad PTX, an instruction or a form that is not

@@ -67,6 +67,15 @@ MODDATA_MAX_ALIGN = ABI["moddata_max_align"]
 CONST_MAX_BYTES = ABI["max_const_bytes"]
 MODDATA_OFFSET = ABI["moddata_offset"]
 
+# The schema repeats the limits of the compiler: they must be the same.
+_schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
+_md = _schema["properties"]["module_data"]["properties"]
+check(_md["bytes"]["maximum"] == MODDATA_MAX_BYTES and
+      _md["align"]["maximum"] == MODDATA_MAX_ALIGN and
+      _md["vars"]["maxItems"] == MODDATA_MAX_VARS and
+      _md["vars"]["items"]["properties"]["name"]["maxLength"] == ABI["moddata_max_name"],
+      "the schema has the limits of the module data region the compiler reports")
+
 
 class Reader:
     """The bytes of an answer and the place libcuda has read up to."""
@@ -927,10 +936,41 @@ refused("a .global object with the address of an object as a value", ["--sm", "1
 many = "".join(".global .align 1 .b8 v%d[1];\n" % i for i in range(MODDATA_MAX_VARS + 1))
 refused("more .global objects than the limit", ["--sm", "120"],
         HEADER + many + ".visible .entry k()\n{\n\tret;\n}\n", 1, "more than %d" % MODDATA_MAX_VARS)
+refused("kernels that lay the .global objects out differently", ["--sm", "120"],
+        HEADER + ".visible .entry a()\n{\n\tret;\n}\n"
+        ".visible .entry b()\n{\n\t.global .align 4 .b8 inner[4];\n\tret;\n}\n", 1,
+        "lays the .global objects of the module out differently")
+refused("a .global object declared twice is refused", ["--sm", "120"],
+        HEADER + ".global .align 4 .b8 x[4];\n.global .align 4 .b8 x[4];\n"
+        ".visible .entry k()\n{\n\tret;\n}\n", 1, "declared twice")
+rc, out, err = run(["--sm", "120"], HEADER + ".const .align 1 .b8 z[16];\n"
+                   ".visible .entry k()\n{\n\tret;\n}\n")
+img = parse_image(out) if rc == 0 else err
+check(isinstance(img, dict) and img["version"] == 2 and img["entries"][0][5] == bytes(16),
+      "a .const object without values is 16 bytes of zero constant data", img if isinstance(img, str) else "")
+rc, out, err = run(["--sm", "120"], HEADER + ".extern .const .align 1 .b8 z[16];\n"
+                   ".visible .entry k()\n{\n\tret;\n}\n")
+check(rc == 0 and out.startswith(b"NVPTXIMG 1\n"), "an extern .const declaration takes no constant data", err)
+refused("a kernel that uses an extern .global object", ["--sm", "120"],
+        HEADER + ".extern .global .align 4 .b8 e[4];\n.visible .entry k()\n{\n\t.reg .b64 %rd<2>;\n"
+        "\tmov.u64 %rd1, e;\n\tret;\n}\n", 1, "is not declared")
+refused("a .global object declared in two functions", ["--sm", "120"],
+        HEADER + ".func f()\n{\n\t.global .align 4 .b8 dup[4];\n\tret;\n}\n"
+        ".visible .entry k()\n{\n\t.global .align 4 .b8 dup[4];\n\tcall.uni f, ();\n\tret;\n}\n",
+        1, "declared in two places")
+refused("the address of a .global object in a 32-bit register", ["--sm", "120"],
+        HEADER + ".global .align 4 .b8 t[4];\n.visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+        "\tmov.u32 %r1, t;\n\tret;\n}\n", 1, "64 bits wide")
+refused("a .global object of 4 GiB", ["--sm", "120"],
+        HEADER + ".global .align 1 .b8 t[4294967295];\n.visible .entry k()\n{\n\tret;\n}\n",
+        1, "does not fit in the region")
+refused("a .global object with a name over the limit", ["--sm", "120"],
+        HEADER + ".global .align 1 .b8 %s[1];\n.visible .entry k()\n{\n\tret;\n}\n"
+        % ("n" * (ABI["moddata_max_name"] + 1)), 1, "is longer than")
 refused("a .global region over the limit", ["--sm", "120"],
         HEADER + ".global .align 1 .b8 t[%d];\n.visible .entry k()\n{\n\tret;\n}\n"
         % (MODDATA_MAX_BYTES + 1), 1,
-        "the limit is")
+        "does not fit in the region")
 
 BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
        "\tbrx.idx %r1, $L_brx_0;\n"

@@ -218,7 +218,7 @@ test_refused(void)
    snprintf(body, sizeof(body), ".global .align 1 .b8 t[%u];\n" KERNEL_K,
             (unsigned)PTX_MODDATA_MAX_BYTES + 1);
    refused("a .global region above the size limit is refused", body, "k",
-           "the limit is");
+           "does not fit in the region");
    refused("a .global object that is declared twice is refused",
            ".global .align 4 .b32 t[1];\n.global .align 4 .b32 t[1];\n"
            KERNEL_K, "k", "declared twice");

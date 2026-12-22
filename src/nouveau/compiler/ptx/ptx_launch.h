@@ -15,6 +15,8 @@
  *   PTX_CBUF_NCTAID   %nctaid.x, .y and .z, three 32-bit values
  *   PTX_CBUF_NTID     %ntid.x, .y and .z, three 32-bit values; read only by
  *                     a kernel that does not name its block with .reqntid
+ *   PTX_CBUF_MODDATA  the device address of the module data region, one
+ *                     64-bit value (below); zero when the module has none
  *   PTX_CBUF_PARAMS   the parameters of the kernel, laid out by
  *                     ptx_param_layout (each at its alignment, from offset
  *                     zero)
@@ -43,6 +45,7 @@ extern "C" {
 #define PTX_CBUF_INDEX 0
 #define PTX_CBUF_NCTAID 0x00
 #define PTX_CBUF_NTID 0x0c
+#define PTX_CBUF_MODDATA 0x18
 #define PTX_CBUF_PARAMS 0x20
 #define PTX_CBUF_MAX_PARAM_BYTES 32764
 
@@ -59,6 +62,22 @@ extern "C" {
  */
 #define PTX_CBUF_CONST_INDEX 1
 #define PTX_CBUF_CONST_MAX_BYTES 65536
+
+/*
+ * The module data region: the .global objects of a module (with or without
+ * values) live in one block of device memory, which cannot be a constant
+ * buffer because a kernel may write it.  The compiler lays the objects out
+ * from offset zero (nvptx-compile: the "module" and "var" lines of
+ * NVPTXIMG 2); the launch allocates the region, fills the values, and writes
+ * its device address as the 64-bit value at PTX_CBUF_MODDATA of constant
+ * buffer 0 of every launch.  An object is at that address plus its offset.
+ * A launch that does not place the region must refuse an image that has one:
+ * the kernels would read and write through a null base.
+ */
+#define PTX_MODDATA_MAX_BYTES (1u << 30)
+#define PTX_MODDATA_MAX_VARS 65536
+#define PTX_MODDATA_MAX_ALIGN 4096
+#define PTX_MODDATA_NAME_MAX 255
 
 struct ptx_decl;
 

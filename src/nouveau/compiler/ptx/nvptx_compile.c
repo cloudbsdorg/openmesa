@@ -30,7 +30,8 @@
 #define NVPTX_INPUT_MAX (64UL * 1024 * 1024)
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
-#define NVPTX_JSON_SCHEMA_VERSION 3
+_Static_assert(NVPTX_NAME_MAX == PTX_MODDATA_NAME_MAX, "one name limit");
+#define NVPTX_JSON_SCHEMA_VERSION 4
 
 /*
  * NAK asks its user for where the graphics sample tables and the printf
@@ -40,6 +41,17 @@
 const struct nak_constant_offset_info nak_const_offsets_base = { 0 };
 const struct nak_constant_offset_info nak_const_offsets_turing_graphics = { 0 };
 
+/*
+ * The module data region of the module (ptx_launch.h): the same for every
+ * kernel, so it is kept once, from the first kernel that was built.
+ */
+struct module_data {
+   struct ptx_nir_modvar *vars;
+   unsigned nvars;
+   uint64_t bytes;
+   unsigned align;
+};
+
 /* One compiled kernel. */
 struct kernel {
    const char *name;
@@ -48,6 +60,7 @@ struct kernel {
    struct ptx_nir_out dyn; /* the dynamic shared memory of the kernel */
    unsigned const_bytes;   /* the constant data of the module */
    uint8_t *const_data;
+   struct module_data md;  /* the module data region, as this kernel saw it */
    struct {
       uint64_t offset, size;
    } *params;
@@ -169,7 +182,26 @@ target_runs_on(const struct ptx_module *m, unsigned sm, char *why, size_t n)
 }
 
 static void
-write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk)
+write_json_module(FILE *f, const struct module_data *md)
+{
+   unsigned i;
+
+   fprintf(f, "\"module_data\":{\"bytes\":%llu,\"align\":%u,\"vars\":[",
+           (unsigned long long)md->bytes, md->align);
+   for (i = 0; i < md->nvars; i++) {
+      fprintf(f, "%s{\"name\":", i ? "," : "");
+      json_string(f, md->vars[i].name);
+      fprintf(f, ",\"offset\":%llu,\"size\":%llu,\"initialized\":%s}",
+              (unsigned long long)md->vars[i].offset,
+              (unsigned long long)md->vars[i].size,
+              md->vars[i].init ? "true" : "false");
+   }
+   fprintf(f, "]},");
+}
+
+static void
+write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk,
+           const struct module_data *md)
 {
    unsigned i, j;
 
@@ -178,10 +210,17 @@ write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk)
    fprintf(f,
            "\"abi\":{\"cbuf_index\":%d,\"nctaid_offset\":%d,\"ntid_offset\":%d,"
            "\"params_offset\":%d,\"max_param_bytes\":%d,"
-           "\"const_cbuf_index\":%d,\"max_const_bytes\":%d},\"kernels\":[",
+           "\"const_cbuf_index\":%d,\"max_const_bytes\":%d,"
+           "\"moddata_offset\":%d,\"moddata_max_bytes\":%u,"
+           "\"moddata_max_vars\":%u,\"moddata_max_align\":%u,"
+           "\"moddata_max_name\":%u},",
            PTX_CBUF_INDEX, PTX_CBUF_NCTAID, PTX_CBUF_NTID, PTX_CBUF_PARAMS,
            PTX_CBUF_MAX_PARAM_BYTES, PTX_CBUF_CONST_INDEX,
-           PTX_CBUF_CONST_MAX_BYTES);
+           PTX_CBUF_CONST_MAX_BYTES, PTX_CBUF_MODDATA, PTX_MODDATA_MAX_BYTES,
+           PTX_MODDATA_MAX_VARS, PTX_MODDATA_MAX_ALIGN,
+           PTX_MODDATA_NAME_MAX);
+   write_json_module(f, md);
+   fprintf(f, "\"kernels\":[");
    for (i = 0; i < nk; i++) {
       fprintf(f, "%s{\"name\":", i ? "," : "");
       json_string(f, k[i].name);
@@ -204,30 +243,48 @@ write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk)
 }
 
 static void
-write_image(FILE *f, const struct kernel *k, unsigned nk)
+write_image(FILE *f, const struct kernel *k, unsigned nk,
+            const struct module_data *md)
 {
    unsigned i;
-   bool has_const = false;
+   bool v2 = md->nvars != 0;
 
    /*
-    * Version 2 is an image with constant data: each entry line ends with the
-    * bytes of the data, which follow the code (ptx_launch.h).  A reader of
-    * version 1 refuses it, so that no launch runs a table that it did not
-    * bind.  An image without constant data stays version 1.
+    * Version 2 is an image with data: each entry line ends with the bytes of
+    * the constant data, which follow the code, and the lines "module" and
+    * "var" (before the first entry) describe the module data region
+    * (ptx_launch.h; nvptx-compile(1) has the grammar).  A reader of
+    * version 1 refuses it, so that no launch runs a table or an object that
+    * it did not place.  An image without data stays version 1.
     */
    for (i = 0; i < nk; i++)
-      has_const = has_const || k[i].const_bytes;
+      v2 = v2 || k[i].const_bytes;
 
-   fprintf(f, "NVPTXIMG %d\n", has_const ? 2 : 1);
+   fprintf(f, "NVPTXIMG %d\n", v2 ? 2 : 1);
+   if (md->nvars) {
+      fprintf(f, "module %llu %u %u\n", (unsigned long long)md->bytes,
+              md->align, md->nvars);
+      for (i = 0; i < md->nvars; i++) {
+         const struct ptx_nir_modvar *v = &md->vars[i];
+
+         fprintf(f, "var %s %llu %llu %llu\n", v->name,
+                 (unsigned long long)v->offset, (unsigned long long)v->size,
+                 (unsigned long long)(v->init ? v->size : 0));
+         if (v->init) {
+            fwrite(v->init, 1, v->size, f);
+            fputc('\n', f);
+         }
+      }
+   }
    for (i = 0; i < nk; i++) {
       fprintf(f, "entry %s %u %u %u %u", k[i].name, k[i].bin->code_size,
               k[i].gprs, k[i].shared, k[i].local);
-      if (has_const)
+      if (v2)
          fprintf(f, " %u", k[i].const_bytes);
       fputc('\n', f);
       fwrite(k[i].bin->code, 1, k[i].bin->code_size, f);
       fputc('\n', f);
-      if (has_const) {
+      if (v2) {
          fwrite(k[i].const_data, 1, k[i].const_bytes, f);
          fputc('\n', f);
       }
@@ -310,12 +367,60 @@ set_block_for_nak(nir_shader *nir, const char *name, int *rc)
    return true;
 }
 
+static void
+copy_module_data(void *ctx, const struct ptx_nir_out *out,
+                 struct module_data *md)
+{
+   unsigned i;
+
+   md->nvars = out->nmodvars;
+   md->bytes = out->module_bytes;
+   md->align = out->module_align;
+   md->vars = ralloc_array(ctx, struct ptx_nir_modvar,
+                           out->nmodvars ? out->nmodvars : 1);
+   for (i = 0; i < out->nmodvars; i++) {
+      md->vars[i] = out->modvars[i];
+      md->vars[i].name = ralloc_strdup(ctx, out->modvars[i].name);
+      if (out->modvars[i].init)
+         md->vars[i].init = ralloc_memdup(ctx, out->modvars[i].init,
+                                          out->modvars[i].size);
+   }
+}
+
+/*
+ * Does a build agree with the module data region the first kernel saw?  The
+ * image describes one region, so a kernel that lays the .global objects out
+ * another way is refused (an object declared inside one kernel, say).  The
+ * first difference is named.
+ */
+static const char *
+module_data_difference(const struct module_data *a,
+                       const struct ptx_nir_out *out)
+{
+   unsigned i;
+
+   if (a->nvars != out->nmodvars)
+      return "it has another number of .global objects";
+   if (a->bytes != out->module_bytes || a->align != out->module_align)
+      return "its region has another size or alignment";
+   for (i = 0; i < a->nvars; i++) {
+      const struct ptx_nir_modvar *x = &a->vars[i], *y = &out->modvars[i];
+
+      if (strcmp(x->name, y->name) || x->offset != y->offset ||
+          x->size != y->size || !x->init != !y->init ||
+          (x->init && memcmp(x->init, y->init, x->size)))
+         return "an object of it differs in its name, place or values";
+   }
+   return NULL;
+}
+
 /* Compile one kernel; 0, or the exit status of a refusal. */
 static int
 compile_kernel(void *ctx, const struct ptx_module *m,
                const struct ptx_func *fn, const struct nak_compiler *nak,
-               unsigned sm, struct kernel *k)
+               unsigned sm, struct kernel *k, const struct kernel *first)
 {
+   const char *differs;
    struct ptx_diag diag;
    nir_shader *nir;
    void *kctx;
@@ -352,6 +457,16 @@ compile_kernel(void *ctx, const struct ptx_module *m,
       if (out.const_bytes) {
          k->const_data = ralloc_memdup(ctx, nir->constant_data, out.const_bytes);
       }
+      /* The module data region is kept once: the first kernel's. */
+      differs = first ? module_data_difference(&first->md, &out) : NULL;
+      if (differs) {
+         ralloc_free(kctx);
+         return refuse("the kernel %s lays the .global objects of the module "
+                       "out differently from %s (%s): declare them at module "
+                       "scope", fn->name, first->name, differs);
+      }
+      if (!first)
+         copy_module_data(ctx, &out, &k->md);
 
       nak_preprocess_nir(nir, nak);
       nak_lower_nir_before_linking(nir, nak);
@@ -435,7 +550,8 @@ compile_module(void *ctx, const struct ptx_module *m,
    for (i = 0; i < m->nfuncs && !rc; i++) {
       if (!m->funcs[i].is_entry)
          continue;
-      rc = compile_kernel(ctx, m, &m->funcs[i], nak, sm, &k[*nk]);
+      rc = compile_kernel(ctx, m, &m->funcs[i], nak, sm, &k[*nk],
+                          *nk > 0 ? &k[0] : NULL);
       if (!rc)
          (*nk)++;
    }
@@ -505,10 +621,13 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
 
    rc = compile_module(ctx, m, nak, sm, k, &nk);
    if (!rc) {
+      static const struct module_data none = { NULL, 0, 0, 1 };
+      const struct module_data *md = nk ? &k[0].md : &none;
+
       if (json)
-         write_json(stdout, sm, k, nk);
+         write_json(stdout, sm, k, nk, md);
       else
-         write_image(stdout, k, nk);
+         write_image(stdout, k, nk, md);
       if (fflush(stdout) != 0)
          rc = refuse("cannot write the answer: %s", strerror(errno));
    }

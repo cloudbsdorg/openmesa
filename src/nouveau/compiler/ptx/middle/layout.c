@@ -52,11 +52,11 @@ take_room(struct ptx_nir_arena *arena, uint64_t size, unsigned align)
 
 /*
  * CloudBSD fork: the state space an object lives in.  False when the
- * declaration holds no object here (a register, a .const or .global object
- * without values) or is refused (ctx->failed): only .const, .global and
- * .local objects take an initializer (the PTX ISA).  The .const and .global
- * ones are constant data (constdata.c); the .local ones are stored at the
- * start of their function.
+ * declaration holds no object here (a register or an .extern declaration)
+ * or is refused (ctx->failed): only .const, .global and
+ * .local objects take an initializer (the PTX ISA).  The .const ones are
+ * constant data (constdata.c), the .global ones are in the module data
+ * region, and the .local ones are stored at the start of their function.
  */
 static bool
 decl_space(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
@@ -71,10 +71,13 @@ decl_space(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
 
    switch (decl->space) {
    case PTX_SPACE_CONST:
-   case PTX_SPACE_GLOBAL:
-      /* An object without values holds no data here. */
+      /* A .const object is constant data, zero when it has no values. */
       *space = PTX_NIR_CONST;
-      return decl->has_init;
+      return decl->linkage != PTX_LINKAGE_EXTERN;
+   case PTX_SPACE_GLOBAL:
+      /* A .global object is in the module data region (ptx_launch.h). */
+      *space = PTX_NIR_GLOBAL;
+      return decl->linkage != PTX_LINKAGE_EXTERN;
    case PTX_SPACE_SHARED:
       *space = PTX_NIR_SHARED;
       return true;
@@ -89,8 +92,83 @@ decl_space(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
 }
 
 /*
+ * CloudBSD fork: a .global object takes its room in the module data region
+ * (ptx_launch.h) and is listed for the image of the compiler, with its
+ * values when it has any.
+ */
+static bool
+keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                   unsigned line, struct ptx_nir_symbol *sym, uint64_t size,
+                   unsigned align)
+{
+   struct ptx_nir_modvar *var;
+   uint8_t *init = NULL;
+
+   if (strlen(decl->name) > PTX_MODDATA_NAME_MAX) {
+      ptx_nir_fail(ctx, line, "the name of the object %.40s... is longer than "
+                   "%u bytes: shorten it", decl->name, PTX_MODDATA_NAME_MAX);
+      return false;
+   }
+   /* the image names every object once: two functions may not both declare
+    * one of the name */
+   if (!ctx->modnames)
+      ctx->modnames = _mesa_string_hash_table_create(ctx->mem_ctx);
+   if (_mesa_hash_table_search(ctx->modnames, decl->name)) {
+      ptx_nir_fail(ctx, line, "the .global object %s is declared in two "
+                   "places: the image has one object of a name, so declare "
+                   "it once at module scope", decl->name);
+      return false;
+   }
+   _mesa_hash_table_insert(ctx->modnames, ralloc_strdup(ctx->mem_ctx, decl->name),
+                           NULL);
+   if (ctx->nmodvars >= PTX_MODDATA_MAX_VARS) {
+      ptx_nir_fail(ctx, line, "the module holds more than %u .global objects: "
+                   "merge small ones into an array", PTX_MODDATA_MAX_VARS);
+      return false;
+   }
+   if (align > PTX_MODDATA_MAX_ALIGN) {
+      ptx_nir_fail(ctx, line, "the alignment %u of the object %s is above the "
+                   "limit %u: align it less", align, decl->name,
+                   PTX_MODDATA_MAX_ALIGN);
+      return false;
+   }
+   /* checked before the room is taken: a size near 2^64 must not wrap */
+   if (size > PTX_MODDATA_MAX_BYTES ||
+       align64(ctx->region.used, align) + size > PTX_MODDATA_MAX_BYTES) {
+      ptx_nir_fail(ctx, line, "the .global object %s does not fit in the "
+                   "region: the .global objects of the module may take %u "
+                   "bytes in all (%llu are taken); make it smaller or keep "
+                   "its data in a .const object", decl->name,
+                   PTX_MODDATA_MAX_BYTES,
+                   (unsigned long long)ctx->region.used);
+      return false;
+   }
+   sym->offset = take_room(&ctx->region, size, align);
+   sym->in_region = true;
+   ctx->region_align = MAX2(ctx->region_align, align);
+
+   /* an object of no bytes has no values to carry */
+   if (decl->has_init && size != 0) {
+      init = rzalloc_array(ctx->mem_ctx, uint8_t, size);
+      if (!ptx_nir_encode_init(ctx, decl, line, init, size))
+         return false;
+   }
+
+   ctx->modvars = reralloc(ctx->mem_ctx, ctx->modvars, struct ptx_nir_modvar,
+                           ctx->nmodvars + 1);
+   var = &ctx->modvars[ctx->nmodvars++];
+   var->name = ralloc_strdup(ctx->mem_ctx, decl->name);
+   var->offset = sym->offset;
+   var->size = size;
+   var->align = align;
+   var->init = init;
+   return true;
+}
+
+/*
  * CloudBSD fork: the values of the initializer of an object: the bytes of
- * its room in the constant data, or (for a .local object) a check now, so
+ * its room in the constant data (a .const object), or (for a .local object)
+ * a check now, so
  * that a refusal has the line of the declaration.
  */
 static bool
@@ -99,9 +177,11 @@ keep_initializer(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
                  enum ptx_nir_space space)
 {
    if (space == PTX_NIR_CONST) {
+      /* the bytes of the room are zero (ptx_nir_const_reserve) */
       return ptx_nir_const_reserve(ctx, line, ctx->arenas[space].used) &&
-             ptx_nir_encode_init(ctx, decl, line, ctx->const_data + sym->offset,
-                                 size);
+             (!decl->has_init ||
+              ptx_nir_encode_init(ctx, decl, line,
+                                  ctx->const_data + sym->offset, size));
    }
 
    if (decl->has_init && decl->space == PTX_SPACE_LOCAL) {
@@ -182,10 +262,13 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
                           ctx->ndyn + 1);
       ctx->dyn[ctx->ndyn++] = sym;
       ctx->dyn_align = MAX2(ctx->dyn_align, align);
+   } else if (decl->space == PTX_SPACE_GLOBAL) {
+      if (!keep_region_object(ctx, decl, line, sym, size, align))
+         return false;
    } else {
       sym->offset = take_room(&ctx->arenas[space], size, align);
    }
-   if (!keep_initializer(ctx, decl, line, sym, size, space))
+   if (!sym->in_region && !keep_initializer(ctx, decl, line, sym, size, space))
       return false;
 
    _mesa_hash_table_insert(scope->symbols, decl->name, sym);

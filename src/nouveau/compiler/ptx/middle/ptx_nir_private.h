@@ -78,6 +78,7 @@ struct ptx_nir_symbol {
    uint64_t size;  /* the bytes the object takes */
    bool is_param;  /* a .param object of a call: it lives in local memory */
    enum ptx_nir_space space; /* the state space the object lives in */
+   bool in_region;           /* a .global object: in the module data region */
 };
 
 /*
@@ -214,6 +215,13 @@ struct ptx_nir_ctx {
     */
    uint8_t *const_data;
    uint64_t const_cap;
+
+   /* CloudBSD fork: the module data region: the .global objects. */
+   struct ptx_nir_modvar *modvars;
+   unsigned nmodvars;
+   struct hash_table *modnames; /* the names of the objects of the region */
+   struct ptx_nir_arena region;
+   unsigned region_align;
 };
 
 /*

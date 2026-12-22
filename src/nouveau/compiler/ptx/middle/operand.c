@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_launch.h"
 
 /* A special register: its name, the system value it reads, its components. */
 struct ptx_nir_sreg {
@@ -264,6 +265,30 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
 
    case PTX_OPERAND_SYMBOL: {
       uint64_t offset;
+      const struct ptx_nir_symbol *obj = ptx_nir_find_symbol(ctx, op->name);
+
+      /*
+       * CloudBSD fork: a .global object is in the module data region: its
+       * address is the base the launch wrote in the constant buffer plus
+       * the offset of the object (ptx_launch.h).
+       */
+      if (obj && obj->in_region) {
+         nir_def *base;
+
+         if (ty->bits != 64) {
+            ptx_nir_fail(ctx, line, "the address of the .global object %s is "
+                         "64 bits wide: use a 64-bit register or type",
+                         op->name);
+            return NULL;
+         }
+         base = nir_ldc_nv(&ctx->b, 1, 64,
+                                    nir_imm_int(&ctx->b, PTX_CBUF_INDEX),
+                                    nir_imm_int(&ctx->b, PTX_CBUF_MODDATA),
+                                    .access = ACCESS_CAN_REORDER, .align_mul = 8,
+                                    .align_offset = 0);
+
+         return nir_iadd_imm(&ctx->b, base, obj->offset);
+      }
 
       if (!ptx_nir_symbol_offset(ctx, op->name, &offset)) {
          unsigned dline = ptx_nir_declared_line(ctx, op->name);

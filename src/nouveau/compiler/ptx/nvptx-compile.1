@@ -79,17 +79,59 @@ entry <name> <code_bytes> <gprs> <shared_bytes> <local_bytes>\en
 end\en
 .Ed
 .Pp
-A module with initialized
-.Li .const
-or
+A module with data is answered as
+.Li NVPTXIMG 2 ,
+whose grammar is, in full:
+.Bd -literal -offset indent
+NVPTXIMG 2\en
+[ module <region_bytes> <region_align> <nvars>\en
+  var <name> <offset> <size> <init_bytes>\en    (nvars of them)
+  [<init_bytes bytes of values>\en]            (after a var with init_bytes > 0) ]
+entry <name> <code_bytes> <gprs> <shared_bytes> <local_bytes> <const_bytes>\en
+<code_bytes bytes of code>\en
+<const_bytes bytes of constant data>\en
+\&... one such block per kernel ...
+end\en
+.Ed
+.Pp
+Every number is decimal and every line ends with one line feed; a count of
+bytes is followed by that many bytes and one line feed.
+The block of
+.Li module
+and
+.Li var
+lines is present only when the module has
 .Li .global
-objects is answered as
-.Li NVPTXIMG 2 :
-each entry line ends with
-.Va const_bytes ,
-and that many bytes of constant data follow the code and a newline.
-The launch binds them as constant buffer 1 (ptx_launch.h); a reader of
-version 1 refuses the image, so that no table is run unbound.
+objects.
+It describes the module data region: the
+.Li .global
+objects of the module, with or without values, laid out from offset zero
+.Pq Va offset No ascending, aligned, not overlapping, all inside Va region_bytes .
+.Va region_align
+is the largest alignment of an object, a power of two of at most 4096;
+.Va region_bytes
+is at most 1 GiB and
+.Va nvars
+at most 65536.
+.Va init_bytes
+is 0 (the object holds zeros) or
+.Va size
+(its values follow, little endian).
+A name is unique and has no space.
+The launch allocates the region, writes the values, and puts its device
+address as a 64-bit value at offset 0x18 of constant buffer 0; the address of
+an object is that value plus its offset (ptx_launch.h).
+.Pp
+.Va const_bytes
+is the size of the constant data of the module, the values of its
+.Li .const
+objects: those bytes follow the code and its line feed, and the launch binds
+them as constant buffer 1 (ptx_launch.h).  An image with data has the
+.Va const_bytes
+field on every entry line, zero for none.
+A reader of version 1 refuses an image of version 2, and a reader refuses a
+version it does not know, so that no table or object is run unplaced.
+An image without data is version 1: its grammar is the first block above.
 .Pp
 .Va name
 is the name of the kernel in the PTX.
@@ -107,11 +149,33 @@ With
 .Fl Fl json
 the answer is one JSON object with
 .Va schema_version
-(3),
+(4),
 .Va sm ,
-.Va abi
+.Va abi ,
+.Va module_data
+(the bytes, the alignment and the objects of the module data region: name,
+offset, size and whether it has values)
 and
 .Va kernels .
+The
+.Va abi
+holds the places and limits of a launch: the buffers and offsets of the
+launch (constant buffer 0 with the grid, the block and the parameters, the
+address of the module data region at
+.Va moddata_offset ,
+the constant data as buffer
+.Va const_cbuf_index
+of at most
+.Va max_const_bytes )
+and the limits of the module data region
+.Va ( moddata_max_bytes , moddata_max_vars ,
+.Va moddata_max_align
+and
+.Va moddata_max_name ) .
+An object of
+.Va module_data
+that has no bytes is never
+.Va initialized .
 Each kernel has
 .Va name ,
 .Va code_bytes ,
@@ -135,6 +199,7 @@ The code reads what a launch gives it from constant buffer 0:
 .It Em offset Ta Em value
 .It 0x00 Ta Li %nctaid.x, .y, .z : three 32-bit values
 .It 0x0c Ta Li %ntid.x, .y, .z : three 32-bit values
+.It 0x18 Ta the device address of the module data region, one 64-bit value (zero when the module has none)
 .It 0x20 Ta the parameters of the kernel, laid out as its .param list says
 .El
 .Pp

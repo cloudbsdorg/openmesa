@@ -9,12 +9,13 @@
  *
  * What the PTX ISA lets a declaration hold: .const and .global objects take
  * an initializer, and the values are the contents of the object when the
- * module is loaded.  The builder keeps them as the constant data of the
- * shader: the bytes of the const arena, which the launch binds as the
- * constant buffer PTX_CBUF_CONST_INDEX (ptx_launch.h).  An initialized
- * .global object is read only here (the constant data is), and a write to it
- * is refused where it is written (mem.c).  A .local object takes its values
- * from stores at the start of the function body that declares it.
+ * module is loaded.  The builder keeps those of a .const object as the
+ * constant data of the shader: the bytes of the const arena, which the launch
+ * binds as the constant buffer PTX_CBUF_CONST_INDEX (ptx_launch.h); a write
+ * to it is refused where it is written (mem.c).  A .global object is
+ * writable: it is in the module data region with its values (layout.c).  A
+ * .local object takes its values from stores at the start of the function
+ * body that declares it.
  *
  * An initializer that the builder cannot represent is refused with a message
  * that names the object and the reason.  It is never zero filled: a table
