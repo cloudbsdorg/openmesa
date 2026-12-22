@@ -53,6 +53,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/util.c` | errors, the types of values, scopes and symbols |
 | `middle/operand.c` | special registers, operands, registers and the form checks |
 | `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
+| `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
@@ -207,6 +208,13 @@ The builder turns the tree of a module into NIR.  The model:
   operands, of `s32`, `u32`, `f32` and `f64`; the plain forms return the
   non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
   `.relu` forms are refused, as are the 16- and 64-bit integer forms;
+- `mov` with a vector on one side packs or unpacks a register.
+  `mov.b32 {d0, d1}, s` unpacks `s` into `d0` (the low half) and `d1`, and
+  `mov.b32 d, {s0, s1}` packs the two into `d`; `mov.b32` takes two
+  16-bit elements, and `mov.b64` two 32-bit elements or four 16-bit ones.
+  The register on the other side has the width of the type.  The sink `_` is a destination element whose value is
+  discarded: `mov.b32 {_, %rs1}, %r1` reads the high half of a half2.  The
+  vector-qualified `mov.v2` and `mov.v4` are refused;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is

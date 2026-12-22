@@ -166,4 +166,7 @@ run_trap(void);
 void
 run_prototypes(void);
 
+void
+run_vecmov(void);
+
 #endif

@@ -8,7 +8,7 @@
  * arithmetic of PTX (add, mad, div and the rest).
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /*
  * The arithmetic operations of the module.  The PTX ISA says div and rem
@@ -51,6 +51,12 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *value;
    enum ptx_nir_space space = PTX_NIR_NSPACES;
    unsigned i;
+
+   /* CloudBSD fork: a vector on one side packs or unpacks (vecmov.c). */
+   if (insn->noperands == 2 &&
+       (insn->operands[0].kind == PTX_OPERAND_VECTOR ||
+        insn->operands[1].kind == PTX_OPERAND_VECTOR))
+      return ptx_nir_lower_mov_vector(ctx, insn);
 
    if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
