@@ -145,7 +145,7 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    nir_deref_instr *deref;
    nir_variable *var;
    nir_def *addr = NULL, *res = NULL, *off;
-   unsigned bits, bytes;
+   unsigned bits, bytes, comps;
 
    if (intr->intrinsic != nir_intrinsic_load_deref &&
        intr->intrinsic != nir_intrinsic_store_deref)
@@ -164,7 +164,13 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
 
    bits = is_load ? intr->def.bit_size : intr->src[1].ssa->bit_size;
-   bytes = bits / 8;
+   /*
+    * CloudBSD fork: ld and st with .v2 and .v4 access a vector: one access
+    * of comps elements, aligned as the whole vector (the ISA requires it).
+    */
+   comps = is_load ? intr->def.num_components
+                   : intr->src[1].ssa->num_components;
+   bytes = bits / 8 * comps;
    b->cursor = nir_before_instr(&intr->instr);
 
    /* Every space but the global one is addressed with 32 bits. */
@@ -173,32 +179,32 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    switch (var->data.mode) {
    case nir_var_mem_global:
       if (is_load) {
-         res = nir_load_global(b, 1, bits, addr, .align_mul = bytes,
+         res = nir_load_global(b, comps, bits, addr, .align_mul = bytes,
                                .align_offset = 0);
       } else {
          nir_store_global(b, intr->src[1].ssa, addr, .align_mul = bytes,
-                          .align_offset = 0, .write_mask = 1);
+                          .align_offset = 0, .write_mask = BITFIELD_MASK(comps));
       }
       break;
 
    case nir_var_mem_shared:
       if (is_load) {
-         res = nir_load_shared(b, 1, bits, off, .base = 0, .align_mul = bytes,
+         res = nir_load_shared(b, comps, bits, off, .base = 0, .align_mul = bytes,
                                .align_offset = 0);
       } else {
          nir_store_shared(b, intr->src[1].ssa, off, .base = 0,
                           .align_mul = bytes, .align_offset = 0,
-                          .write_mask = 1);
+                          .write_mask = BITFIELD_MASK(comps));
       }
       break;
 
    case nir_var_shader_temp:
       if (is_load) {
-         res = nir_load_scratch(b, 1, bits, off, .align_mul = bytes,
+         res = nir_load_scratch(b, comps, bits, off, .align_mul = bytes,
                                 .align_offset = 0);
       } else {
          nir_store_scratch(b, intr->src[1].ssa, off, .align_mul = bytes,
-                           .align_offset = 0, .write_mask = 1);
+                           .align_offset = 0, .write_mask = BITFIELD_MASK(comps));
       }
       break;
 
@@ -207,7 +213,7 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
          lower_fail(ctx, 0, "a store to the constant data is not supported");
          return false;
       }
-      res = nir_ldc_nv(b, 1, bits, nir_imm_int(b, PTX_CBUF_CONST_INDEX), off,
+      res = nir_ldc_nv(b, comps, bits, nir_imm_int(b, PTX_CBUF_CONST_INDEX), off,
                        .access = ACCESS_CAN_REORDER, .align_mul = bytes,
                        .align_offset = 0);
       break;
@@ -224,7 +230,7 @@ lower_access(nir_builder *b, nir_intrinsic_instr *intr, void *data)
                             "yet");
          return false;
       }
-      res = nir_ldc_nv(b, 1, bits, nir_imm_int(b, PTX_CBUF_INDEX),
+      res = nir_ldc_nv(b, comps, bits, nir_imm_int(b, PTX_CBUF_INDEX),
                        nir_iadd_imm(b, off, PTX_CBUF_PARAMS),
                        .access = ACCESS_CAN_REORDER, .align_mul = bytes,
                        .align_offset = 0);

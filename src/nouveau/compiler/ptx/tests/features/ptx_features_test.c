@@ -42,6 +42,7 @@ main(void)
    run_prototypes();
    run_vecmov();
    run_cluster();
+   run_vecmem();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

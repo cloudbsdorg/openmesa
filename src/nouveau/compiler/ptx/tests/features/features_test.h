@@ -172,4 +172,7 @@ run_vecmov(void);
 void
 run_cluster(void);
 
+void
+run_vecmem(void);
+
 #endif

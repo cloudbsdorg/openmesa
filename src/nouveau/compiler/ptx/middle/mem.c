@@ -8,7 +8,7 @@
  * state spaces they name.
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /* The state space a modifier of the instruction names, or NSPACES. */
 static enum ptx_nir_space
@@ -90,8 +90,8 @@ ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base)
  * through two bases that overlap could get a stale space; it is a known
  * limit of this slice.
  */
-static void
-spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+void
+ptx_nir_spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
              unsigned bytes, enum ptx_nir_space space)
 {
    unsigned i, n = 0;
@@ -120,8 +120,8 @@ spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
 }
 
 /* The space of the value stored at an address, or NSPACES. */
-static enum ptx_nir_space
-spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
+enum ptx_nir_space
+ptx_nir_spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
              unsigned bytes)
 {
    unsigned i;
@@ -145,11 +145,10 @@ spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
  * register narrower than the type is refused, and so is a float register
  * written as a narrower type (the builder has no half-float type).
  */
-static nir_def *
-store_value(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-            const struct ptx_nir_ty *ty)
+nir_def *
+ptx_nir_store_value(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+            const struct ptx_operand *op, const struct ptx_nir_ty *ty)
 {
-   const struct ptx_operand *op = &insn->operands[1];
    struct ptx_nir_ty src_ty;
    struct ptx_nir_reg *reg;
 
@@ -266,7 +265,7 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (space == PTX_NIR_PARAM && ty->bits == 64)
       prov = PTX_NIR_GLOBAL;
    else if (space == PTX_NIR_LOCAL)
-      prov = spill_lookup(ctx, base, offset, bytes);
+      prov = ptx_nir_spill_lookup(ctx, base, offset, bytes);
 
    value = nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty));
    if (dst_ty.bits > ty->bits)
@@ -296,7 +295,7 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    unsigned bytes = (ty->bits + 7) / 8;
    nir_def *value;
 
-   value = store_value(ctx, insn, ty);
+   value = ptx_nir_store_value(ctx, insn, &insn->operands[1], ty);
    if (!value)
       return false;
 
@@ -316,11 +315,12 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
 
    if (space == PTX_NIR_LOCAL)
-      spill_record(ctx, base, offset, bytes,
+      ptx_nir_spill_record(ctx, base, offset, bytes,
                    ptx_nir_operand_space(ctx, &insn->operands[1]));
 
    return true;
 }
+
 
 /*
  * ld: the read of a value.  st: the write of a value.
@@ -349,10 +349,18 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const void *base;
    uint64_t offset;
    nir_def *addr;
+   bool vec_ok;
+   unsigned nvec = ptx_nir_vector_width(ctx, insn, &vec_ok);
 
-   if (!ptx_nir_check_form(ctx, insn, 2, is_load) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+   if (!vec_ok || !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
+   if (nvec > 1) {
+      if (!ptx_nir_check_vector_form(ctx, insn, &insn->operands[is_load ? 0 : 1], &ty,
+                             nvec))
+         return false;
+   } else if (!ptx_nir_check_form(ctx, insn, 2, is_load)) {
+      return false;
+   }
 
    addr_op = &insn->operands[addr_operand];
    if (addr_op->kind != PTX_OPERAND_ADDRESS) {
@@ -374,6 +382,11 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    base = address_base(ctx, addr_op->base);
    offset = (uint64_t)addr_op->offset;
+
+   if (nvec > 1 && is_load)
+      return ptx_nir_lower_load_vec(ctx, insn, space, addr, base, offset, &ty, nvec);
+   if (nvec > 1)
+      return ptx_nir_lower_store_vec(ctx, insn, space, addr, base, offset, &ty, nvec);
 
    if (is_load)
       return lower_load(ctx, insn, space, addr, base, offset, &ty);

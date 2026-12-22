@@ -8,7 +8,7 @@
  * registers, operands and the registers of a function.
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /*
  * A special register: its name, the system value it reads, its components, and
@@ -400,10 +400,15 @@ build_deref_var64(struct ptx_nir_ctx *ctx, nir_variable *var)
    return deref;
 }
 
-/* The dereference of an address in a state space. */
+/*
+ * The dereference of an address in a state space, as a vector of ncomp
+ * elements of the type (ncomp 1 is the scalar).  CloudBSD fork: the ld and
+ * st of .v2 and .v4 make one access of the whole vector.
+ */
 nir_deref_instr *
-ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
-                         nir_def *addr, const struct ptx_nir_ty *ty)
+ptx_nir_deref_of_address_vec(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                             nir_def *addr, const struct ptx_nir_ty *ty,
+                             unsigned ncomp)
 {
    struct ptx_nir_arena *arena = &ctx->arenas[space];
    const struct glsl_type *type = ptx_nir_glsl_type_of_access(ty);
@@ -413,8 +418,19 @@ ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
    /* An address is 64 bits wide already: the index keeps all of it. */
    addr = nir_u2uN(&ctx->b, addr, 64);
 
+   if (ncomp > 1)
+      type = glsl_vector_type(glsl_get_base_type(type), ncomp);
+
    elem = nir_build_deref_array(&ctx->b, base, addr);
    return nir_build_deref_cast(&ctx->b, &elem->def, arena->mode, type, 0);
+}
+
+/* The dereference of an address in a state space. */
+nir_deref_instr *
+ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                         nir_def *addr, const struct ptx_nir_ty *ty)
+{
+   return ptx_nir_deref_of_address_vec(ctx, space, addr, ty, 1);
 }
 
 /* The type of the register of a name. */

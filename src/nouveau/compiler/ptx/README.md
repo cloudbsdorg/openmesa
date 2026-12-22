@@ -56,6 +56,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
+| `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
@@ -240,6 +241,10 @@ The builder turns the tree of a module into NIR.  The model:
   the addition, which is two roundings, so `mad` of floats without `.rn` is
   refused.  The `f16` forms of `mad` are refused as well (this compiler builds `mad`
   for `f32` and `f64` only);
+- `ld` and `st` with `.v2` and `.v4` read and write a vector of 2 or 4
+  elements (at most 128 bits) in one access, aligned as the whole vector:
+  `ld.global.v2.f32 {%f1, %f2}, [%rd1]`.  The sink `_` may stand in the
+  vector of a load.  A vector access to the parameter space is not supported;
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;

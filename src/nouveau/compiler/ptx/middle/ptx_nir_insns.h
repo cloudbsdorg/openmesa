@@ -31,4 +31,49 @@ ptx_nir_lower_mapa(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 bool
 ptx_nir_lower_getctarank(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/*
+ * The .v2 and .v4 forms of ld and st (memvec.c), and the helpers of mem.c
+ * they share: the map of the spaces of spilled values and the value a store
+ * writes.
+ */
+unsigned
+ptx_nir_vector_width(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                     bool *ok);
+
+bool
+ptx_nir_check_vector_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                          const struct ptx_operand *vec,
+                          const struct ptx_nir_ty *ty, unsigned n);
+
+bool
+ptx_nir_lower_load_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                       enum ptx_nir_space space, nir_def *addr,
+                       const void *base, uint64_t offset,
+                       const struct ptx_nir_ty *ty, unsigned n);
+
+bool
+ptx_nir_lower_store_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                        enum ptx_nir_space space, nir_def *addr,
+                        const void *base, uint64_t offset,
+                        const struct ptx_nir_ty *ty, unsigned n);
+
+void
+ptx_nir_spill_record(struct ptx_nir_ctx *ctx, const void *base,
+                     uint64_t offset, unsigned bytes,
+                     enum ptx_nir_space space);
+
+enum ptx_nir_space
+ptx_nir_spill_lookup(struct ptx_nir_ctx *ctx, const void *base,
+                     uint64_t offset, unsigned bytes);
+
+nir_def *
+ptx_nir_store_value(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                    const struct ptx_operand *op, const struct ptx_nir_ty *ty);
+
+/* The dereference of an address as a vector of ncomp elements (ncomp 1: scalar). */
+nir_deref_instr *
+ptx_nir_deref_of_address_vec(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                             nir_def *addr, const struct ptx_nir_ty *ty,
+                             unsigned ncomp);
+
 #endif
