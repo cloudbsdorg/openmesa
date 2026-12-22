@@ -44,8 +44,8 @@ ptx_lex_ident(struct ptx_lexer *lex, struct ptx_token *tok, struct ptx_diag *dia
  * it stands, so that "ld.global.L1:: b32" is refused and not read as a
  * modifier and an operand.
  *
- * The scope that follows the "::" is an identifier, so it starts with a
- * letter or an underscore: "L1::123" is a number and not a modifier.  The
+ * The scope that follows the "::" is a word that starts with a letter, a
+ * digit or an underscore: "L2::256B" is the prefetch size of a load.  The
  * "::" must also follow an identifier of the word, so that ".::foo" is
  * refused: there is no scope to qualify.
  */
@@ -80,8 +80,9 @@ ptx_lex_dotword(struct ptx_lexer *lex, struct ptx_token *tok, struct ptx_diag *d
       ptx_lex_skip(lex, 2); /* the "::" */
       if (lex->pos >= lex->len || !ptx_lex_is_scope_start(lex->text[lex->pos])) {
          return ptx_lex_error(diag, scope_line, scope_col,
-                              "a '::' in a modifier must be followed by an "
-                              "identifier");
+                              "a '::' in a modifier must be followed by a "
+                              "scope name: a word that starts with a letter, "
+                              "a digit or an underscore");
       }
    }
 

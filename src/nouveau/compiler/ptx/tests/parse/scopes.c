@@ -130,6 +130,73 @@ test_lookahead_errors(void)
                  "unexpected character '#'", 5, 14);
 }
 
+/* The head of a module of one kernel with two pointers and four registers. */
+#define SCOPE_MODULE_HEAD \
+      ".version 9.0\n" \
+      ".target sm_120\n" \
+      ".address_size 64\n" \
+      ".visible .entry k(\n" \
+      ".param .u64 .ptr .align 1 p0,\n" \
+      ".param .u64 .ptr .align 1 p1\n" \
+      ")\n" \
+      "{\n" \
+      "\t.reg .b32 %r<5>;\n"
+
+/* The module of the text, or NULL with the failure checked and reported. */
+static struct ptx_module *
+parse_scope_module(void *ctx, const char *source, size_t len, const char *what)
+{
+   struct ptx_diag diag = { 0 };
+   struct ptx_module *m = parse_text(ctx, source, len, &diag);
+
+   check(m != NULL, what, "%s at %u:%u", m ? "" : diag.msg, diag.line,
+         diag.col);
+   return m;
+}
+
+/*
+ * A scope that starts with a digit: the prefetch sizes of ld and cp.async
+ * ("L2::64B", "L2::128B", "L2::256B"; PTX ISA).
+ */
+static void
+test_scope_digit(void)
+{
+   static const char source[] =
+      SCOPE_MODULE_HEAD
+      "\tld.global.L2::256B.v4.b32 {%r1, %r2, %r3, %r4}, [p0];\n"
+      "\tret;\n"
+      "}\n";
+   void *ctx = ralloc_context(NULL);
+   struct ptx_module *m =
+      parse_scope_module(ctx, source, sizeof(source) - 1,
+                         "the module with a scope that starts with a digit "
+                         "parses");
+   const struct ptx_insn *insn;
+   char *text = NULL;
+   size_t len = 0;
+
+   if (!m) {
+      ralloc_free(ctx);
+      return;
+   }
+
+   insn = find_insn_nth(m, "ld", 0);
+   check(insn && insn->nmodifiers == 4 &&
+         !strcmp(insn->modifiers[1], "L2::256B") &&
+         !strcmp(insn->modifiers[2], "v4"),
+         "ld.global.L2::256B.v4.b32 keeps the prefetch size whole",
+         "got %u modifiers", insn ? insn->nmodifiers : 0);
+
+   print_to_string(m, &text, &len);
+   check(text && strstr(text, "ld.global.L2::256B.v4.b32"),
+         "the printer writes the prefetch size back", "got '%s'",
+         text ? text : "");
+   free(text);
+   check_round_trip("the round trip of a scope that starts with a digit",
+                    source, sizeof(source) - 1);
+   ralloc_free(ctx);
+}
+
 /*
  * The modifiers that carry a scope.
  *
@@ -142,15 +209,7 @@ static void
 test_scope_modifiers(void)
 {
    static const char source[] =
-      ".version 9.0\n"
-      ".target sm_120\n"
-      ".address_size 64\n"
-      ".visible .entry k(\n"
-      ".param .u64 .ptr .align 1 p0,\n"
-      ".param .u64 .ptr .align 1 p1\n"
-      ")\n"
-      "{\n"
-      "\t.reg .b32 %r<4>;\n"
+      SCOPE_MODULE_HEAD
       "\tld.global.L1::no_allocate.b32 %r1, [p0];\n"
       "\tcp.async.bulk.shared::cluster.global [p0], [p1];\n"
       "\tmma.sync.aligned.kind::mxf4.row.col.f32.b16 "
@@ -158,19 +217,17 @@ test_scope_modifiers(void)
       "\tret;\n"
       "}\n";
    void *ctx = ralloc_context(NULL);
-   struct ptx_diag diag;
-   struct ptx_module *m = parse_text(ctx, source, sizeof(source) - 1, &diag);
+   struct ptx_module *m =
+      parse_scope_module(ctx, source, sizeof(source) - 1,
+                         "the module with the scoped modifiers parses");
    const struct ptx_insn *insn;
    char *text = NULL;
    size_t len = 0;
 
    if (!m) {
-      check(false, "the module with the scoped modifiers parses",
-            "%s at %u:%u", diag.msg, diag.line, diag.col);
       ralloc_free(ctx);
       return;
    }
-   check(true, "the module with the scoped modifiers parses", "");
 
    insn = find_insn_nth(m, "ld", 0);
    check(insn && insn->nmodifiers == 3 &&
@@ -208,24 +265,25 @@ test_scope_modifiers(void)
                     sizeof(source) - 1);
 
    /*
-    * A scope that is not followed by an identifier is not a scope: the
+    * A scope that is not followed by a scope name is not a scope: the
     * word ends there and the error names it.
     */
    check_refused("error: a scope with no identifier after it",
                  ".version 9.0\n.target sm_120\n.visible .entry k()\n"
                  "{\n\tld.global.L1:: b32 %r1, [%rd1];\n}\n",
-                 "a '::' in a modifier must be followed by an identifier",
+                 "a '::' in a modifier must be followed by a scope name: a word "
+                 "that starts with a letter, a digit or an underscore",
                  5, 14);
 
    /*
-    * The scope of a cache modifier is an identifier: it starts with a
-    * letter or an underscore, and it may hold digits.  "L1::123" names a
-    * number and not a modifier.
+    * The scope of a cache modifier is a word that may start with a digit
+    * ("L2::128B"); one that is only a dot is not a scope.
     */
-   check_refused("error: a cache modifier whose scope is a number",
+   check_refused("error: a cache modifier whose scope is a dot",
                  ".version 9.0\n.target sm_120\n.visible .entry k()\n"
-                 "{\n\tld.global.L1::123.b32 %r1, [%rd1];\n}\n",
-                 "a '::' in a modifier must be followed by an identifier",
+                 "{\n\tld.global.L1::.b32 %r1, [%rd1];\n}\n",
+                 "a '::' in a modifier must be followed by a scope name: a word "
+                 "that starts with a letter, a digit or an underscore",
                  5, 14);
 
    /*
@@ -379,5 +437,6 @@ run_scopes(void)
    test_unsized_array();
    test_lookahead_errors();
    test_scope_modifiers();
+   test_scope_digit();
    test_scope_depth();
 }

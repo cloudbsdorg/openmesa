@@ -61,14 +61,14 @@ ptx_lex_is_ident_char(char c)
 /*
  * Can the character start the scope that follows a "::" in a modifier?
  *
- * The scope is an identifier of the language of the modifiers, so it starts
- * with a letter or an underscore.  A digit is not one: "L1::123" names a
- * number and not a modifier.
+ * The scope is a word of the language of the modifiers: it starts with a
+ * letter, a digit or an underscore.  A digit starts one: the prefetch sizes
+ * of ld and cp.async are "L2::64B", "L2::128B" and "L2::256B" (PTX ISA).
  */
 bool
 ptx_lex_is_scope_start(char c)
 {
-   return isalpha((unsigned char)c) || c == '_';
+   return isalnum((unsigned char)c) || c == '_';
 }
 
 /*
