@@ -207,9 +207,10 @@ The builder turns the tree of a module into NIR.  The model:
   `mul.hi` keeps the high half of the product and `mad.hi` adds `c` to that
   high half, `div` and `rem` of integers truncate toward zero, and a float
   has no `rem`.  `min` and `max` are the smaller and the larger of their
-  operands, of `s32`, `u32`, `f32` and `f64`; the plain forms return the
+  operands, of `s32`, `u32`, `s64`, `u64`, `f32` and `f64` (a 64-bit integer
+  form is lowered by NIR's 64-bit integer pass); the plain forms return the
   non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
-  `.relu` forms are refused, as are the 16- and 64-bit integer forms;
+  `.relu` forms are refused, as are the 16-bit integer forms;
 - `mov` with a vector on one side packs or unpacks a register.
   `mov.b32 {d0, d1}, s` unpacks `s` into `d0` (the low half) and `d1`, and
   `mov.b32 d, {s0, s1}` packs the two into `d`; `mov.b32` takes two

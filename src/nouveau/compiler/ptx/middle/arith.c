@@ -192,8 +192,11 @@ check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                   const struct ptx_nir_ty *ty)
 {
    /*
-    * The integers are 32 bits and the floats 32 or 64 (NAK's IMNMX takes
-    * 32-bit integers and its FMNMX and DMNMX the floats).
+    * The integers are 32 or 64 bits and the floats 32 or 64.  NAK's IMNMX
+    * takes 32-bit integers; a 64-bit imin or umin is lowered by
+    * nir_lower_int64 (NAK asks for every 64-bit operation but the ones it
+    * names, and min and max are not among them).  The 16-bit forms are not
+    * built.
     */
    if (!strcmp(insn->opcode, "min") || !strcmp(insn->opcode, "max")) {
       if (ty->is_float && ty->bits != 32 && ty->bits != 64) {
@@ -202,9 +205,9 @@ check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                       ty->bits);
          return false;
       }
-      if (!ty->is_float && ty->bits != 32) {
+      if (!ty->is_float && ty->bits != 32 && ty->bits != 64) {
          ptx_nir_fail(ctx, insn->line, "%s of %u-bit integers is not supported "
-                               "by this compiler: s32 and u32 are",
+                               "by this compiler: s32, u32, s64 and u64 are",
                       insn->opcode, ty->bits);
          return false;
       }

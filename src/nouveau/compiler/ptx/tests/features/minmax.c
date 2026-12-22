@@ -127,10 +127,32 @@ test_minmax(void)
       { 0x3ff0000000000000ull, 0x4000000000000000ull }, /* 1.0 and 2.0 */
       { 0xc000000000000000ull, 0x3ff0000000000000ull }, /* -2.0 and 1.0 */
    };
+   static const struct {
+      uint64_t a, b;
+   } i64[] = {
+      { 1, 2 }, { 2, 1 },
+      { 0xffffffffffffffffull, 1 },          /* -1 against 1 */
+      { 0x8000000000000000ull, 0x7fffffffffffffffull }, /* the extremes */
+      { 0x00000001ffffffffull, 0x0000000200000000ull }, /* the high word wins */
+      { 0x0000000100000005ull, 0x0000000100000003ull }, /* the low word wins */
+   };
    struct {
       unsigned shown, bad, n;
    } count = { 0, 0, 0 };
    unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(i64); i++) {
+      uint64_t a = i64[i].a, b = i64[i].b;
+
+      check_minmax("min.s64", a, b, (int64_t)a < (int64_t)b ? a : b, 64,
+                   &count.shown, &count.bad, &count.n);
+      check_minmax("max.s64", a, b, (int64_t)a > (int64_t)b ? a : b, 64,
+                   &count.shown, &count.bad, &count.n);
+      check_minmax("min.u64", a, b, a < b ? a : b, 64,
+                   &count.shown, &count.bad, &count.n);
+      check_minmax("max.u64", a, b, a > b ? a : b, 64,
+                   &count.shown, &count.bad, &count.n);
+   }
 
    for (i = 0; i < ARRAY_SIZE(s32); i++) {
       check_minmax("min.s32", s32[i].a, s32[i].b,
@@ -200,11 +222,7 @@ test_minmax_refusals(void)
    refused("min of 16-bit integers is refused",
            ".visible .entry k()\n{\n\t.reg .b16 %rs<5>;\n"
            "\tmin.s16 %rs3, %rs1, %rs2;\n\tret;\n}\n", "k",
-           "s32 and u32 are");
-   refused("max of 64-bit integers is refused",
-           ".visible .entry k()\n{\n\t.reg .b64 %q<5>;\n"
-           "\tmax.s64 %q3, %q1, %q2;\n\tret;\n}\n", "k",
-           "s32 and u32 are");
+           "s32, u32, s64 and u64 are");
    refused("min of f16 is refused",
            ".visible .entry k()\n{\n\t.reg .b16 %rs<5>;\n"
            "\tmin.f16 %rs3, %rs1, %rs2;\n\tret;\n}\n", "k",
