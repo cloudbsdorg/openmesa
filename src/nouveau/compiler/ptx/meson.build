@@ -30,6 +30,7 @@ libnvptx = static_library(
 libnvptx_nir = static_library(
   'nvptx_nir',
   files(
+    'middle/abs.c',
     'middle/arith.c',
     'middle/atomic.c',
     'middle/bitwise.c',
@@ -105,6 +106,7 @@ nvptx_nir_test = executable(
 nvptx_features_test = executable(
   'ptx_features_test',
   [
+    files('tests/features/absval.c'),
     files('tests/features/bitfield.c'),
     files('tests/features/bits_div.c'),
     files('tests/features/brx.c'),

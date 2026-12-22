@@ -175,4 +175,7 @@ run_cluster(void);
 void
 run_vecmem(void);
 
+void
+run_absval(void);
+
 #endif

@@ -54,6 +54,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/operand.c` | special registers, operands, registers and the form checks |
 | `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
+| `middle/abs.c` | abs |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/mem.c` | ld and st |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
@@ -211,6 +212,11 @@ The builder turns the tree of a module into NIR.  The model:
   form is lowered by NIR's 64-bit integer pass); the plain forms return the
   non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
   `.relu` forms are refused, as are the 16-bit integer forms;
+- `abs` of `s16`, `s32`, `s64`, `f32` and `f64`, and of the half types (`f16`,
+  `bf16` and the packed `f16x2` and `bf16x2`, whose sign bits it clears).
+  The absolute value of the most negative integer is itself, a float keeps the
+  payload of a NaN, and `.ftz` (`f32`, `f16` and `f16x2`) sets a
+  denormal operand to zero;
 - `mov` with a vector on one side packs or unpacks a register.
   `mov.b32 {d0, d1}, s` unpacks `s` into `d0` (the low half) and `d1`, and
   `mov.b32 d, {s0, s1}` packs the two into `d`; `mov.b32` takes two

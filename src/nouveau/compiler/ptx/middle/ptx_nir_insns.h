@@ -76,4 +76,8 @@ ptx_nir_deref_of_address_vec(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
                              nir_def *addr, const struct ptx_nir_ty *ty,
                              unsigned ncomp);
 
+/* abs: the absolute value of an integer or a float (abs.c). */
+bool
+ptx_nir_lower_abs(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 #endif

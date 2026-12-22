@@ -158,6 +158,7 @@ corpus = [
     ("reduce_part.ptx", {"_Z12reduce_partPKfPfi": (20, 0, 0)}),
     ("gaps_memvec.ptx", {"gaps_memvec": (8, 0, 0)}),
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
+    ("gaps_abs.ptx", {"gaps_abs": (8, 0, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
     ("reduce_sum.ptx", {"_Z10reduce_sumPKfPfi": (20, 1024, 0),
                         "_Z14reduce_max_i32PKiPii": (20, 0, 0)}),

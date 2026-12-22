@@ -133,6 +133,7 @@ static const struct {
    { { "redux" }, ptx_nir_lower_redux },
    { { "call" }, ptx_nir_lower_call },
    { { "neg" }, ptx_nir_lower_neg },
+   { { "abs" }, ptx_nir_lower_abs },
    { { "selp" }, ptx_nir_lower_selp },
    { { "bfe" }, ptx_nir_lower_bfe },
    { { "dp4a" }, ptx_nir_lower_dot },
