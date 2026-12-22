@@ -5,11 +5,13 @@
 
 /*
  * features/constdata.c: the feature test of libnvptx: the initializers of
- * .const, .global and .local objects (Track #2433).
+ * .const and .local objects, and the .const objects without values
+ * (Track #2433).
  *
- * A .const object, and an initialized .global one, is constant data of the
- * shader: a read of it is a read of the constant buffer PTX_CBUF_CONST_INDEX
- * and the evaluator reads the values back from the shader's bytes.  A .local
+ * A .const object is constant data of the shader (a .global object is in the
+ * module data region: moddata.c): a read of it is a read of the constant
+ * buffer PTX_CBUF_CONST_INDEX and the evaluator reads the values back from
+ * the shader's bytes.  A .const object without values is zeros.  A .local
  * object is stored at the start of its function.  An initializer the builder
  * cannot represent is refused and is never zero.
  */
@@ -101,15 +103,8 @@ test_mixed(void)
 }
 
 static void
-test_global(void)
+test_const_generic(void)
 {
-   check(eval_case(KERNEL(".global .align 4 .b32 g[2] = {7, 9};\n", "",
-                          "\tmov.b64 %rd2, g;\n"
-                          "\tcvta.global.u64 %rd3, %rd2;\n"
-                          "\tld.b32 %r1, [%rd3+4];\n"),
-                   "k", 9, &shown, "an initialized .global table"),
-         "an initialized .global table is read back by value", "");
-
    /* The generic form of a .const table, as the corpus writes it. */
    check(eval_case(KERNEL(".const .align 4 .b32 t[2] = {7, 9};\n", "",
                           "\tmov.b64 %rd2, t;\n"
@@ -171,6 +166,27 @@ test_local(void)
    ralloc_free(ctx);
 }
 
+/* A .const object without values is constant data of zeros. */
+static void
+test_const_zeros(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_nir_out out = { 0 };
+   nir_shader *s;
+
+   s = lower_full(ctx, ".const .align 8 .b64 tab[4];\n"
+                       ".visible .entry k()\n{\n\tret;\n}\n", "k", &out, &diag);
+   check(s != NULL && out.const_bytes == 32 && out.nmodvars == 0,
+         "a .const object without values is 32 bytes of constant data",
+         "%s", diag.msg);
+   check(eval_case(KERNEL(".const .align 4 .b32 z[4];\n", "",
+                          "\tld.const.b32 %r1, [z+8];\n"),
+                   "k", 0, &shown, "a .const object without values"),
+         "a .const object without values reads as zero", "");
+   ralloc_free(ctx);
+}
+
 static void
 test_refused(void)
 {
@@ -206,8 +222,9 @@ run_constdata(void)
 {
    test_values();
    test_mixed();
-   test_global();
+   test_const_generic();
    test_bytes();
+   test_const_zeros();
    test_local();
    test_refused();
 }

@@ -1,0 +1,23 @@
+.version 8.7
+.target sm_121
+.address_size 64
+
+// The shape clang gives a static const double table (our libdevice's
+// CN_DD_INV_FACT): .global, byte array, initializer of raw bytes.
+.global .align 8 .b8 tabd[16] = {0, 0, 0, 0, 0, 0, 240, 63, 0, 0, 0, 0, 0, 0, 0, 64};
+
+.visible .entry kd(.param .u64 out, .param .u32 i)
+{
+	.reg .b64 %rd<6>;
+	.reg .b32 %r<2>;
+	.reg .f64 %fd<2>;
+	ld.param.u64 %rd1, [out];
+	ld.param.u32 %r1, [i];
+	mul.wide.u32 %rd2, %r1, 8;
+	mov.u64 %rd3, tabd;
+	add.u64 %rd4, %rd3, %rd2;
+	ld.global.f64 %fd1, [%rd4];
+	cvta.to.global.u64 %rd1, %rd1;
+	st.global.f64 [%rd1], %fd1;
+	ret;
+}

@@ -143,6 +143,9 @@ void
 run_constdata(void);
 
 void
+run_moddata(void);
+
+void
 run_vote(void);
 
 void

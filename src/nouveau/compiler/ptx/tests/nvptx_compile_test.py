@@ -12,6 +12,8 @@
 
 import json
 import os
+import re
+import struct
 import subprocess
 import sys
 
@@ -21,6 +23,8 @@ ok = bad = 0
 NAME_MAX = 256
 ENTRY_MAX_BYTES = 16 * 1024 * 1024
 MAX_ENTRIES = 4096
+GPRS_MAX = 255
+GIB = 1 << 30  # the most shared or local bytes an entry names, libcuda's cap
 
 
 def check(cond, name, why=""):
@@ -40,46 +44,169 @@ def run(args, text=b""):
     return p.returncode, p.stdout, p.stderr.decode(errors="replace")
 
 
-def parse_frame(out):
-    """libcuda's cuda_code_parse: a list of (name, code, gprs, shared, local),
-    or a string that says why libcuda would refuse the answer."""
-    pos = 0
 
-    def line():
-        nonlocal pos
-        i = out.find(b"\n", pos)
+
+def abi_limits():
+    """The limits and offsets of the launch, as the compiler reports them in
+    the abi of --json: the one place they are written.  The limits of the
+    answer that are not in it (NAME_MAX, ENTRY_MAX_BYTES, MAX_ENTRIES, GPRS_MAX
+    and GIB above) are those of libcuda's cuda_code_parse, mirrored by hand."""
+    rc, js, err = run(["--sm", "120", "--json"],
+                      ".version 9.0\n.target sm_70\n.address_size 64\n"
+                      ".visible .entry k()\n{\n\tret;\n}\n")
+    if rc != 0 or b'"abi"' not in js:
+        print("not ok - the compiler cannot report its abi: rc=%d %s" % (rc, err))
+        sys.exit(1)
+    return json.loads(js)["abi"]
+
+
+ABI = abi_limits()
+MODDATA_MAX_BYTES = ABI["moddata_max_bytes"]
+MODDATA_MAX_VARS = ABI["moddata_max_vars"]
+MODDATA_MAX_ALIGN = ABI["moddata_max_align"]
+CONST_MAX_BYTES = ABI["max_const_bytes"]
+MODDATA_OFFSET = ABI["moddata_offset"]
+
+
+class Reader:
+    """The bytes of an answer and the place libcuda has read up to."""
+
+    def __init__(self, out):
+        self.out = out
+        self.pos = 0
+
+    def line(self):
+        i = self.out.find(b"\n", self.pos)
         if i < 0:
             return None
-        t = out[pos:i].decode()
-        pos = i + 1
+        t = self.out[self.pos:i].decode(errors="replace")
+        self.pos = i + 1
         return t
 
-    if line() != "NVPTXIMG 1":
-        return "does not start with NVPTXIMG 1"
+    def take(self, n):
+        """n bytes and the line feed after them, or None."""
+        end = self.pos + n
+        if n < 0 or n > len(self.out) - self.pos - 1 or \
+                self.out[end:end + 1] != b"\n":
+            return None
+        data = self.out[self.pos:end]
+        self.pos = end + 1
+        return data
+
+
+def numbers(fields):
+    return all(x.isascii() and x.isdigit() for x in fields)
+
+
+def parse_var(rd, names, end, total):
+    """One var line and its bytes: (name, offset, size, init) or a reason."""
+    t = rd.line()
+    f = t.split(" ") if t is not None else []
+    if len(f) != 5 or f[0] != "var" or not numbers(f[2:]):
+        return "bad var line: %s" % t
+    name = f[1]
+    off, size, ninit = (int(x) for x in f[2:])
+    if (len(name) >= NAME_MAX or name in names or size == 0 or off < end or
+            off + size > total or ninit not in (0, size)):
+        return "var out of range: " + t
+    init = rd.take(ninit) if ninit else None
+    if ninit and init is None:
+        return "shorter than the var says"
+    names.add(name)
+    return (name, off, size, init)
+
+
+def parse_module(rd, t):
+    """The module line and its var lines: (bytes, align, vars) or a reason."""
+    f = t.split(" ")
+    if len(f) != 4 or not numbers(f[1:]):
+        return "bad module line: " + t
+    total, align, nvars = (int(x) for x in f[1:])
+    if (nvars == 0 or nvars > MODDATA_MAX_VARS or total == 0 or
+            total > MODDATA_MAX_BYTES or align == 0 or align & (align - 1) or
+            align > MODDATA_MAX_ALIGN):
+        return "module line out of range: " + t
+    vars_, names, end = [], set(), 0
+    for _ in range(nvars):
+        v = parse_var(rd, names, end, total)
+        if isinstance(v, str):
+            return v
+        vars_.append(v)
+        end = v[1] + v[2]
+    return (total, align, vars_)
+
+
+def parse_entry(rd, version, t):
+    """One entry line, its code and constant data, or a reason."""
+    f = t.split(" ")
+    if len(f) != (7 if version == 2 else 6) or f[0] != "entry":
+        return "bad entry line: " + t
+    name = f[1]
+    if not numbers(f[2:]):
+        return "bad entry line: " + t
+    n, gprs, shared, local = (int(x) for x in f[2:6])
+    const = int(f[6]) if version == 2 else 0
+    if (len(name) >= NAME_MAX or n == 0 or n > ENTRY_MAX_BYTES or
+            gprs > GPRS_MAX or shared > GIB or local > GIB or
+            const > CONST_MAX_BYTES):
+        return "entry out of range: " + t
+    code = rd.take(n)
+    if code is None:
+        return "shorter than the entry says"
+    cdata = rd.take(const) if version == 2 else b""
+    if cdata is None:
+        return "shorter than the entry's constant data says"
+    return (name, code, gprs, shared, local, cdata)
+
+
+def parse_entries(rd, version, t):
     entries = []
-    while True:
-        t = line()
+    while t != "end":
         if t is None:
             return "no end line"
-        if t == "end":
-            break
-        f = t.split(" ")
-        if len(f) != 6 or f[0] != "entry":
-            return "bad entry line: " + t
-        name = f[1]
-        n, gprs, shared, local = (int(x) for x in f[2:])
-        if (len(name) >= NAME_MAX or n == 0 or n > ENTRY_MAX_BYTES or
-                gprs > 255 or shared > 1 << 30 or local > 1 << 30):
-            return "entry out of range: " + t
-        if len(out) - pos < n + 1 or out[pos + n:pos + n + 1] != b"\n":
-            return "shorter than the entry says"
+        e = parse_entry(rd, version, t)
+        if isinstance(e, str):
+            return e
         if len(entries) >= MAX_ENTRIES:
             return "too many kernels"
-        entries.append((name, out[pos:pos + n], gprs, shared, local))
-        pos += n + 1
-    if pos != len(out):
-        return "bytes after the end line"
+        entries.append(e)
+        t = rd.line()
     return entries
+
+
+def parse_image(out):
+    """libcuda's cuda_code_parse, version 1 and 2: a dict with the version,
+    the module data region (bytes, align, [(name, offset, size, init)]) and
+    the entries [(name, code, gprs, shared, local, const)], or a string that
+    says why libcuda would refuse the answer."""
+    rd = Reader(out)
+    head = rd.line()
+    if head not in ("NVPTXIMG 1", "NVPTXIMG 2"):
+        return "does not start with NVPTXIMG 1 or NVPTXIMG 2"
+    version = int(head[-1])
+    module = (0, 1, [])
+    t = rd.line()
+    if t is not None and t.startswith("module "):
+        module = parse_module(rd, t) if version == 2 else \
+            "a module line in a version 1 answer"
+        if isinstance(module, str):
+            return module
+        t = rd.line()
+    entries = parse_entries(rd, version, t)
+    if isinstance(entries, str):
+        return entries
+    if rd.pos != len(out):
+        return "bytes after the end line"
+    return {"version": version, "module": module, "entries": entries}
+
+
+def parse_frame(out):
+    """The entries of an answer as (name, code, gprs, shared, local), or the
+    reason libcuda would refuse it."""
+    img = parse_image(out)
+    if isinstance(img, str):
+        return img
+    return [e[:5] for e in img["entries"]]
 
 
 def _v_object(doc, schema, path):
@@ -177,7 +304,7 @@ for f, kernels in corpus:
         check(local >= lo, "%s/%s local bytes cover %d" % (f, name, lo), local)
     rc, js, err = run(["--sm", "120", "--json"], read(f))
     doc = json.loads(js) if rc == 0 else {}
-    check(doc.get("schema_version") == 3 and doc.get("sm") == 120,
+    check(doc.get("schema_version") == 4 and doc.get("sm") == 120,
           "%s --json has the schema version and the sm" % f, js[:80])
     schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
     check(validate(doc, schema) is None, "%s --json follows its schema" % f,
@@ -432,7 +559,7 @@ refused("a parameter without bytes", ["--sm", "120"],
 schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
 good_doc = json.loads(run(["--sm", "120", "--json"], read("vector_add.ptx"))[1])
 check(validate(good_doc, schema) is None, "the schema takes a real document")
-good_doc["schema_version"] = 4
+good_doc["schema_version"] = 3
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
 
@@ -650,6 +777,160 @@ check(rc == 1 and "the array holds" in err,
 rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tret;\n}\n")
 check(rc == 0 and out.startswith(b"NVPTXIMG 1\n"),
       "a build with no table stays image version 1", out[:20])
+
+# ---- module data: .global objects (Track #2433, item A3) -----------------------
+# The objects of .global live in one region of device memory that the launch
+# places: the image is version 2, a "module" line and one "var" line per object
+# come before the first entry, and an initialized object is followed by its
+# bytes (nvptx-compile(1)).
+MODS = (HEADER + ".global .align 8 .b64 tab[4] = {1, 2, 3, 4};\n"
+        ".global .align 4 .b32 plain[3];\n"
+        ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<4>;\n"
+        "\tld.param.u64 %rd1, [p];\n\tmov.u64 %rd2, tab;\n"
+        "\tld.global.b64 %rd3, [%rd2+8];\n"
+        "\tst.global.b64 [%rd1], %rd3;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], MODS)
+img = parse_image(out) if rc == 0 else err
+check(isinstance(img, dict) and img["version"] == 2, "a module with .global objects is image version 2",
+      (rc, err[:200], img if isinstance(img, str) else ""))
+if isinstance(img, dict):
+    total, align, vars_ = img["module"]
+    check(total == 44 and align == 8 and [v[:3] for v in vars_] ==
+          [("tab", 0, 32), ("plain", 32, 12)],
+          "the module line and the var lines give the region", (total, align, vars_))
+    check(vars_[0][3] == b"".join(i.to_bytes(8, "little") for i in (1, 2, 3, 4)) and
+          vars_[1][3] is None,
+          "the initialized object carries its bytes, little endian, and the other none",
+          vars_)
+    check(img["entries"][0][5] == b"", "the entry has no constant data", img["entries"][0][5])
+rc, js, err = run(["--sm", "120", "--json"], MODS)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and validate(doc, schema) is None and
+      doc["module_data"]["bytes"] == 44 and doc["module_data"]["align"] == 8 and
+      doc["abi"]["moddata_offset"] == MODDATA_OFFSET and
+      [v["initialized"] for v in doc["module_data"]["vars"]] == [True, False],
+      "--json reports the region and follows the schema", js[:300])
+rc, js, err = run(["--sm", "120", "--json"], HEADER + ".visible .entry k()\n{\n\tret;\n}\n")
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc["module_data"] == {"bytes": 0, "align": 1, "vars": []},
+      "--json of a module without objects reports an empty region", js[:200])
+
+# Both a table and an object: one image, both parts.
+rc, out, err = run(["--sm", "120"], MODS.replace(".global .align 4 .b32 plain[3];",
+                   ".const .align 1 .b8 kv[4] = {1, 2, 3, 4};"))
+img = parse_image(out) if rc == 0 else err
+check(isinstance(img, dict) and img["entries"][0][5] == bytes([1, 2, 3, 4]) and
+      img["module"][0] == 32, "a .const table and a .global object in one image",
+      (rc, err[:200]))
+
+# The package of item A3: modules the compiler refused, now in
+# tests/data/moddata.  Each is checked for the record of its data and the
+# bytes of it: a var line and its values for a .global object, the constant
+# data of the entry for a .const one.
+MODDIR = os.path.join(data, "moddata")
+I64 = b"".join(i.to_bytes(8, "little") for i in (1, 2, 3, 4))
+F64 = struct.pack("<dd", 1.0, 2.0)  # the raw bytes of the table of global_init_f64.ptx
+ZEROS = bytes(32)
+A3_MODULES = {
+    # file: (where the data is, the object, its bytes or None for zeros)
+    "direct_global_noinit.ptx": ("region", "tab", None),
+    "global_noinit.ptx": ("region", "tab", None),
+    "direct_global_init.ptx": ("region", "tab", I64),
+    "global_init.ptx": ("region", "tab", I64),
+    "global_init_f64.ptx": ("region", "tabd", F64),
+    "direct_const_noinit.ptx": ("const", None, ZEROS),
+    "direct_const_init.ptx": ("const", None, I64),
+    "const_init.ptx": ("const", None, I64),
+}
+
+
+def a3_data_ok(img, where, name, want):
+    if where == "region":
+        vars_ = img["module"][2]
+        return (len(vars_) == 1 and vars_[0][0] == name and vars_[0][3] == want and
+                img["entries"][0][5] == b"")
+    return img["entries"][0][5] == want and img["module"] == (0, 1, [])
+
+
+check(sorted(A3_MODULES) == sorted(f for f in os.listdir(MODDIR) if f.endswith(".ptx")),
+      "the table names every module of tests/data/moddata")
+for fn, (where, name, want) in sorted(A3_MODULES.items()):
+    rc, out, err = run(["--sm", "121"], open(os.path.join(MODDIR, fn), "rb").read())
+    img = parse_image(out) if rc == 0 else err
+    good_img = isinstance(img, dict) and img["version"] == 2 and a3_data_ok(img, where, name, want)
+    check(good_img, "the A3 module %s compiles to an image libcuda reads, with its data" % fn,
+          img if isinstance(img, str) else "the data is not what the PTX says")
+
+# The reader refuses what is not a well formed image (the checks of libcuda).
+good = run(["--sm", "120"], MODS)[1]
+check(isinstance(parse_image(good), dict), "the image the mutations start from is good",
+      parse_image(good))
+
+
+def mutate(name, f, why):
+    r = parse_image(f(good))
+    check(isinstance(r, str) and why in r, "a reader refuses " + name, r)
+
+
+def cut_var_bytes(b):
+    """The image with the bytes of the first var cut short, line feed kept."""
+    start = b.index(b"var tab 0 32 32\n") + len(b"var tab 0 32 32\n")
+    return b[:start + 16] + b"\n" + b[b.index(b"var plain"):]
+
+
+def swap(old, new):
+    """A mutation that replaces one text of the image; the text must be
+    there, so that a change of the module a mutation starts from is loud."""
+    def mutation(b):
+        assert old in b, "the image no longer has " + repr(old)
+        return b.replace(old, new, 1)
+    return mutation
+
+
+mutate("an unknown version", swap(b"NVPTXIMG 2", b"NVPTXIMG 3"), "does not start with")
+mutate("a module line in a version 1 image", swap(b"NVPTXIMG 2", b"NVPTXIMG 1"), "version 1")
+mutate("a module line with a missing number", swap(b"module 44 8 2", b"module 44 8"),
+       "bad module line")
+mutate("a region of zero bytes", swap(b"module 44 8 2", b"module 0 8 2"), "out of range")
+mutate("more variables than the limit", swap(b"module 44 8 2", b"module 44 8 %d" % (MODDATA_MAX_VARS + 1)),
+       "out of range")
+mutate("an alignment that is not a power of two", swap(b"module 44 8 2", b"module 44 6 2"),
+       "out of range")
+mutate("a region over the limit", swap(b"module 44 8 2", b"module %d 8 2" % (MODDATA_MAX_BYTES + 1)),
+       "out of range")
+mutate("a var past the end of the region", swap(b"var plain 32 12 0", b"var plain 40 12 0"),
+       "var out of range")
+mutate("two vars that overlap", swap(b"var plain 32 12 0", b"var plain 16 12 0"),
+       "var out of range")
+mutate("two vars of one name", swap(b"var plain", b"var tab"), "var out of range")
+mutate("a var whose bytes are neither none nor all", swap(b"var tab 0 32 32", b"var tab 0 32 7"),
+       "var out of range")
+mutate("a var that is not a var line", swap(b"var plain 32 12 0", b"vac plain 32 12 0"),
+       "bad var line")
+mutate("fewer bytes than the var says", cut_var_bytes, "shorter than the var says")
+mutate("an image cut before its end line", lambda b: b[:-4], "no end line")
+mutate("bytes after the end line", lambda b: b + b"x", "bytes after")
+mutate("a version 2 entry line without the constant size",
+       lambda b: re.sub(rb"(\nentry k \d+ \d+ \d+ \d+) \d+\n", rb"\1\n", b, count=1),
+       "bad entry line")
+mutate("a var line with a digit that is not an ASCII digit",
+       swap(b"var plain 32 12 0", "var plain \u00b2 12 0".encode()), "bad var line")
+mutate("an entry with a negative code size",
+       lambda b: re.sub(rb"\nentry k \d+ ", b"\nentry k -8 ", b, count=1), "bad entry line")
+mutate("an entry with a code size that is not a number",
+       lambda b: re.sub(rb"\nentry k \d+ ", b"\nentry k x ", b, count=1), "bad entry line")
+
+# The refusals of the builder for a .global object.
+refused("a .global object with the address of an object as a value", ["--sm", "120"],
+        HEADER + ".global .align 4 .b32 t[1] = {1};\n.global .align 8 .u64 p[1] = {t};\n"
+        ".visible .entry k()\n{\n\tret;\n}\n", 1, "is the address of t")
+many = "".join(".global .align 1 .b8 v%d[1];\n" % i for i in range(MODDATA_MAX_VARS + 1))
+refused("more .global objects than the limit", ["--sm", "120"],
+        HEADER + many + ".visible .entry k()\n{\n\tret;\n}\n", 1, "more than %d" % MODDATA_MAX_VARS)
+refused("a .global region over the limit", ["--sm", "120"],
+        HEADER + ".global .align 1 .b8 t[%d];\n.visible .entry k()\n{\n\tret;\n}\n"
+        % (MODDATA_MAX_BYTES + 1), 1,
+        "the limit is")
 
 BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
        "\tbrx.idx %r1, $L_brx_0;\n"
