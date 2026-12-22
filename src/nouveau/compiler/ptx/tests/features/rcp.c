@@ -97,6 +97,10 @@ test_rcp(void)
            "\trcp.f32 %f1, %f2;\n\tret;\n}\n", "k",
            "rcp.f32 needs a form: .rn (the reciprocal rounded to nearest even) "
            "or .approx");
+   refused("rcp.rn.approx names two forms and is refused",
+           ".visible .entry k()\n{\n\t.reg .f32 %f<3>;\n"
+           "\trcp.rn.approx.f32 %f1, %f2;\n\tret;\n}\n", "k",
+           "rcp.f32 takes one form, .rn or .approx, not both");
 }
 
 void

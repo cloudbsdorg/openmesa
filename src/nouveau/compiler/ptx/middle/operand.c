@@ -537,6 +537,31 @@ ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
+bool
+ptx_nir_refuse_ftz(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   if (!ptx_nir_has_modifier(insn, "ftz"))
+      return true;
+
+   ptx_nir_fail(ctx, insn->line, "the instruction %s has no .ftz form: remove "
+                "the modifier", insn->opcode);
+   return false;
+}
+
+bool
+ptx_nir_refuse_packed_type(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                           const struct ptx_nir_ty *ty)
+{
+   if (ty->type != PTX_TYPE_BF16 && ty->type != PTX_TYPE_BF16X2 &&
+       ty->type != PTX_TYPE_F16X2)
+      return true;
+
+   ptx_nir_fail(ctx, insn->line, "the instruction %s does not take the type "
+                "%s in this compiler: convert the value with cvt to f32 and "
+                "use the f32 form", insn->opcode, ptx_type_name(ty->type));
+   return false;
+}
+
 /* The operation of the module that a name names. */
 const struct ptx_nir_op *
 ptx_nir_op_of_name(const struct ptx_nir_op *ops, unsigned nops, const char *name)

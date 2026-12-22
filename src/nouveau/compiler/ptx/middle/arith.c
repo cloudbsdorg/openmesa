@@ -164,7 +164,7 @@ check_arith_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
     */
    if (ty->is_float && !op->models_ftz && ptx_nir_has_modifier(insn, "ftz")) {
       ptx_nir_fail(ctx, insn->line, "the modifier ftz of the instruction %s is "
-                            "not supported by this compiler: only div.rn and "
+                            "not supported by this compiler: only div and "
                             "the fused mad flush the denormals; remove .ftz to "
                             "compile with the denormals kept", insn->opcode);
       return false;
@@ -214,6 +214,14 @@ check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                                "acceptable", insn->opcode);
          return false;
       }
+      if (ptx_nir_has_modifier(insn, "abs") &&
+          !ptx_nir_has_modifier(insn, "xorsign")) {
+         ptx_nir_fail(ctx, insn->line, "the abs form of %s is not a form of "
+                               "the ISA: .abs comes only with .xorsign "
+                               "(.xorsign.abs), which this compiler does not "
+                               "support; remove .abs", insn->opcode);
+         return false;
+      }
       if (ptx_nir_has_modifier(insn, "xorsign")) {
          ptx_nir_fail(ctx, insn->line, "the xorsign form of %s is not supported "
                                "by this compiler: the plain form does not xor "
@@ -242,29 +250,38 @@ flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x)
  * rounded to nearest even; .approx and .full may use the reciprocal, which
  * is what NAK makes of a plain fdiv.  A div.f32 with none of them is
  * refused: the ISA requires one of the three.  .ftz flushes the denormals
- * of the operands and of the result of the .rn form to zero.
+ * of the operands and of the result to zero, in every form.
  */
 static nir_def *
 div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
         nir_def *b)
 {
    bool ftz = ptx_nir_has_modifier(insn, "ftz");
+   bool approx = ptx_nir_has_modifier(insn, "approx") ||
+                 ptx_nir_has_modifier(insn, "full");
    nir_def *r;
 
-   if (ptx_nir_has_modifier(insn, "approx") || ptx_nir_has_modifier(insn, "full"))
-      return nir_fdiv(&ctx->b, a, b);
-
-   if (!ptx_nir_has_modifier(insn, "rn")) {
+   if (!approx && !ptx_nir_has_modifier(insn, "rn")) {
       ptx_nir_fail(ctx, insn->line, "div.f32 needs a form: .rn (IEEE), .approx or "
                             ".full; write div.rn.f32 for IEEE division");
       return NULL;
    }
 
+   if (approx && (ptx_nir_has_modifier(insn, "rn") ||
+                  (ptx_nir_has_modifier(insn, "approx") &&
+                   ptx_nir_has_modifier(insn, "full")))) {
+      ptx_nir_fail(ctx, insn->line, "div.f32 takes one form, .rn, .approx or "
+                            ".full, not two: remove one");
+      return NULL;
+   }
+
+   /* .ftz flushes the operands and the result, in the .approx and .full forms too. */
    if (ftz) {
       a = flush_denormal(ctx, a);
       b = flush_denormal(ctx, b);
    }
-   r = ptx_nir_div_rn_f32(&ctx->b, a, b, NULL, NULL);
+   r = approx ? nir_fdiv(&ctx->b, a, b)
+              : ptx_nir_div_rn_f32(&ctx->b, a, b, NULL, NULL);
    return ftz ? flush_denormal(ctx, r) : r;
 }
 
@@ -549,10 +566,15 @@ ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
        !ptx_nir_refuse_modifiers(ctx, insn, false))
       return false;
 
+   if (!ptx_nir_refuse_packed_type(ctx, insn, &ty))
+      return false;
+
+   /* The ISA gives .ftz on f32 only: the flush below is the f32 one. */
    ftz = ptx_nir_has_modifier(insn, "ftz");
-   if (ftz && !ty.is_float) {
-      ptx_nir_fail(ctx, insn->line, "the modifier .ftz is a form of the floats of "
-                            "neg only");
+   if (ftz && (!ty.is_float || ty.bits != 32)) {
+      ptx_nir_fail(ctx, insn->line, "the modifier .ftz of neg is a form of "
+                            "f32 only: remove it for the type %s",
+                   ptx_type_name(ty.type));
       return false;
    }
 
@@ -601,6 +623,11 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!approx && !ptx_nir_has_modifier(insn, "rn")) {
       ptx_nir_fail(ctx, insn->line, "rcp.f32 needs a form: .rn (the reciprocal "
                             "rounded to nearest even) or .approx");
+      return false;
+   }
+   if (approx && ptx_nir_has_modifier(insn, "rn")) {
+      ptx_nir_fail(ctx, insn->line, "rcp.f32 takes one form, .rn or .approx, "
+                            "not both: remove one");
       return false;
    }
 

@@ -172,7 +172,9 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const struct ptx_nir_op *op;
    nir_def *a, *b, *r;
 
-   if (!ptx_nir_check_form(ctx, insn, 3, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
+   if (!ptx_nir_check_form(ctx, insn, 3, true) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
+       !ptx_nir_refuse_packed_type(ctx, insn, &ty))
       return false;
 
    op = setp_comparison(ctx, insn);
@@ -233,6 +235,43 @@ convert_value(struct ptx_nir_ctx *ctx, nir_def *value,
    return nir_u2uN(&ctx->b, value, dst->bits);
 }
 
+static bool
+is_half(enum ptx_type type)
+{
+   return type == PTX_TYPE_F16 || type == PTX_TYPE_BF16;
+}
+
+/*
+ * The conversions to and from the halves that this builder gives no right
+ * value: a .ftz one (it flushes nothing), and a bf16 result from an integer
+ * or an f64, which would round to f32 first and then to bf16 and can tie
+ * wrongly.  From f32, f16 and bf16 the bf16 result is rounded once.
+ */
+static bool
+refuse_half_forms(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  const struct ptx_nir_ty *src, const struct ptx_nir_ty *dst)
+{
+   if (ptx_nir_has_modifier(insn, "ftz") &&
+       (is_half(src->type) || is_half(dst->type))) {
+      ptx_nir_fail(ctx, insn->line, "the modifier ftz of a conversion to or "
+                            "from %s is not supported by this compiler: "
+                            "remove .ftz to compile with the denormals kept",
+                   ptx_type_name(is_half(src->type) ? src->type : dst->type));
+      return false;
+   }
+
+   if (dst->type == PTX_TYPE_BF16 && src->type != PTX_TYPE_F32 &&
+       !is_half(src->type)) {
+      ptx_nir_fail(ctx, insn->line, "cvt to bf16 from %s is not supported by "
+                            "this compiler: it would round twice; convert to "
+                            "f32 first with cvt.rn.f32.%s and then to bf16",
+                   ptx_type_name(src->type), ptx_type_name(src->type));
+      return false;
+   }
+
+   return true;
+}
+
 /* cvt: the conversion of a value. */
 bool
 ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
@@ -277,6 +316,9 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
+   if (!refuse_half_forms(ctx, insn, &src, &dst))
+      return false;
+
    /* rzi rounds to an integer: for an integer result f2i does it, no more. */
    if (dst.is_float && ptx_nir_has_modifier(insn, "rzi")) {
       ptx_nir_fail(ctx, insn->line, "the modifier rzi of the instruction cvt is not "
@@ -318,7 +360,10 @@ ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *a, *b, *p, *r;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
+       !ptx_nir_refuse_modifiers(ctx, insn, false) ||
+       !ptx_nir_refuse_ftz(ctx, insn) ||
+       !ptx_nir_refuse_packed_type(ctx, insn, &ty))
       return false;
 
    /* The predicate operand is a .pred register, with the ISA's '!'. */
@@ -350,7 +395,9 @@ ptx_nir_lower_bfe(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *base, *r;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
+       !ptx_nir_refuse_modifiers(ctx, insn, false) ||
+       !ptx_nir_refuse_ftz(ctx, insn))
       return false;
 
    if (ty.is_float || ty.bits != 32) {

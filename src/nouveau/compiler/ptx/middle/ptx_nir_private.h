@@ -341,6 +341,23 @@ ptx_nir_space_of_modifier(const char *mod, enum ptx_nir_space *space);
 bool
 ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod);
 
+/*
+ * CloudBSD fork: an instruction that has no .ftz form is refused when it
+ * carries the modifier (a flush of the denormals this builder does not model).
+ */
+bool
+ptx_nir_refuse_ftz(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+/*
+ * CloudBSD fork: the one place that refuses a bf16 or a packed half type on
+ * an instruction that would read its bits as a half.  cvt, mul, mov, ld and st
+ * take these types and do not call it; neg, setp and selp call it, and the
+ * arithmetic (min, max, abs ...) is refused by its own check.
+ */
+bool
+ptx_nir_refuse_packed_type(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                           const struct ptx_nir_ty *ty);
+
 bool
 ptx_nir_ty_of_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    struct ptx_nir_ty *ty);

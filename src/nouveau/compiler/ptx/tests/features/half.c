@@ -250,6 +250,22 @@ test_half_refusals(void)
       { ".visible .entry k()\n{\n\t.reg .b16 %bs<2>;\n\t.reg .b16 %bs2<2>;\n"
         "\tmul.rn.bf16 %bs1, %bs2, %bs2;\n\tret;\n}\n",
         "convert the operand with cvt to f32" },
+      { ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+        "\tmul.rn.ftz.f16x2 %r1, %r2, %r3;\n\tret;\n}\n",
+        "the modifier ftz of the instruction mul is not supported" },
+      { ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n\t.reg .b16 %bs<2>;\n"
+        "\tcvt.ftz.f32.f16 %r1, %bs1;\n\tret;\n}\n",
+        "the modifier ftz of a conversion to or from f16 is not supported" },
+      { ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n\t.reg .b16 %bs<2>;\n"
+        "\tcvt.rn.ftz.bf16.f32 %bs1, %r1;\n\tret;\n}\n",
+        "the modifier ftz of a conversion to or from bf16 is not supported" },
+      { ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n\t.reg .b16 %bs<2>;\n"
+        "\tcvt.rn.bf16.s32 %bs1, %r1;\n\tret;\n}\n",
+        "cvt to bf16 from s32 is not supported by this compiler: it would "
+        "round twice" },
+      { ".visible .entry k()\n{\n\t.reg .b64 %q<4>;\n\t.reg .b16 %bs<2>;\n"
+        "\tcvt.rn.bf16.f64 %bs1, %q1;\n\tret;\n}\n",
+        "cvt to bf16 from f64 is not supported by this compiler" },
       { ".visible .entry k()\n{\n\t.reg .f16 %h<2>;\n\t.reg .f32 %f<3>;\n"
         "\tadd.rn.f32 %f1, %h1, %f2;\n\tret;\n}\n",
         "the register %h1 is a f16: the instruction add needs the type f32" },

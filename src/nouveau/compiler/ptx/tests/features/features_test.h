@@ -65,6 +65,16 @@ struct ptx_refusal {
    const char *msg;
 };
 
+/* The refusals of a table, each one a kernel of the one instruction. */
+static inline void
+refused_table(const struct ptx_refusal *table, unsigned n)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++)
+      refused_insn(table[i].name, table[i].insn, table[i].msg);
+}
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 

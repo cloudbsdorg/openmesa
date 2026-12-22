@@ -174,10 +174,12 @@ static void
 test_minmax_refusals(void)
 {
    static const char *const bad[] = {
-      "add.ftz.f32 %r3, %r1, %r2;|only div.rn and the fused mad flush the "
+      "add.ftz.f32 %r3, %r1, %r2;|only div and the fused mad flush the "
       "denormals",
-      "min.ftz.f32 %r3, %r1, %r2;|only div.rn and the fused mad flush the "
+      "min.ftz.f32 %r3, %r1, %r2;|only div and the fused mad flush the "
       "denormals",
+      "min.abs.f32 %r3, %r1, %r2;|.abs comes only with .xorsign",
+      "max.abs.f64 %r3, %r1, %r2;|(.xorsign.abs)",
       "max.NaN.f32 %r3, %r1, %r2;|the plain form returns the non-NaN operand",
       "min.xorsign.abs.f32 %r3, %r1, %r2;|the plain form does not xor the "
       "sign",

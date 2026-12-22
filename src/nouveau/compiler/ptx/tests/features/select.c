@@ -122,7 +122,6 @@ test_neg(void)
    for (t = 0; t < ARRAY_SIZE(tys); t++) {
       unsigned bits = tys[t].bits;
       uint64_t mask = mask_of(bits);
-      uint64_t sign = 1ull << (bits - 1);
 
       for (fi = 0; fi < (tys[t].is_float ? 2u : 1u); fi++) {
          bool ftz = fi == 1;
@@ -171,10 +170,31 @@ test_neg(void)
    check(bad == 0, "neg flips the sign of a float and wraps an integer",
          "%u of %u cases are wrong", bad, n);
 
-   refused("neg.ftz on an integer",
-           ".visible .entry k()\n{\n\t.reg .b32 %r<3>;\n"
-           "\tneg.ftz.s32 %r1, %r2;\n\tret;\n}\n", "k",
-           "the modifier .ftz is a form of the floats of neg only");
+   {
+      static const struct ptx_refusal bad[] = {
+         { "neg.ftz on an integer", "neg.ftz.s32 %r1, %r2;",
+           "the modifier .ftz of neg is a form of f32 only" },
+         { "neg.ftz on f64: the flush is the f32 one", "neg.ftz.f64 %q1, %q2;",
+           "the modifier .ftz of neg is a form of f32 only" },
+         { "selp.ftz.f32 drops no modifier: it is refused",
+           "selp.ftz.f32 %r1, %r2, %r3, %p1;",
+           "the instruction selp has no .ftz form" },
+         { "selp.sat.s32 is refused", "selp.sat.s32 %r1, %r2, %r3, %p1;",
+           "the modifier sat of the instruction selp is not supported" },
+         { "neg of a bf16 would read its bits as a half", "neg.bf16 %r1, %r2;",
+           "the instruction neg does not take the type bf16" },
+         { "neg of a packed half is refused", "neg.f16x2 %r1, %r2;",
+           "the instruction neg does not take the type f16x2" },
+         { "selp of a bf16 is refused", "selp.bf16 %r1, %r2, %r3, %p1;",
+           "the instruction selp does not take the type bf16" },
+         { "setp of a bf16 is refused", "setp.lt.bf16 %p1, %r1, %r2;",
+           "the instruction setp does not take the type bf16" },
+         { "bfe with .ftz is refused", "bfe.u32.ftz %r1, %r2, 4, 8;",
+           "the instruction bfe has no .ftz form" },
+      };
+
+      refused_table(bad, ARRAY_SIZE(bad));
+   }
 }
 
 void

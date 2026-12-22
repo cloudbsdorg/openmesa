@@ -412,6 +412,41 @@ test_div_forms(void)
       check(fd == 1, "div.full.f32 may use the reciprocal (an fdiv)", "%u", fd);
    }
 
+   /* .ftz flushes the two operands and the result in the .approx and .full
+    * forms too: three flushes (one ult each) around the one fdiv. */
+   {
+      static const char *const forms[] = { "div.approx.ftz.f32 %r3, %r1, %r2;",
+                                           "div.full.ftz.f32 %r3, %r1, %r2;" };
+      unsigned k;
+
+      for (k = 0; k < ARRAY_SIZE(forms); k++) {
+         nir_shader *s = accepted(ctx, forms[k],
+                                  ralloc_asprintf(ctx, fmt, forms[k]), "k");
+         unsigned ult = 0, fdivs = 0;
+
+         if (!s)
+            continue;
+         nir_foreach_function_impl(impl, s)
+            nir_foreach_block(blk, impl)
+               nir_foreach_instr(i, blk)
+                  if (i->type == nir_instr_type_alu) {
+                     ult += nir_instr_as_alu(i)->op == nir_op_ult;
+                     fdivs += nir_instr_as_alu(i)->op == nir_op_fdiv;
+                  }
+         check(ult == 3 && fdivs == 1, ralloc_asprintf(ctx, "%s flushes both "
+               "operands and the result", forms[k]), "%u flushes, %u fdiv",
+               ult, fdivs);
+      }
+   }
+
+   refused("div.rn.approx.f32 names two forms and is refused",
+           ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+           "\tdiv.rn.approx.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k",
+           "div.f32 takes one form");
+   refused("div.approx.full.f32 names two forms and is refused",
+           ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+           "\tdiv.approx.full.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k",
+           "div.f32 takes one form");
    refused("div.f32 without a form is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
            "\tdiv.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k",
