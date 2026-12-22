@@ -636,6 +636,24 @@ def bpt_at(code):
             if instruction(code, off) == BPT_BITS]
 
 
+# The relative offset of a BRA (sm70_encode.rs: target ip - ip - 4, the ips in
+# words of 32 bits).  The field is bits 34 to 81; from sm_100 its low 8 bits
+# are bits 16 to 23 and the rest is bits 34 to 81 above them.  A branch to the
+# instruction before it is the offset of one instruction and the 4 words.
+BRA_SELF_OFFSET = -2 * 4
+BRA_FIRST_SPLIT_SM = 100
+
+
+def bra_offset(code, off, sm):
+    w = int.from_bytes(code[off:off + 16], "little")
+    high = (w >> 34) & ((1 << 48) - 1)
+    if sm >= BRA_FIRST_SPLIT_SM:
+        value, bits = ((w >> 16) & 0xff) | (high << 8), 56
+    else:
+        value, bits = high, 48
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
 def trap_module(target):
     return (".version 9.0\n.target sm_%s\n.address_size 64\n" % target +
             ".visible .entry k()\n{\n\ttrap;\n}\n")
@@ -659,6 +677,22 @@ for sm in (120, 90):
     check(len(code) == 32 and at == [0] and opcode(code, 16) == 0x947,
           "trap as the last statement is the BPT and a branch after it on sm_%d"
           % sm, [hex(w) for w in words(code)])
+    check(len(code) == 32 and bra_offset(code, 16, sm) == BRA_SELF_OFFSET,
+          "the branch after the trap goes back to the BPT on sm_%d" % sm,
+          len(code) == 32 and bra_offset(code, 16, sm))
+
+# The targets below sm_75 have no trap in their encoders: a module with a trap
+# or a brkpt is refused by name, where the back end would stop on it.
+for sm in (50, 70):
+    for insn in ("trap", "brkpt"):
+        refused("%s on sm_%d is refused" % (insn, sm), ["--sm", str(sm)],
+                (".version 9.0\n.target sm_%d\n.address_size 64\n" % sm +
+                 ".visible .entry k()\n{\n\t%s;\n\tret;\n}\n" % insn), 1,
+                "the instruction %s has no encoding on sm_%d: compile for "
+                "sm_75 or above (--sm 75)" % (insn, sm))
+# The first target that has it takes the module.
+rc, out, err = run(["--sm", "75"], trap_module(75))
+check(rc == 0, "trap compiles for sm_75, the first target that has it", err)
 
 # brkpt is the same BPT.TRAP and the following code, no tail.
 BRKPT = (".version 9.0\n.target sm_120\n.address_size 64\n"

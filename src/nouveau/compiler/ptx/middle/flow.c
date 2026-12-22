@@ -90,6 +90,24 @@ lower_trap(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    }
 
    if (is_brkpt) {
+      /*
+       * A conditional brkpt that continues needs the threads that skip it to
+       * come together again around it, which this builder does not build, so
+       * the form is refused rather than emitted in a shape the hardware does
+       * not run as written.  The refusal is of
+       * the guard as written: the builder decides before any pass folds a
+       * constant, so a guard that is always true is refused too, where the
+       * same guard on trap folds to the unconditional trap.
+       */
+      if (ctx->guarded) {
+         ptx_nir_fail(ctx, insn->line, "the conditional brkpt is not "
+                       "supported yet: the threads that skip it must come "
+                       "together again around it, and this compiler does not "
+                       "build that; it is refused whatever the predicate, "
+                       "a constant one too.  To break when %%p holds, branch "
+                       "around it: \"@!%%p bra L; brkpt; L:\"");
+         return false;
+      }
       nir_trap_nv(&ctx->b);
       return true;
    }
@@ -161,7 +179,13 @@ lower_unguarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return ptx_nir_lower_arith(ctx, insn, lowering.arith);
    }
 
-   /* Every kind returns above; this line keeps the compiler quiet. */
+   /*
+    * A value of the kind that no case names (the enum has no default case, so
+    * the compiler warns about a new kind): refused, never silently dropped.
+    */
+   ptx_nir_fail(ctx, insn->line, "internal error: the lowering kind %d of the "
+                "instruction %s has no case in the builder", (int)lowering.kind,
+                insn->opcode);
    return false;
 }
 
@@ -185,6 +209,13 @@ ptx_nir_find_lowering(const char *opcode, struct ptx_nir_lowering *out)
       }
    }
 
+   /*
+    * The order of the three lookups does not matter: the names of the table
+    * above, "ret" and the names of the arithmetic table are disjoint, so no
+    * opcode has two answers.
+    * "ret" is asked before the arithmetic table so that the common
+    * instruction of every function ends the search early.
+    */
    if (!strcmp(opcode, "ret")) {
       out->kind = PTX_NIR_LOWERING_RET;
       return true;
@@ -302,6 +333,7 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->guard);
    nir_def *value, *cond;
    nir_block *body, *cont;
+   bool saved_guarded, ok;
 
    if (!reg) {
       ptx_nir_fail(ctx, insn->line, "the register %s is not declared", insn->guard);
@@ -320,7 +352,16 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    ctx->block = body;
    ctx->b.cursor = nir_after_block(body);
-   if (!lower_unguarded(ctx, insn))
+   /*
+    * The guard covers what the instruction lowers into: a call inlines its
+    * callee here, and a brkpt in it is conditional too.  The flag is what it
+    * was before, so a guard that nests restores the outer one.
+    */
+   saved_guarded = ctx->guarded;
+   ctx->guarded = true;
+   ok = lower_unguarded(ctx, insn);
+   ctx->guarded = saved_guarded;
+   if (!ok)
       return false;
 
    /* The instruction may have jumped or left: then nothing falls through. */
@@ -336,21 +377,8 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 bool
 ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   if (insn->guard) {
-      /*
-       * A conditional brkpt that continues needs the threads that skip it to
-       * come together again around it, which this builder does not build, so
-       * the form is refused rather than emitted in a shape the hardware does
-       * not run as written.
-       */
-      if (!strcmp(insn->opcode, "brkpt")) {
-         ptx_nir_fail(ctx, insn->line, "the conditional brkpt is not supported yet: "
-                       "the threads that skip it must come together again around "
-                       "it, and this compiler does not build that");
-         return false;
-      }
+   if (insn->guard)
       return lower_guarded(ctx, insn);
-   }
 
    return lower_unguarded(ctx, insn);
 }

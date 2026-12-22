@@ -314,6 +314,17 @@ deeper is refused with the limit.
   instruction.  `and`, `or`,
   `xor`, `not`, `shl` and `shr` follow the ISA, including counts of the width
   or more.
+- `trap` and `brkpt` are the BPT instruction with the TRAP mode, for a device
+  of sm_75 or above: on a lower sm `nvptx-compile` refuses the module by name,
+  where the encoders have no such instruction.  `trap` ends the block with a
+  branch back to the BPT and the code after it is unreachable; `brkpt` raises the
+  breakpoint and the code after it continues.  `@p trap` keeps the guard as a
+  branch around the trap.  `@p brkpt` is refused whatever the predicate (a
+  constant one too), and so is a `brkpt` in a function that a guarded `call`
+  inlines: the guarded form that continues needs the convergence region of
+  the assembler, which is not built.  To break when `%p` holds, branch around
+  it: `@!%p bra L; brkpt; L:`.  `nvptx-compile --dry` builds nothing and
+  does not check the sm.
 - `vsub4.u32.u32.u32 d, a, b, c` and `vset4.u32.u32.{eq,ne} d, a, b, c`
   take the ISA's default form: the mask `.b3210` selects all four bytes and
   the default `.asel`/`.bsel` pair corresponding bytes of a and b, so c, the

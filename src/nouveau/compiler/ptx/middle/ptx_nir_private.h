@@ -179,6 +179,12 @@ struct ptx_nir_ctx {
    nir_block *block;
 
    /*
+    * CloudBSD fork: the instruction being lowered carries a guard (@p), so
+    * its effects run on some paths only.
+    */
+   bool guarded;
+
+   /*
     * CloudBSD fork: calls are inlined.  The kernel that is built, the module
     * it is in, what the parameter names of the function being built stand
     * for (a hash table of ptx_nir_symbol), where a ret of an inlined

@@ -9143,8 +9143,7 @@ impl Instr {
             | Op::Out(_)
             | Op::OutFinal(_)
             | Op::Nanosleep(_)
-            | Op::Annotate(_)
-            | Op::Trap(_) => false,
+            | Op::Annotate(_) => false,
         }
     }
 }

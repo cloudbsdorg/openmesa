@@ -183,6 +183,37 @@ target_runs_on(const struct ptx_module *m, unsigned sm, char *why, size_t n)
    return true;
 }
 
+/* The first device SM whose encoder has the trap: the BPT. */
+#define TRAP_MIN_SM PTX_SM(7, 5)
+
+/*
+ * Do the instructions of the module have an encoding on the device SM?  The
+ * encoders of the targets below TRAP_MIN_SM have no trap, so a module with a
+ * trap or a brkpt is refused here, before the back end would stop on it.
+ */
+static bool
+opcodes_run_on(void *ctx, const struct ptx_module *m, unsigned sm, char *why,
+               size_t n)
+{
+   const struct ptx_op_list *list = ptx_ops_collect(ctx, m);
+   unsigned i;
+
+   if (sm >= TRAP_MIN_SM)
+      return true;
+
+   for (i = 0; i < list->nforms; i++) {
+      const char *op = list->forms[i].opcode;
+
+      if (!strcmp(op, "trap") || !strcmp(op, "brkpt")) {
+         snprintf(why, n, "line %u: the instruction %s has no encoding on "
+                  "sm_%u: compile for sm_%u or above (--sm %u)",
+                  list->forms[i].first_line, op, sm, TRAP_MIN_SM, TRAP_MIN_SM);
+         return false;
+      }
+   }
+   return true;
+}
+
 static void
 write_json_module(FILE *f, const struct module_data *md)
 {
@@ -756,6 +787,8 @@ main(int argc, char **argv)
          report_unresolved(ctx, m, lib);
       rc = dry_run(ctx, m, sm, json);
    } else if (!rc && !target_runs_on(m, sm, why, sizeof(why)))
+      rc = refuse("%s", why);
+   else if (!rc && !opcodes_run_on(ctx, m, sm, why, sizeof(why)))
       rc = refuse("%s", why);
    else if (!rc && lib && !ptx_nir_link_module(ctx, m, lib, &diag))
       rc = refuse("%s", diag.msg);
