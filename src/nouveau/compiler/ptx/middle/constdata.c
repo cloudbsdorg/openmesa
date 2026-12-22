@@ -35,6 +35,14 @@ is_float_literal_type(enum ptx_type type)
    return type == PTX_TYPE_F32 || type == PTX_TYPE_F64;
 }
 
+/* Is a type a float table in which an integer is refused, f16 and bf16 too? */
+static bool
+is_float_table_type(enum ptx_type type)
+{
+   return is_float_literal_type(type) || type == PTX_TYPE_F16 ||
+          type == PTX_TYPE_BF16;
+}
+
 /* The mask of a value of a width in bits (64 keeps every bit). */
 static uint64_t
 width_mask(unsigned bits)
@@ -72,11 +80,15 @@ init_value_bits(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
 {
    switch (op->kind) {
    case PTX_OPERAND_IMM_INT:
-      if (is_float_literal_type(decl->type)) {
+      if (is_float_table_type(decl->type)) {
+         /* A half has no literal: its table is declared with the bits. */
          ptx_nir_fail(ctx, line, "initializer of %s: the value %u is an integer "
-                      "and the object is %s: write the bits of the float as "
-                      "0f or 0d", decl->name, index,
-                      ptx_type_name(decl->type));
+                      "and the object is %s: an integer is refused in a float "
+                      "table%s", decl->name, index, ptx_type_name(decl->type),
+                      is_float_literal_type(decl->type)
+                         ? ": write the bits of the float as 0f or 0d"
+                         : ": declare the object .b16 and write the bits of "
+                           "the halves");
          return false;
       }
       if (!int_fits(op, bits)) {
@@ -190,20 +202,26 @@ init_local(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
 {
    const struct ptx_nir_symbol *sym = ptx_nir_scope_find(scope, decl->name);
    struct ptx_nir_ty ty;
-   uint64_t size;
-   unsigned align, bytes, i, b;
-   uint8_t *buf;
+   uint64_t elems = decl->count ? decl->count : 1;
+   unsigned bytes, i, b;
+   const uint8_t *buf;
 
-   if (!sym || !ptx_nir_ty_of_ptx_type(decl->type, &ty) ||
-       !ptx_nir_decl_geometry(ctx, decl, line, "object", &size, &align))
+   /* The bytes were encoded once, at the layout (layout.c keep_initializer). */
+   if (!sym || !ptx_nir_ty_of_ptx_type(decl->type, &ty))
       return false;
-
-   buf = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
-   if (!ptx_nir_encode_init(ctx, decl, line, buf, size))
+   if (!sym->init) {
+      ptx_nir_fail(ctx, line, "internal error: the initializer of %s has no "
+                   "bytes", decl->name);
       return false;
+   }
 
+   buf = sym->init;
    bytes = (ty.bits + BITS_PER_BYTE - 1) / BITS_PER_BYTE;
-   for (i = 0; i < decl->ninit; i++) {
+   /*
+    * Every element is stored, the ones the list leaves out as zero (the ISA,
+    * as for the .const tables): the scratch memory is not zero at the start.
+    */
+   for (i = 0; i < elems; i++) {
       uint64_t value = 0;
       nir_def *addr = nir_imm_int64(&ctx->b, sym->offset + (uint64_t)i * bytes);
 

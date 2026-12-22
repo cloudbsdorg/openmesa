@@ -424,7 +424,8 @@ of the objects (`mov.b64 %rd, table` is the offset; `cvta.const` and
 `PTX_CBUF_CONST_INDEX` (1) of `ptx_launch.h`, up to 65536 bytes.  A short
 initializer zero fills the elements it leaves out (the ISA, as clang writes
 a string without its last zero); a value must fit its element, an integer is refused in a float table
-(write the bits as `0f` or `0d`) and the address of an object is not a value
+(write the bits as `0f` or `0d`; an `.f16` or `.bf16` table has no literal, so
+declare it `.b16` and write the bits) and the address of an object is not a value
 yet.  A `.const` object is read only: a store to it is refused.  `nvptx-compile` writes
 the bytes after the code of each kernel in an image of version 2
 (`NVPTXIMG 2`; an image with no data stays version 1) and reports
@@ -440,7 +441,8 @@ object, before the first entry; the grammar is in `nvptx-compile.1`.  An
 `.extern .global` declaration is not an object: a kernel that uses its name is
 refused as undeclared, so define the object in the module.  A
 `.local` initializer is a store of every element at the start of the function
-that declares it.
+that declares it, so an object of more than 4096 elements with values is
+refused (declare it without values and fill it with a loop).
 
 The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c
 and the parameters of the kernel, laid out as its `.param` list says, at 0x20

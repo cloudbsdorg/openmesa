@@ -79,6 +79,7 @@ struct ptx_nir_symbol {
    bool is_param;  /* a .param object of a call: it lives in local memory */
    enum ptx_nir_space space; /* the state space the object lives in */
    bool in_region;           /* a .global object: in the module data region */
+   uint8_t *init;            /* a .local object with values: its bytes, once */
 };
 
 /*

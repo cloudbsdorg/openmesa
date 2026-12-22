@@ -246,9 +246,120 @@ test_a3_fixtures(void)
    ralloc_free(ctx);
 }
 
+/* The value stored by the nth scratch store of a shader, or false. */
+static bool
+local_store(nir_shader *s, unsigned nth, uint64_t *value, uint64_t *offset)
+{
+   nir_intrinsic_instr *st = s ? find_intr(s, nir_intrinsic_store_scratch, nth)
+                               : NULL;
+   struct ev e = { 0 };
+
+   if (!st)
+      return false;
+   *value = ev_def(&e, st->src[0].ssa);
+   *offset = ev_def(&e, st->src[1].ssa);
+   return !e.bad;
+}
+
+/*
+ * A .local initializer stores every element: the ones the list leaves out as
+ * zero, and the floats with the exact bits of their literals.
+ */
+static void
+test_local_elements(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+   uint64_t value, offset;
+   unsigned i;
+   bool ok = true;
+
+   s = accepted(ctx, "a short local initializer lowers",
+                ".visible .entry k()\n{\n\t.local .align 4 .b32 arr[4] = "
+                "{5};\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_store_scratch) == 4,
+         "a short .local initializer stores every element of the object",
+         "%u stores", s ? count_intr(s, nir_intrinsic_store_scratch) : 0);
+   for (i = 0; s && i < 4; i++)
+      ok = ok && local_store(s, i, &value, &offset) &&
+           value == (i == 0 ? 5 : 0) && offset == 4 * i;
+   check(ok, "the elements the list leaves out are stored as zero", "");
+
+   s = accepted(ctx, "a local float table lowers",
+                ".visible .entry k()\n{\n\t.local .align 4 .f32 fl[2] = "
+                "{0f3F800000, 0f7FC00001};\n\t.local .align 8 .f64 dl[1] = "
+                "{0d7FF8000000000001};\n\tret;\n}\n", "k");
+   ok = s && local_store(s, 0, &value, &offset) && value == 0x3f800000 &&
+        local_store(s, 1, &value, &offset) && value == 0x7fc00001 &&
+        local_store(s, 2, &value, &offset) && value == 0x7ff8000000000001ull;
+   check(ok, "a .local float element is stored with the exact bits of its "
+         "literal, a NaN payload too", "");
+
+   /* The stores of the elements are bounded: a short list for a big object. */
+   s = accepted(ctx, "a local object of the most elements lowers",
+                ".visible .entry k()\n{\n\t.local .align 4 .b32 a[4096] = "
+                "{1};\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_store_scratch) == 4096,
+         "a local initializer of the most elements stores each one", "");
+   refused("a local object of more elements than the builder stores is refused",
+           ".visible .entry k()\n{\n\t.local .align 4 .b32 big[600000000] = "
+           "{1};\n\tret;\n}\n", "k",
+           "the initializer of the object big has 600000000 elements");
+   refused("a local object one element past the most is refused",
+           ".visible .entry k()\n{\n\t.local .align 4 .b32 a[4097] = "
+           "{1};\n\tret;\n}\n", "k", "takes 4096 at most");
+   refused("an integer in a local f16 table is refused",
+           ".visible .entry k()\n{\n\t.local .align 2 .f16 h[1] = {1};\n"
+           "\tret;\n}\n", "k", "an integer is refused in a float table");
+
+   /* A function that a kernel calls keeps its own .local values. */
+   s = accepted(ctx, "a called function with a local initializer lowers",
+                ".func f()\n{\n\t.local .align 4 .b32 t[2] = {5, 6};\n\tret;\n}\n"
+                ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_store_scratch) == 2,
+         "the local initializer of a called function is two scratch stores",
+         "%u", s ? count_intr(s, nir_intrinsic_store_scratch) : 0);
+   ralloc_free(ctx);
+}
+
+/*
+ * The evaluator of the tests tells the two constant buffers apart by the
+ * index before it looks at the offset: the words of constant buffer 0 and the
+ * constant data are not the same bytes.
+ */
+static void
+test_evaluator_index(void)
+{
+   static const nir_shader_compiler_options options = { 0 };
+   static const uint8_t cdata[8] = { 1, 0, 0, 0, 9, 0, 0, 0 };
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, &options,
+                                                  "ev");
+   nir_def *data = nir_ldc_nv(&b, 1, 32, nir_imm_int(&b, PTX_CBUF_CONST_INDEX),
+                              nir_imm_int(&b, 4), .access = ACCESS_CAN_REORDER,
+                              .align_mul = 4, .align_offset = 0);
+   nir_def *arg = nir_ldc_nv(&b, 1, 32, nir_imm_int(&b, PTX_CBUF_INDEX),
+                             nir_imm_int(&b, 4), .access = ACCESS_CAN_REORDER,
+                             .align_mul = 4, .align_offset = 0);
+   struct ev e = { .in = { 0, 5 }, .cdata = cdata, .csize = sizeof(cdata) };
+
+   check(ev_def(&e, data) == 9 && !e.bad, "a read of the constant data at a "
+         "constant offset is the data, not the words of buffer 0", "");
+   check(ev_def(&e, arg) == 5 && !e.bad, "a read of buffer 0 at a constant "
+         "offset is its word", "");
+   ralloc_free(b.shader);
+}
+
 static void
 test_refused(void)
 {
+   refused("an integer in an f16 table is refused",
+           ".const .align 2 .f16 t[1] = {1};\n"
+           ".visible .entry k()\n{\n\tret;\n}\n", "k",
+           "an integer is refused in a float table");
+   refused("an integer in a bf16 table is refused",
+           ".const .align 2 .bf16 t[1] = {1};\n"
+           ".visible .entry k()\n{\n\tret;\n}\n", "k",
+           "an integer is refused in a float table");
    refused("more values than elements is refused",
            ".const .align 4 .b32 t[1] = {1, 2};\n"
            ".visible .entry k()\n{\n\tret;\n}\n", "k", "the array holds");
@@ -286,5 +397,7 @@ run_constdata(void)
    test_const_zeros();
    test_a3_fixtures();
    test_local();
+   test_local_elements();
+   test_evaluator_index();
    test_refused();
 }

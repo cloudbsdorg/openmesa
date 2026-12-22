@@ -40,6 +40,13 @@ ptx_nir_decl_geometry(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    return true;
 }
 
+/*
+ * The elements of a .local object with values: each is a store at the start
+ * of the function, so the count is bounded (a source of a few bytes would
+ * otherwise ask for as many stores as the room allows bytes).
+ */
+#define PTX_NIR_MAX_LOCAL_INIT_ELEMS 4096
+
 /* Take room in a state space: the offset of the room. */
 static uint64_t
 take_room(struct ptx_nir_arena *arena, uint64_t size, unsigned align)
@@ -233,7 +240,7 @@ keep_const_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
  */
 static bool
 keep_initializer(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
-                 unsigned line, const struct ptx_nir_symbol *sym, uint64_t size,
+                 unsigned line, struct ptx_nir_symbol *sym, uint64_t size,
                  enum ptx_nir_space space)
 {
    if (space == PTX_NIR_CONST) {
@@ -245,9 +252,31 @@ keep_initializer(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    }
 
    if (decl->has_init && decl->space == PTX_SPACE_LOCAL) {
-      uint8_t *probe = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
-
-      return ptx_nir_encode_init(ctx, decl, line, probe, size);
+      /*
+       * The room limit is checked before the bytes are allocated: an object
+       * that cannot fit costs nothing.  The bytes are encoded once, here, and
+       * the stores of the function read them from the symbol (constdata.c).
+       */
+      if ((decl->count ? decl->count : 1) > PTX_NIR_MAX_LOCAL_INIT_ELEMS) {
+         ptx_nir_fail(ctx, line, "the initializer of the object %s has %llu "
+                      "elements: the builder stores each of them at the start "
+                      "of the function and takes %u at most; declare the "
+                      "object without values and fill it with a loop",
+                      decl->name,
+                      (unsigned long long)(decl->count ? decl->count : 1),
+                      PTX_NIR_MAX_LOCAL_INIT_ELEMS);
+         return false;
+      }
+      if (ctx->arenas[space].used > PTX_NIR_MAX_SPACE_BYTES) {
+         ptx_nir_fail(ctx, line, "the initializer of the object %s does not "
+                      "fit: the local space would take %llu bytes and the "
+                      "limit is %llu bytes", decl->name,
+                      (unsigned long long)ctx->arenas[space].used,
+                      (unsigned long long)PTX_NIR_MAX_SPACE_BYTES);
+         return false;
+      }
+      sym->init = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
+      return ptx_nir_encode_init(ctx, decl, line, sym->init, size);
    }
 
    return true;

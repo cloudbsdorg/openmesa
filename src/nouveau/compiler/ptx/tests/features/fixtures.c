@@ -461,14 +461,21 @@ ev_def_uncached(struct ev *e, nir_def *d)
          return ev_ballot(e, i->src[0].ssa);
       if (i->intrinsic == nir_intrinsic_reduce)
          return ev_redux(e, i);
-      if (i->intrinsic == nir_intrinsic_ldc_nv &&
-          nir_src_is_const(i->src[1]) &&
-          nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
-         return e->in[nir_src_as_uint(i->src[1]) / 4];
+      /*
+       * The constant buffer is asked first: the words of constant buffer 0
+       * and the constant data are told apart by the index, and the index is
+       * tested before the offset is looked at.
+       */
       if (i->intrinsic == nir_intrinsic_ldc_nv &&
           nir_src_is_const(i->src[0]) &&
           nir_src_as_uint(i->src[0]) == PTX_CBUF_CONST_INDEX)
          return ev_const_read(e, ev_def(e, i->src[1].ssa), i->def.bit_size);
+      if (i->intrinsic == nir_intrinsic_ldc_nv &&
+          nir_src_is_const(i->src[0]) &&
+          nir_src_as_uint(i->src[0]) == PTX_CBUF_INDEX &&
+          nir_src_is_const(i->src[1]) &&
+          nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
+         return e->in[nir_src_as_uint(i->src[1]) / 4];
       e->bad = true;
       return 0;
    }
