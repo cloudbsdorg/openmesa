@@ -732,13 +732,46 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
    return rc;
 }
 
+/*
+ * Does the module run on the device SM, once it is linked against the
+ * libdevice (which is NULL when there is none)?  The targets of the module and
+ * of the libdevice are checked, the libdevice is linked in, and then the
+ * instructions are checked, so the functions copied from the libdevice are
+ * covered too.  Prints the refusal and returns false when it does not.
+ */
+static bool
+module_runs_on(void *ctx, struct ptx_module *m, const struct ptx_module *lib,
+               unsigned sm)
+{
+   struct ptx_diag diag;
+   char why[256];
+
+   if (!target_runs_on(m, sm, why, sizeof(why))) {
+      refuse("%s", why);
+      return false;
+   }
+   if (lib && !target_runs_on(lib, sm, why, sizeof(why))) {
+      refuse("the libdevice: %s", why);
+      return false;
+   }
+   if (lib && !ptx_nir_link_module(ctx, m, lib, &diag)) {
+      refuse("%s", diag.msg);
+      return false;
+   }
+   if (!opcodes_run_on(ctx, m, sm, why, sizeof(why))) {
+      refuse("%s", why);
+      return false;
+   }
+   return true;
+}
+
 int
 main(int argc, char **argv)
 {
    unsigned sm = 0, warps;
    bool json, dry;
    const char *libdevice;
-   char *text = NULL, *libtext = NULL, why[256];
+   char *text = NULL, *libtext = NULL;
    size_t len = 0, liblen = 0;
    void *ctx;
    struct ptx_module *m, *lib = NULL;
@@ -786,12 +819,8 @@ main(int argc, char **argv)
       if (lib)
          report_unresolved(ctx, m, lib);
       rc = dry_run(ctx, m, sm, json);
-   } else if (!rc && !target_runs_on(m, sm, why, sizeof(why)))
-      rc = refuse("%s", why);
-   else if (!rc && !opcodes_run_on(ctx, m, sm, why, sizeof(why)))
-      rc = refuse("%s", why);
-   else if (!rc && lib && !ptx_nir_link_module(ctx, m, lib, &diag))
-      rc = refuse("%s", diag.msg);
+   } else if (!rc && !module_runs_on(ctx, m, lib, sm))
+      rc = 1;
    else if (!rc)
       rc = compile_all(ctx, m, sm, json, warps);
 

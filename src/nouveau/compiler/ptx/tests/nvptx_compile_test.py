@@ -1338,6 +1338,118 @@ check(rc == 0 and err.count("the call of __nv_b") == 1,
       "the dry run follows the calls of the linked functions, once",
       err[:200])
 
+# What a libdevice may not do to a module: another signature than the prototype
+# it replaces, another initializer than the declaration it meets, another
+# target than the device, and a chain of calls too deep for the link.
+import atexit
+import shutil
+import tempfile
+
+
+def with_libdevice(text, name="lib.ptx"):
+    d = tempfile.mkdtemp(prefix="nvptx-lib-")
+    atexit.register(shutil.rmtree, d, True)
+    path = os.path.join(d, name)
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+def lib_func(name, params, rets="(.param .b32 func_retval0)", body="", target="sm_120",
+             decls=""):
+    return (".version 9.0\n.target %s\n.address_size 64\n" % target + decls +
+            ".visible .func %s %s(%s)\n{\n\t.reg .b32 %%r<6>;\n%s\tret;\n}\n"
+            % (rets, name, params, body))
+
+
+def lib_caller(name, proto_params, proto_rets="(.param .b32 func_retval0)",
+               decls="", extra=""):
+    return (HEADER + decls + ".extern .func %s %s(%s);\n" % (proto_rets, name,
+                                                                proto_params) +
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+            "\tmov.b32 %r1, 5;\n\t{\n\t.param .b32 param0;\n"
+            "\t.param .b32 param1;\n\t.param .b32 retval0;\n"
+            "\tst.param.b32 [param0], %r1;\n" + extra +
+            "\tcall.uni (retval0), " + name + ", (param0);\n"
+            "\tld.param.b32 %r2, [retval0];\n\t}\n"
+            "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
+
+
+SIG_LIB = with_libdevice(lib_func("__nv_sig", ".param .b32 a",
+                                   body="\tld.param.b32 %r1, [a];\n"
+                                        "\tst.param.b32 [func_retval0], %r1;\n"))
+rc, out, err = run(["--sm", "120", "--libdevice", SIG_LIB],
+                   lib_caller("__nv_sig", ".param .b32 a"))
+check(rc == 0, "a prototype with the libdevice's signature links", err[:200])
+rc, out, err = run(["--sm", "120", "--libdevice", SIG_LIB],
+                   lib_caller("__nv_sig", ".param .b64 a"))
+check(rc == 1 and "the prototype of __nv_sig" in err and "another width or size" in err,
+      "a prototype with a parameter of another width is refused", err[:300])
+rc, out, err = run(["--sm", "120", "--libdevice", SIG_LIB],
+                   lib_caller("__nv_sig", ".param .align 16 .b32 a"))
+check(rc == 1 and "the prototype of __nv_sig" in err,
+      "a prototype with a parameter of another alignment is refused", err[:300])
+rc, out, err = run(["--sm", "120", "--libdevice", SIG_LIB],
+                   lib_caller("__nv_sig", ".param .b32 a, .param .b32 b"))
+check(rc == 1 and "takes 2 parameters and the libdevice's definition 1" in err,
+      "a prototype with another count of parameters is refused", err[:300])
+rc, out, err = run(["--sm", "120", "--libdevice", SIG_LIB],
+                   lib_caller("__nv_sig", ".param .b32 a",
+                              "(.param .b32 r0, .param .b32 r1)"))
+check(rc == 1 and "returns 2 values and the libdevice's definition 1" in err,
+      "a prototype with another count of return values is refused", err[:300])
+
+TAB_DECL = ".const .align 4 .b32 tab[2];\n"
+rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB],
+                   lib_caller("__nv_tab", ".param .b32 __nv_tab_param_0", decls=TAB_DECL))
+check(rc == 1 and "the symbol tab is declared differently" in err,
+      "a declaration without the libdevice's initializer is refused", err[:300])
+rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB],
+                   lib_caller("__nv_tab", ".param .b32 __nv_tab_param_0",
+                              decls=".const .align 4 .b32 tab[2] = { 1, 2 };\n"))
+check(rc == 0, "a declaration with the libdevice's own initializer links", err[:300])
+rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB],
+                   lib_caller("__nv_tab", ".param .b32 __nv_tab_param_0",
+                              decls=".const .align 4 .b32 tab[2] = { 3, 4 };\n"))
+check(rc == 1 and "the symbol tab is declared differently" in err,
+      "a declaration with other values than the libdevice's is refused", err[:300])
+rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB],
+                   lib_caller("__nv_tab", ".param .b32 __nv_tab_param_0",
+                              decls=".const .align 4 .v2 .b32 tab[2] = { 1, 2 };\n"))
+check(rc == 1 and "the symbol tab is declared differently" in err,
+      "a declaration of another vector width than the libdevice's is refused",
+      err[:300])
+
+rc, out, err = run(["--sm", "80", "--libdevice", SIG_LIB],
+                   lib_caller("__nv_sig", ".param .b32 a"))
+check(rc == 1 and "the libdevice: the PTX targets sm_120 and the device is sm_80" in err,
+      "a libdevice of a newer target than the device is refused", err[:300])
+
+CHAIN = 70
+chain = ".version 9.0\n.target sm_120\n.address_size 64\n"
+for i in range(CHAIN):
+    callee = ("\t{\n\t.param .b32 param0;\n\t.param .b32 retval0;\n"
+              "\tst.param.b32 [param0], %%r1;\n"
+              "\tcall.uni (retval0), __nv_c%d, (param0);\n"
+              "\tld.param.b32 %%r1, [retval0];\n\t}\n" % (i + 1)) if i + 1 < CHAIN else ""
+    chain += (".visible .func (.param .b32 func_retval0) __nv_c%d(.param .b32 a)\n"
+              "{\n\t.reg .b32 %%r<6>;\n\tld.param.b32 %%r1, [a];\n%s"
+              "\tst.param.b32 [func_retval0], %%r1;\n\tret;\n}\n" % (i, callee))
+CHAIN_LIB = with_libdevice(chain)
+rc, out, err = run(["--sm", "120", "--libdevice", CHAIN_LIB],
+                   lib_caller("__nv_c0", ".param .b32 a"))
+check(rc == 1 and "nested deeper than 64 functions" in err,
+      "a chain of libdevice calls deeper than the link allows is refused", err[:300])
+
+# A trap in a libdevice function is checked against the device after the link.
+TRAP_LIB = with_libdevice(lib_func("__nv_trap", ".param .b32 a", body="\ttrap;\n",
+                                    target="sm_50"))
+rc, out, err = run(["--sm", "70", "--libdevice", TRAP_LIB],
+                   lib_caller("__nv_trap", ".param .b32 a"))
+check(rc == 1 and "the instruction trap has no encoding on sm_70" in err,
+      "a trap that a libdevice function brings is refused on a target below sm_75", err[:300])
+
 # The SM is checked before the report: a dry run of an unknown SM is refused,
 # so the report cannot name an SM the schema does not take.
 rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)

@@ -79,7 +79,97 @@ struct ptx_nir_link {
    struct ptx_module *m;
    const struct ptx_module *lib;
    struct ptx_diag *diag;
+   unsigned depth; /* how deep the calls of the copied functions are nested */
 };
+
+/* The alignment of a parameter: the one written, or the size of its type. */
+static unsigned
+effective_align(const struct ptx_decl *d)
+{
+   unsigned natural = (ptx_type_bits(d->type) + 7) / 8;
+
+   return d->align > natural ? d->align : natural;
+}
+
+/* Do two lists of parameters have the same count, widths and array sizes? */
+static bool
+same_params(const struct ptx_decl *a, unsigned na, const struct ptx_decl *b,
+            unsigned nb, unsigned *at)
+{
+   unsigned i;
+
+   *at = 0;
+   if (na != nb)
+      return false;
+   for (i = 0; i < na; i++) {
+      if (ptx_type_bits(a[i].type) != ptx_type_bits(b[i].type) ||
+          a[i].count != b[i].count || a[i].vec != b[i].vec ||
+          effective_align(&a[i]) != effective_align(&b[i])) {
+         *at = i + 1;
+         return false;
+      }
+   }
+   return true;
+}
+
+/*
+ * The prototype of a module that a libdevice function replaces must be the
+ * function's own signature: the returns and the parameters, in count, widths
+ * and array sizes.  A call built against a prototype with another shape would
+ * pass its arguments in the wrong room of the caller's memory.
+ */
+static bool
+signature_matches(struct ptx_nir_link *l, const struct ptx_func *proto,
+                  const struct ptx_func *def)
+{
+   unsigned at;
+
+   if (!same_params(proto->ret_params, proto->nret_params, def->ret_params,
+                    def->nret_params, &at)) {
+      snprintf(l->diag->msg, sizeof(l->diag->msg),
+               "the prototype of %s in the module returns %u value%s and the "
+               "libdevice's definition %u%s: declare it as the libdevice "
+               "does", proto->name, proto->nret_params,
+               proto->nret_params == 1 ? "" : "s", def->nret_params,
+               at ? ", with another width or size" : "");
+      return false;
+   }
+   if (!same_params(proto->params, proto->nparams, def->params, def->nparams,
+                    &at)) {
+      snprintf(l->diag->msg, sizeof(l->diag->msg),
+               "the prototype of %s in the module takes %u parameter%s and "
+               "the libdevice's definition %u%s: declare it as the "
+               "libdevice does", proto->name, proto->nparams,
+               proto->nparams == 1 ? "" : "s", def->nparams,
+               at ? ", with another width or size at the parameter " : "");
+      if (at) {
+         size_t n = strlen(l->diag->msg);
+
+         snprintf(l->diag->msg + n, sizeof(l->diag->msg) - n, "%u", at);
+      }
+      return false;
+   }
+   return true;
+}
+
+/* Are two initializers the same values? */
+static bool
+same_init(const struct ptx_decl *a, const struct ptx_decl *b)
+{
+   unsigned i;
+
+   if (a->has_init != b->has_init || a->ninit != b->ninit)
+      return false;
+   for (i = 0; i < a->ninit; i++) {
+      const struct ptx_operand *x = &a->init[i], *y = &b->init[i];
+
+      if (x->kind != y->kind || x->imm_bits != y->imm_bits ||
+          x->fbits != y->fbits || x->fwidth != y->fwidth ||
+          (x->name && y->name ? strcmp(x->name, y->name) : x->name != y->name))
+         return false;
+   }
+   return true;
+}
 
 /*
  * One more element in an array: the old elements and the new one in a fresh
@@ -172,6 +262,7 @@ link_one_call(void *ctx, const char *callee)
 {
    struct ptx_nir_link *l = ctx;
    const struct ptx_func *f, *libf;
+   bool ok;
 
    /*
     * A prototype of the module (the .extern .func of the call) is replaced
@@ -189,6 +280,8 @@ link_one_call(void *ctx, const char *callee)
    if (f) {
       unsigned idx = (unsigned)(f - l->m->funcs);
 
+      if (!signature_matches(l, f, libf))
+         return false;
       l->m->funcs[idx] = *libf;
    } else if (!add_func(l, libf)) {
       return false;
@@ -197,7 +290,21 @@ link_one_call(void *ctx, const char *callee)
    if (!link_decls_stmts(l, libf->stmts, libf->nstmts))
       return false;
 
-   return walk_calls(l, link_one_call, libf->stmts, libf->nstmts);
+   /*
+    * The calls of the copied function are walked in turn: a chain of them in
+    * a libdevice file is as deep as the file makes it, so the walk is bounded
+    * as the inlining of the calls is (PTX_NIR_MAX_CALL_DEPTH).
+    */
+   if (l->depth >= PTX_NIR_MAX_CALL_DEPTH) {
+      snprintf(l->diag->msg, sizeof(l->diag->msg),
+               "the calls of %s in the libdevice are nested deeper than %u "
+               "functions: flatten the chain", callee, PTX_NIR_MAX_CALL_DEPTH);
+      return false;
+   }
+   l->depth++;
+   ok = walk_calls(l, link_one_call, libf->stmts, libf->nstmts);
+   l->depth--;
+   return ok;
 }
 
 /* The name a symbol or the base of an address names, or NULL. */
@@ -249,7 +356,9 @@ link_decls_stmts(struct ptx_nir_link *l, const struct ptx_stmt *stmts,
          d = find_decl(l->lib, name);
          if (have && d &&
              (have->space != d->space || have->type != d->type ||
-              have->align != d->align || have->count != d->count)) {
+              have->align != d->align || have->count != d->count ||
+              have->vec != d->vec ||
+              !same_init(have, d))) {
             snprintf(l->diag->msg, sizeof(l->diag->msg),
                      "the symbol %s is declared differently in the module "
                      "and in the libdevice", name);
@@ -281,6 +390,7 @@ ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
    l.m = m;
    l.lib = lib;
    l.diag = diag;
+   l.depth = 0;
 
    n = m->nfuncs;
    for (i = 0; i < n; i++) {
@@ -300,6 +410,7 @@ struct unresolved {
    const char **names;
    unsigned n;
    struct hash_table *seen; /* the names walked, and the unresolved ones */
+   unsigned depth;          /* how deep the walk is in the libdevice's calls */
 };
 
 /*
@@ -323,8 +434,21 @@ unresolved_one_call(void *ctx, const char *callee)
       return true;
    f = find_func(u->lib, callee);
    if (f && f->has_body) {
+      bool ok;
+
+      /*
+       * Past the depth the link allows the walk stops: the build refuses the
+       * chain with a diagnostic, and the report need not follow it.  The
+       * function is not marked as seen then, so a shorter path to it still
+       * walks its calls.
+       */
+      if (u->depth >= PTX_NIR_MAX_CALL_DEPTH)
+         return true;
       _mesa_hash_table_insert(u->seen, callee, (void *)f);
-      return walk_calls(u, unresolved_one_call, f->stmts, f->nstmts);
+      u->depth++;
+      ok = walk_calls(u, unresolved_one_call, f->stmts, f->nstmts);
+      u->depth--;
+      return ok;
    }
 
    _mesa_hash_table_insert(u->seen, callee, NULL);
@@ -346,7 +470,7 @@ const char **
 ptx_nir_unresolved_calls(void *mem_ctx, const struct ptx_module *m,
                          const struct ptx_module *lib, unsigned *count)
 {
-   struct unresolved u = { mem_ctx, m, lib, NULL, 0, NULL };
+   struct unresolved u = { mem_ctx, m, lib, NULL, 0, NULL, 0 };
    unsigned i;
 
    u.seen = _mesa_string_hash_table_create(mem_ctx);
