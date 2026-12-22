@@ -8,7 +8,7 @@
  * operations, comparisons (setp) and conversions (cvt).
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /* The comparisons of the module. */
 static const struct ptx_nir_op ptx_nir_cmps[] = {
@@ -22,11 +22,21 @@ static const struct ptx_nir_op ptx_nir_cmps[] = {
    { "ls", 0, 0, nir_op_uge, true, false },
    { "hi", 0, 0, nir_op_ult, true, false },
    { "hs", 0, 0, nir_op_uge, false, false },
-};
-
-/* The comparisons of PTX the builder does not build yet (the unordered ones). */
-static const char *const ptx_nir_unordered_cmps[] = {
-   "equ", "neu", "ltu", "leu", "gtu", "geu", "num", "nan",
+   /*
+    * CloudBSD fork: the unordered comparisons of the floats (PTX ISA,
+    * setp): true when an operand is a NaN.  They have a NIR operation of
+    * their own, and none for the integers.  leu and gtu are geu and ltu with
+    * the operands swapped.  neu is the unordered not-equal, which NIR calls
+    * fneu; num and nan test the operands for a NaN.
+    */
+   { "equ", nir_op_fequ, 0, 0, false, false },
+   { "neu", nir_op_fneu, 0, 0, false, false },
+   { "ltu", nir_op_fltu, 0, 0, false, false },
+   { "leu", nir_op_fgeu, 0, 0, true, false },
+   { "gtu", nir_op_fltu, 0, 0, true, false },
+   { "geu", nir_op_fgeu, 0, 0, false, false },
+   { "num", nir_op_ford, 0, 0, false, false },
+   { "nan", nir_op_funord, 0, 0, false, false },
 };
 
 /*
@@ -107,6 +117,11 @@ compare_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
    else
       alu_op = op->unsigned_op;
 
+   if (!alu_op && !ty->is_float && op->float_op) {
+      ptx_nir_fail(ctx, line, "the comparison %s is for floats only: an "
+                            "integer has no NaN", op->name);
+      return NULL;
+   }
    if (!alu_op) {
       ptx_nir_fail(ctx, line, "the comparison %s does not exist for floats", op->name);
       return NULL;
@@ -124,14 +139,13 @@ compare_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
  * The comparison a setp names.  One of the modifiers names the comparison
  * and another one names the type.  A modifier that names neither is a name
  * the builder does not know: it is the comparison the instruction should
- * have named, and it is reported as one that is not supported yet when PTX
- * has it and as one that does not exist when PTX does not.
+ * have named, and it does not exist.
  */
 static const struct ptx_nir_op *
 setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    const char *unknown = NULL;
-   unsigned i, j;
+   unsigned i;
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *mod = insn->modifiers[i];
@@ -150,14 +164,6 @@ setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       ptx_nir_fail(ctx, insn->line, "the instruction setp does not name its "
                             "comparison");
       return NULL;
-   }
-
-   for (j = 0; j < ARRAY_SIZE(ptx_nir_unordered_cmps); j++) {
-      if (!strcmp(unknown, ptx_nir_unordered_cmps[j])) {
-         ptx_nir_fail(ctx, insn->line, "the comparison %s is not supported yet",
-                      unknown);
-         return NULL;
-      }
    }
 
    ptx_nir_fail(ctx, insn->line, "the comparison %s does not exist", unknown);

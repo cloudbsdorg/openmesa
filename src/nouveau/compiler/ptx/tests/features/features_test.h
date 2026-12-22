@@ -178,4 +178,7 @@ run_vecmem(void);
 void
 run_absval(void);
 
+void
+run_unordered(void);
+
 #endif

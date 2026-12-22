@@ -160,6 +160,7 @@ corpus = [
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
     ("gaps_abs.ptx", {"gaps_abs": (8, 0, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
+    ("gaps_unordered.ptx", {"gaps_unordered": (8, 0, 0)}),
     ("reduce_sum.ptx", {"_Z10reduce_sumPKfPfi": (20, 1024, 0),
                         "_Z14reduce_max_i32PKiPii": (20, 0, 0)}),
 ]

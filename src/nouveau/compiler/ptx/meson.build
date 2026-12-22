@@ -126,6 +126,7 @@ nvptx_features_test = executable(
     files('tests/features/select.c'),
     files('tests/features/sync.c'),
     files('tests/features/trap.c'),
+    files('tests/features/unordered.c'),
     files('tests/features/vecmem.c'),
     files('tests/features/vecmov.c'),
     files('tests/features/video.c'),

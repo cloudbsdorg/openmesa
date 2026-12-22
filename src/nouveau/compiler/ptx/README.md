@@ -233,6 +233,9 @@ The builder turns the tree of a module into NIR.  The model:
   operation that is not marked exact.  The flush to zero of the denormals
   (`.ftz`) is modelled by `div.rn` and by the fused `mad` only; the other
   float operations refuse it, rather than drop the flush;
+- the unordered comparisons of `setp` (`equ`, `neu`, `ltu`, `leu`, `gtu`,
+  `geu`) are true when an operand is a NaN, and `num` and `nan` test the
+  operands for one; they are forms of the floats, and an integer is refused;
 - `fma` takes `.f32` and `.f64` and, as the ISA says, needs a rounding mode:
   `.rn` builds one fused `ffma`, marked exact so that no pass splits it into
   a multiply and an add.  `.rz`, `.rm` and `.rp` are refused (NIR has no
