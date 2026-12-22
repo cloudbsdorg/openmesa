@@ -219,7 +219,11 @@ struct ptx_nir_ctx {
    /* CloudBSD fork: the module data region: the .global objects. */
    struct ptx_nir_modvar *modvars;
    unsigned nmodvars;
-   struct hash_table *modnames; /* the names of the objects of the region */
+   struct hash_table *modnames; /* the names of the .global and
+                                * .const objects of the module */
+   uint64_t init_bytes;         /* the bytes of values of those objects */
+   struct ptx_nir_modvar *constvars; /* the .const objects */
+   unsigned nconstvars;
    struct ptx_nir_arena region;
    unsigned region_align;
 };

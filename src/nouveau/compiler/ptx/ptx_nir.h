@@ -95,6 +95,15 @@ struct ptx_nir_out {
    unsigned nmodvars;
    uint64_t module_bytes;
    unsigned module_align;
+
+   /*
+    * The .const objects, with their offsets in the constant data (the
+    * values of one are the bytes at its offset): the launch finds an object
+    * by name to write it before a launch (ptx_launch.h).  The init field is
+    * not used.
+    */
+   const struct ptx_nir_modvar *constvars;
+   unsigned nconstvars;
 };
 
 struct nir_shader *

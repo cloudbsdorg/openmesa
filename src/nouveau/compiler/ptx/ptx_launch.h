@@ -72,12 +72,21 @@ extern "C" {
  * its device address as the 64-bit value at PTX_CBUF_MODDATA of constant
  * buffer 0 of every launch.  An object is at that address plus its offset.
  * A launch that does not place the region must refuse an image that has one:
- * the kernels would read and write through a null base.
+ * the kernels would read and write through a null base.  The values of the
+ * objects of one module are at most PTX_MODDATA_MAX_INIT_BYTES in all (a
+ * table, not a data set: the image carries them).
+ *
+ * The .const objects of the module are constant data (constant buffer
+ * PTX_CBUF_CONST_INDEX); the image lists each with its offset in that data
+ * ("consts" and "cvar" lines), so that a launch can write one (the host side
+ * of a __constant__ variable) before the next launch: the object is the bytes
+ * at its offset, in the constant data of every kernel of the module.
  */
 #define PTX_MODDATA_MAX_BYTES (1u << 30)
 #define PTX_MODDATA_MAX_VARS 65536
 #define PTX_MODDATA_MAX_ALIGN 4096
 #define PTX_MODDATA_NAME_MAX 255
+#define PTX_MODDATA_MAX_INIT_BYTES (16u << 20)
 
 struct ptx_decl;
 

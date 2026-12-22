@@ -92,6 +92,34 @@ test_layout_values(void)
    ralloc_free(ctx);
 }
 
+/* The .const objects are listed with their offsets in the constant data. */
+static void
+test_const_vars(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_nir_out out;
+   nir_shader *s;
+
+   s = build(ctx, ".const .align 4 .b32 a[2] = {1, 2};\n"
+                  ".global .align 8 .b64 g[1];\n"
+                  ".const .align 1 .b8 b[3];\n"
+                  ".const .align 8 .b64 c[1] = {5};\n" KERNEL_K, &out, &diag);
+   check(s && out.nconstvars == 3 &&
+         !strcmp(out.constvars[0].name, "a") && out.constvars[0].offset == 0 &&
+         out.constvars[0].size == 8 &&
+         !strcmp(out.constvars[1].name, "b") && out.constvars[1].offset == 8 &&
+         out.constvars[1].size == 3 &&
+         !strcmp(out.constvars[2].name, "c") && out.constvars[2].offset == 16 &&
+         out.constvars[2].size == 8 && out.const_bytes == 24 &&
+         out.nmodvars == 1,
+         "the .const objects have their offsets in the constant data, and the "
+         ".global object is not one of them", "n=%u", out.nconstvars);
+   s = build(ctx, ".extern .const .b8 e[];\n" KERNEL_K, &out, &diag);
+   check(s && out.nconstvars == 0, "an extern .const is no object", "");
+   ralloc_free(ctx);
+}
+
 static void
 test_use(void)
 {
@@ -232,6 +260,7 @@ run_moddata(void)
 {
    test_layout();
    test_layout_values();
+   test_const_vars();
    test_use();
    test_address();
    test_refused();

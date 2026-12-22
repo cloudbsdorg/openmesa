@@ -31,7 +31,7 @@
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
 _Static_assert(NVPTX_NAME_MAX == PTX_MODDATA_NAME_MAX, "one name limit");
-#define NVPTX_JSON_SCHEMA_VERSION 4
+#define NVPTX_JSON_SCHEMA_VERSION 5
 
 /*
  * NAK asks its user for where the graphics sample tables and the printf
@@ -50,6 +50,8 @@ struct module_data {
    unsigned nvars;
    uint64_t bytes;
    unsigned align;
+   struct ptx_nir_modvar *cvars; /* the .const objects, by offset */
+   unsigned ncvars;
 };
 
 /* One compiled kernel. */
@@ -196,6 +198,14 @@ write_json_module(FILE *f, const struct module_data *md)
               (unsigned long long)md->vars[i].size,
               md->vars[i].init ? "true" : "false");
    }
+   fprintf(f, "],\"const_vars\":[");
+   for (i = 0; i < md->ncvars; i++) {
+      fprintf(f, "%s{\"name\":", i ? "," : "");
+      json_string(f, md->cvars[i].name);
+      fprintf(f, ",\"offset\":%llu,\"size\":%llu}",
+              (unsigned long long)md->cvars[i].offset,
+              (unsigned long long)md->cvars[i].size);
+   }
    fprintf(f, "]},");
 }
 
@@ -213,12 +223,12 @@ write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk,
            "\"const_cbuf_index\":%d,\"max_const_bytes\":%d,"
            "\"moddata_offset\":%d,\"moddata_max_bytes\":%u,"
            "\"moddata_max_vars\":%u,\"moddata_max_align\":%u,"
-           "\"moddata_max_name\":%u},",
+           "\"moddata_max_name\":%u,\"moddata_max_init\":%u},",
            PTX_CBUF_INDEX, PTX_CBUF_NCTAID, PTX_CBUF_NTID, PTX_CBUF_PARAMS,
            PTX_CBUF_MAX_PARAM_BYTES, PTX_CBUF_CONST_INDEX,
            PTX_CBUF_CONST_MAX_BYTES, PTX_CBUF_MODDATA, PTX_MODDATA_MAX_BYTES,
            PTX_MODDATA_MAX_VARS, PTX_MODDATA_MAX_ALIGN,
-           PTX_MODDATA_NAME_MAX);
+           PTX_MODDATA_NAME_MAX, PTX_MODDATA_MAX_INIT_BYTES);
    write_json_module(f, md);
    fprintf(f, "\"kernels\":[");
    for (i = 0; i < nk; i++) {
@@ -247,7 +257,7 @@ write_image(FILE *f, const struct kernel *k, unsigned nk,
             const struct module_data *md)
 {
    unsigned i;
-   bool v2 = md->nvars != 0;
+   bool v2 = md->nvars != 0 || md->ncvars != 0;
 
    /*
     * Version 2 is an image with data: each entry line ends with the bytes of
@@ -275,6 +285,13 @@ write_image(FILE *f, const struct kernel *k, unsigned nk,
             fputc('\n', f);
          }
       }
+   }
+   if (md->ncvars) {
+      fprintf(f, "consts %u\n", md->ncvars);
+      for (i = 0; i < md->ncvars; i++)
+         fprintf(f, "cvar %s %llu %llu\n", md->cvars[i].name,
+                 (unsigned long long)md->cvars[i].offset,
+                 (unsigned long long)md->cvars[i].size);
    }
    for (i = 0; i < nk; i++) {
       fprintf(f, "entry %s %u %u %u %u", k[i].name, k[i].bin->code_size,
@@ -376,6 +393,13 @@ copy_module_data(void *ctx, const struct ptx_nir_out *out,
    md->nvars = out->nmodvars;
    md->bytes = out->module_bytes;
    md->align = out->module_align;
+   md->ncvars = out->nconstvars;
+   md->cvars = ralloc_array(ctx, struct ptx_nir_modvar,
+                            out->nconstvars ? out->nconstvars : 1);
+   for (i = 0; i < out->nconstvars; i++) {
+      md->cvars[i] = out->constvars[i];
+      md->cvars[i].name = ralloc_strdup(ctx, out->constvars[i].name);
+   }
    md->vars = ralloc_array(ctx, struct ptx_nir_modvar,
                            out->nmodvars ? out->nmodvars : 1);
    for (i = 0; i < out->nmodvars; i++) {
@@ -387,31 +411,67 @@ copy_module_data(void *ctx, const struct ptx_nir_out *out,
    }
 }
 
+/* Is an object of this kernel (y) the one of the first kernel (x), in the same
+ * place?  When not, the difference is written to why. */
+static bool
+same_place(const char *kind, const struct ptx_nir_modvar *x,
+           const struct ptx_nir_modvar *y, char *why, size_t n)
+{
+   if (!strcmp(x->name, y->name) && x->offset == y->offset &&
+       x->size == y->size)
+      return true;
+   snprintf(why, n, "the %s object %s is at offset %llu with %llu bytes and "
+            "the first kernel has %s at %llu with %llu", kind, y->name,
+            (unsigned long long)y->offset, (unsigned long long)y->size,
+            x->name, (unsigned long long)x->offset,
+            (unsigned long long)x->size);
+   return false;
+}
+
 /*
- * Does a build agree with the module data region the first kernel saw?  The
- * image describes one region, so a kernel that lays the .global objects out
- * another way is refused (an object declared inside one kernel, say).  The
- * first difference is named.
+ * Does a build agree with the module data the first kernel saw?  The image
+ * describes one region and one list of .const objects, so a kernel that lays
+ * them out another way is refused (an object declared inside one kernel, say).
+ * The first difference is named in why; true when there is none.
  */
-static const char *
-module_data_difference(const struct module_data *a,
-                       const struct ptx_nir_out *out)
+static bool
+module_data_agrees(const struct module_data *a, const struct ptx_nir_out *out,
+                   char *why, size_t n)
 {
    unsigned i;
 
-   if (a->nvars != out->nmodvars)
-      return "it has another number of .global objects";
-   if (a->bytes != out->module_bytes || a->align != out->module_align)
-      return "its region has another size or alignment";
+   if (a->nvars != out->nmodvars || a->ncvars != out->nconstvars) {
+      snprintf(why, n, "this kernel has %u .global and %u .const objects and "
+               "the first kernel has %u and %u", out->nmodvars,
+               out->nconstvars, a->nvars, a->ncvars);
+      return false;
+   }
+   if (a->bytes != out->module_bytes || a->align != out->module_align) {
+      snprintf(why, n, "its region is %llu bytes aligned %u and the first "
+               "kernel's is %llu aligned %u",
+               (unsigned long long)out->module_bytes, out->module_align,
+               (unsigned long long)a->bytes, a->align);
+      return false;
+   }
    for (i = 0; i < a->nvars; i++) {
       const struct ptx_nir_modvar *x = &a->vars[i], *y = &out->modvars[i];
 
-      if (strcmp(x->name, y->name) || x->offset != y->offset ||
-          x->size != y->size || !x->init != !y->init ||
-          (x->init && memcmp(x->init, y->init, x->size)))
-         return "an object of it differs in its name, place or values";
+      if (!same_place(".global", x, y, why, n))
+         return false;
+      if (!x->init != !y->init ||
+          (x->init && memcmp(x->init, y->init, x->size))) {
+         snprintf(why, n, "the .global object %s has other values than in "
+                  "the first kernel", y->name);
+         return false;
+      }
    }
-   return NULL;
+   for (i = 0; i < a->ncvars; i++) {
+      const struct ptx_nir_modvar *x = &a->cvars[i], *y = &out->constvars[i];
+
+      if (!same_place(".const", x, y, why, n))
+         return false;
+   }
+   return true;
 }
 
 /* Compile one kernel; 0, or the exit status of a refusal. */
@@ -420,7 +480,8 @@ compile_kernel(void *ctx, const struct ptx_module *m,
                const struct ptx_func *fn, const struct nak_compiler *nak,
                unsigned sm, struct kernel *k, const struct kernel *first)
 {
-   const char *differs;
+   /* room for the text and two names of the longest length */
+   char differs[2 * NVPTX_NAME_MAX + 256];
    struct ptx_diag diag;
    nir_shader *nir;
    void *kctx;
@@ -458,11 +519,11 @@ compile_kernel(void *ctx, const struct ptx_module *m,
          k->const_data = ralloc_memdup(ctx, nir->constant_data, out.const_bytes);
       }
       /* The module data region is kept once: the first kernel's. */
-      differs = first ? module_data_difference(&first->md, &out) : NULL;
-      if (differs) {
+      if (first && !module_data_agrees(&first->md, &out, differs,
+                                       sizeof(differs))) {
          ralloc_free(kctx);
-         return refuse("the kernel %s lays the .global objects of the module "
-                       "out differently from %s (%s): declare them at module "
+         return refuse("the kernel %s lays the objects of the module out "
+                       "differently from %s (%s): declare them at module "
                        "scope", fn->name, first->name, differs);
       }
       if (!first)
@@ -621,7 +682,7 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
 
    rc = compile_module(ctx, m, nak, sm, k, &nk);
    if (!rc) {
-      static const struct module_data none = { NULL, 0, 0, 1 };
+      static const struct module_data none = { .align = 1 };
       const struct module_data *md = nk ? &k[0].md : &none;
 
       if (json)

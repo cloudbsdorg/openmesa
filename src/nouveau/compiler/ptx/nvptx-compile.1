@@ -87,6 +87,8 @@ NVPTXIMG 2\en
 [ module <region_bytes> <region_align> <nvars>\en
   var <name> <offset> <size> <init_bytes>\en    (nvars of them)
   [<init_bytes bytes of values>\en]            (after a var with init_bytes > 0) ]
+[ consts <nconsts>\en
+  cvar <name> <offset> <size>\en               (nconsts of them) ]
 entry <name> <code_bytes> <gprs> <shared_bytes> <local_bytes> <const_bytes>\en
 <code_bytes bytes of code>\en
 <const_bytes bytes of constant data>\en
@@ -118,9 +120,26 @@ is 0 (the object holds zeros) or
 .Va size
 (its values follow, little endian).
 A name is unique and has no space.
+The values of the objects are at most 16 MiB in all.
 The launch allocates the region, writes the values, and puts its device
 address as a 64-bit value at offset 0x18 of constant buffer 0; the address of
 an object is that value plus its offset (ptx_launch.h).
+.Pp
+The block of
+.Li consts
+and
+.Li cvar
+lines is present only when the module has
+.Li .const
+objects.
+It lists each with its offset in the constant data (ascending, not
+overlapping, inside every entry's
+.Va const_bytes ;
+a name is unique and is not the name of a
+.Li .global
+object): the object is the bytes at its offset, so that a launch can write a
+.Li __constant__
+variable before the next launch.
 .Pp
 .Va const_bytes
 is the size of the constant data of the module, the values of its
@@ -149,12 +168,16 @@ With
 .Fl Fl json
 the answer is one JSON object with
 .Va schema_version
-(4),
+(5),
 .Va sm ,
 .Va abi ,
 .Va module_data
 (the bytes, the alignment and the objects of the module data region: name,
-offset, size and whether it has values)
+offset, size and whether it has values; and the
+.Va const_vars :
+name, offset and size of each
+.Li .const
+object)
 and
 .Va kernels .
 The
@@ -169,9 +192,10 @@ of at most
 .Va max_const_bytes )
 and the limits of the module data region
 .Va ( moddata_max_bytes , moddata_max_vars ,
-.Va moddata_max_align
+.Va moddata_max_align ,
+.Va moddata_max_name
 and
-.Va moddata_max_name ) .
+.Va moddata_max_init ) .
 An object of
 .Va module_data
 that has no bytes is never

@@ -187,6 +187,65 @@ test_const_zeros(void)
    ralloc_free(ctx);
 }
 
+/*
+ * The fixed-offset .const modules of the A3 package, run under the evaluator:
+ * the kernels read tab[1] and tab[0] (the .const noinit one is zero), so a wrong offset reads another value.
+ * The indexed variant (const_init.ptx) has the shape of "a .const table read
+ * at a run time index" above, which the evaluator can run and this one cannot
+ * (it reads a 32-bit parameter beyond the words the evaluator models); the
+ * .global modules cannot be run here at all (their data is device memory the
+ * evaluator has not got), and moddata.c checks their addressing.
+ */
+static char *
+read_fixture(void *ctx, const char *name)
+{
+   char path[128];
+   FILE *f;
+   char *text;
+   long n;
+
+   snprintf(path, sizeof(path), "moddata/%s", name);
+   f = fopen(path, "rb");
+   if (!f)
+      return NULL;
+   fseek(f, 0, SEEK_END);
+   n = ftell(f);
+   rewind(f);
+   text = ralloc_size(ctx, n + 1);
+   n = (long)fread(text, 1, n, f);
+   text[n] = '\0';
+   fclose(f);
+   return text;
+}
+
+static void
+test_a3_fixtures(void)
+{
+   static const struct {
+      const char *file;
+      uint64_t want;
+   } cases[] = {
+      { "direct_const_init.ptx", 2 },
+      { "direct_const_noinit.ptx", 0 },
+   };
+   void *ctx = ralloc_context(NULL);
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++) {
+      char *text = read_fixture(ctx, cases[i].file);
+
+      check(text != NULL, "the A3 fixture is there", "%s", cases[i].file);
+      if (!text)
+         continue;
+      /* the fixtures say sm_121; the builder takes the text as it is */
+      check(eval_case64(text, "k", cases[i].want, &shown, "A3 %s",
+                        cases[i].file),
+            "an A3 .const fixture reads the value its addressing names", "%s",
+            cases[i].file);
+   }
+   ralloc_free(ctx);
+}
+
 static void
 test_refused(void)
 {
@@ -225,6 +284,7 @@ run_constdata(void)
    test_const_generic();
    test_bytes();
    test_const_zeros();
+   test_a3_fixtures();
    test_local();
    test_refused();
 }

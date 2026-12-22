@@ -92,6 +92,37 @@ decl_space(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
 }
 
 /*
+ * The image names every .global and .const object once, so two functions may
+ * not both declare one of the name.  The names are a set (a scan of all of
+ * them for each new one would take the square of their number).
+ */
+static bool
+name_is_new(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line)
+{
+   /* one limit for the names of both spaces: the image holds one list */
+   if (strlen(decl->name) > PTX_MODDATA_NAME_MAX) {
+      ptx_nir_fail(ctx, line, "the name of the object %.40s... (%zu bytes) is "
+                   "longer than %u bytes: shorten it", decl->name,
+                   strlen(decl->name), PTX_MODDATA_NAME_MAX);
+      return false;
+   }
+   if (!ctx->modnames)
+      ctx->modnames = _mesa_string_hash_table_create(ctx->mem_ctx);
+   if (_mesa_hash_table_search(ctx->modnames, decl->name)) {
+      ptx_nir_fail(ctx, line, "the object %s is declared twice (the first at "
+                   "line %u): the image has one name space for the .global "
+                   "and .const objects of a module, so rename one of them, "
+                   "or declare it once at module scope if it is a .global "
+                   "object in two functions", decl->name,
+                   ptx_nir_declared_line(ctx, decl->name));
+      return false;
+   }
+   _mesa_hash_table_insert(ctx->modnames, ralloc_strdup(ctx->mem_ctx, decl->name),
+                           NULL);
+   return true;
+}
+
+/*
  * CloudBSD fork: a .global object takes its room in the module data region
  * (ptx_launch.h) and is listed for the image of the compiler, with its
  * values when it has any.
@@ -104,23 +135,8 @@ keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    struct ptx_nir_modvar *var;
    uint8_t *init = NULL;
 
-   if (strlen(decl->name) > PTX_MODDATA_NAME_MAX) {
-      ptx_nir_fail(ctx, line, "the name of the object %.40s... is longer than "
-                   "%u bytes: shorten it", decl->name, PTX_MODDATA_NAME_MAX);
+   if (!name_is_new(ctx, decl, line))
       return false;
-   }
-   /* the image names every object once: two functions may not both declare
-    * one of the name */
-   if (!ctx->modnames)
-      ctx->modnames = _mesa_string_hash_table_create(ctx->mem_ctx);
-   if (_mesa_hash_table_search(ctx->modnames, decl->name)) {
-      ptx_nir_fail(ctx, line, "the .global object %s is declared in two "
-                   "places: the image has one object of a name, so declare "
-                   "it once at module scope", decl->name);
-      return false;
-   }
-   _mesa_hash_table_insert(ctx->modnames, ralloc_strdup(ctx->mem_ctx, decl->name),
-                           NULL);
    if (ctx->nmodvars >= PTX_MODDATA_MAX_VARS) {
       ptx_nir_fail(ctx, line, "the module holds more than %u .global objects: "
                    "merge small ones into an array", PTX_MODDATA_MAX_VARS);
@@ -135,20 +151,34 @@ keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    /* checked before the room is taken: a size near 2^64 must not wrap */
    if (size > PTX_MODDATA_MAX_BYTES ||
        align64(ctx->region.used, align) + size > PTX_MODDATA_MAX_BYTES) {
-      ptx_nir_fail(ctx, line, "the .global object %s does not fit in the "
-                   "region: the .global objects of the module may take %u "
-                   "bytes in all (%llu are taken); make it smaller or keep "
-                   "its data in a .const object", decl->name,
-                   PTX_MODDATA_MAX_BYTES,
-                   (unsigned long long)ctx->region.used);
+      ptx_nir_fail(ctx, line, "the .global object %s of %llu bytes does not "
+                   "fit in the region: %llu bytes are taken before it, %u "
+                   "at most; make it smaller, or put read-only data of up "
+                   "to %u bytes in .const", decl->name,
+                   (unsigned long long)size,
+                   (unsigned long long)ctx->region.used,
+                   PTX_MODDATA_MAX_BYTES, PTX_CBUF_CONST_MAX_BYTES);
       return false;
    }
    sym->offset = take_room(&ctx->region, size, align);
    sym->in_region = true;
    ctx->region_align = MAX2(ctx->region_align, align);
 
-   /* an object of no bytes has no values to carry */
+   /* an object of no bytes has no values to carry; the values of the module
+    * are a table, and are the image's bytes */
    if (decl->has_init && size != 0) {
+      if (size > PTX_MODDATA_MAX_INIT_BYTES ||
+          ctx->init_bytes + size > PTX_MODDATA_MAX_INIT_BYTES) {
+         ptx_nir_fail(ctx, line, "the values of the .global object %s are "
+                      "%llu bytes and %llu are taken: the values of a module "
+                      "may take %u bytes in all; leave the object without "
+                      "values and write it from the host", decl->name,
+                      (unsigned long long)size,
+                      (unsigned long long)ctx->init_bytes,
+                      PTX_MODDATA_MAX_INIT_BYTES);
+         return false;
+      }
+      ctx->init_bytes += size;
       init = rzalloc_array(ctx->mem_ctx, uint8_t, size);
       if (!ptx_nir_encode_init(ctx, decl, line, init, size))
          return false;
@@ -162,6 +192,36 @@ keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    var->size = size;
    var->align = align;
    var->init = init;
+   return true;
+}
+
+/*
+ * CloudBSD fork: a .const object is listed with its offset in the constant
+ * data, by a name that is the name of no other object of the module.
+ */
+static bool
+keep_const_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                  unsigned line, const struct ptx_nir_symbol *sym,
+                  uint64_t size)
+{
+   struct ptx_nir_modvar *var;
+
+   /* The objects are at most the bytes of one constant buffer, and each has
+    * a byte at least (an array of no elements is refused), so they are never
+    * more than the image's limit of objects. */
+   _Static_assert(PTX_CBUF_CONST_MAX_BYTES <= PTX_MODDATA_MAX_VARS,
+                  "the .const objects fit the limit of the image's list");
+   if (!name_is_new(ctx, decl, line))
+      return false;
+
+   ctx->constvars = reralloc(ctx->mem_ctx, ctx->constvars,
+                             struct ptx_nir_modvar, ctx->nconstvars + 1);
+   var = &ctx->constvars[ctx->nconstvars++];
+   var->name = ralloc_strdup(ctx->mem_ctx, decl->name);
+   var->offset = sym->offset;
+   var->size = size;
+   var->align = 1;
+   var->init = NULL;
    return true;
 }
 
@@ -269,6 +329,11 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
       sym->offset = take_room(&ctx->arenas[space], size, align);
    }
    if (!sym->in_region && !keep_initializer(ctx, decl, line, sym, size, space))
+      return false;
+   /* a .const object of a function is the function's own: only those of the
+    * module are listed (and are the same in every kernel) */
+   if (space == PTX_NIR_CONST && !dynamic && scope == ctx->symbols &&
+       !keep_const_object(ctx, decl, line, sym, size))
       return false;
 
    _mesa_hash_table_insert(scope->symbols, decl->name, sym);
