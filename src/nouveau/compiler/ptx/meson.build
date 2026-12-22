@@ -54,6 +54,9 @@ libnvptx_nir = static_library(
   ),
   link_with : libnvptx,
   dependencies : [idep_nir, idep_mesautil],
+  # CloudBSD fork: a function of the builder that nothing calls is an error
+  # (the tree builds with -Wno-unused-function), so dead code cannot return.
+  c_args : ['-Wunused-function', '-Werror=unused-function'],
   include_directories : include_directories('.', 'frontend', 'middle'),
 )
 
