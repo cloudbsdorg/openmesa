@@ -109,9 +109,21 @@ dry_run(void *ctx, const struct ptx_module *m, unsigned sm, bool json)
    else
       dry_write_text(stdout, sm, list);
 
+   /*
+    * A write of the middle of a long report that failed (a full disk, a
+    * closed pipe) leaves the error flag of the stream set and the report cut
+    * short, while the last flush may succeed: both are asked.
+    */
    if (fflush(stdout) != 0) {
       fprintf(stderr, "nvptx-compile: cannot write the report: %s\n",
               strerror(errno));
+      return 1;
+   }
+   /* errno is not the cause here: the failing write was an earlier one. */
+   if (ferror(stdout)) {
+      fprintf(stderr, "nvptx-compile: cannot write the report: an earlier "
+              "write to the standard output failed (check the free space, or "
+              "that the reader of the pipe is still running)\n");
       return 1;
    }
 

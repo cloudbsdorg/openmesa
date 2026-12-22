@@ -70,6 +70,7 @@ nvptx_parse_test = executable(
     files('tests/parse/hand.c'),
     files('tests/parse/limits.c'),
     files('tests/parse/lists.c'),
+    files('tests/parse/ops.c'),
     files('tests/parse/ptx_parse_test.c'),
     files('tests/parse/roundtrip.c'),
     files('tests/parse/samples.c'),

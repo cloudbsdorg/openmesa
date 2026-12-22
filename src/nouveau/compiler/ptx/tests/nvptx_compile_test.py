@@ -794,6 +794,42 @@ rc, out, err = run(["--sm", "120"], NOSPACE)
 check(rc == 1 and "does not name the state space" in err,
       "a build refuses the form the dry run reported as lowered", err)
 
+# The refused module: the report says the form has no lowering, and a build of
+# the same module refuses that form by name.
+UNLOWERED = HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n"
+rc, out, err = run(["--sm", "120", "--dry"], UNLOWERED)
+foo_lines = [l for l in out.decode(errors="replace").splitlines()
+             if l.startswith("foo.bar ")]
+check(rc == 0 and len(foo_lines) == 1 and
+      foo_lines[0].endswith("the opcode has no NIR lowering"),
+      "the dry run reports the form of a refused module as unlowered", foo_lines)
+rc, out, err = run(["--sm", "120"], UNLOWERED)
+check(rc == 1 and "the instruction foo is not supported yet" in err,
+      "a build refuses the form the dry run reported as unlowered", err)
+
+# The refuse path of the dry run: input that does not parse is refused with the
+# line and column, as a build is, and the report is not started.
+rc, out, err = run(["--sm", "120", "--dry"], ".version 9.0\n.target sm_120\n.visible .entry k( {\n")
+check(rc == 1 and out == b"" and err.startswith("nvptx-compile: ") and
+      err.split(": ", 1)[1].count(":") >= 2,
+      "a dry run of input that does not parse is refused with its line", err)
+
+# A report that cannot be written: the early writes of a long report fail on a
+# full device, and the last flush has nothing left to write.  The tool must
+# still say so and exit with an error.
+LONG_REPORT = HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n" + "".join(
+    "\top%d.u32 %%r1;\n" % i for i in range(800)) + "\tret;\n}\n"
+if os.path.exists("/dev/full"):
+    with open("/dev/full", "wb") as full:
+        p = subprocess.run([helper, "--sm", "120", "--dry"],
+                           input=LONG_REPORT.encode(), stdout=full,
+                           stderr=subprocess.PIPE)
+    check(p.returncode == 1 and b"cannot write the report" in p.stderr,
+          "a dry run whose report cannot be written exits with an error",
+          (p.returncode, p.stderr[:200]))
+else:
+    print("skip: this host has no /dev/full: the report write failure is not run")
+
 # The forms clang emits for llama.cpp's kernels reach the dry run (step 4 of
 # #2433).  mma.sync carries nine modifiers: more than the parser took before.
 MMA = (HEADER + ".visible .entry k()\n{\n\t.reg .f32 %f<9>;\n"

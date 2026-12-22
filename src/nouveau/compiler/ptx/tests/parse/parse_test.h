@@ -102,6 +102,9 @@ void
 run_forms(void);
 
 void
+run_ops(void);
+
+void
 run_hand(void);
 
 void

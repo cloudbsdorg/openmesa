@@ -15,8 +15,10 @@
 
 #include "ptx.h"
 
+#include "util/hash_table.h"
 #include "util/ralloc.h"
 
+#include <stdint.h>
 #include <string.h>
 
 /* The name of a form: the opcode and its modifiers, joined with a dot. */
@@ -45,36 +47,55 @@ form_name(void *ctx, const struct ptx_insn *insn)
    return name;
 }
 
+/*
+ * The list being built.  The forms are found by name in a hash table (the
+ * value is the index of the form plus one, as the array moves when it grows)
+ * and the array grows by doubling, so a module of N distinct forms costs N
+ * lookups and log N copies, not N*N/2 compares and N copies.
+ */
+struct collector {
+   void *mem_ctx;
+   struct ptx_op_list *list;
+   unsigned capacity;          /* the forms the array has room for */
+   struct hash_table *by_name; /* name -> index + 1 */
+};
+
+/* The first size of the array of forms. */
+#define PTX_OPS_FIRST_CAPACITY 16
+
 /* The form of an instruction, added to the list when it is a new one. */
 static void
-add_form(void *ctx, struct ptx_op_list *list, const struct ptx_insn *insn)
+add_form(struct collector *c, const struct ptx_insn *insn)
 {
+   struct ptx_op_list *list = c->list;
    struct ptx_op_form *form;
-   char *name;
-   unsigned i;
+   struct hash_entry *entry;
+   char *name = form_name(c->mem_ctx, insn);
 
-   name = form_name(ctx, insn);
-
-   for (i = 0; i < list->nforms; i++) {
-      if (!strcmp(list->forms[i].name, name)) {
-         list->forms[i].count++;
-         ralloc_free(name);
-         return;
-      }
+   entry = _mesa_hash_table_search(c->by_name, name);
+   if (entry) {
+      list->forms[(uintptr_t)entry->data - 1].count++;
+      ralloc_free(name);
+      return;
    }
 
-   list->forms = reralloc(ctx, list->forms, struct ptx_op_form,
-                          list->nforms + 1);
+   if (list->nforms == c->capacity) {
+      c->capacity = c->capacity ? c->capacity * 2 : PTX_OPS_FIRST_CAPACITY;
+      list->forms = reralloc(c->mem_ctx, list->forms, struct ptx_op_form,
+                             c->capacity);
+   }
    form = &list->forms[list->nforms++];
    form->name = name;
    form->opcode = insn->opcode;
    form->count = 1;
    form->first_line = insn->line;
+   _mesa_hash_table_insert(c->by_name, name,
+                           (void *)(uintptr_t)list->nforms);
 }
 
 /* The statements of a body, and the bodies nested in them. */
 static void
-collect_stmts(void *ctx, struct ptx_op_list *list, const struct ptx_stmt *stmts,
+collect_stmts(struct collector *c, const struct ptx_stmt *stmts,
               unsigned nstmts)
 {
    unsigned i;
@@ -84,10 +105,10 @@ collect_stmts(void *ctx, struct ptx_op_list *list, const struct ptx_stmt *stmts,
 
       switch (stmt->kind) {
       case PTX_STMT_INSN:
-         add_form(ctx, list, &stmt->u.insn);
+         add_form(c, &stmt->u.insn);
          break;
       case PTX_STMT_SCOPE:
-         collect_stmts(ctx, list, stmt->u.scope.stmts, stmt->u.scope.nstmts);
+         collect_stmts(c, stmt->u.scope.stmts, stmt->u.scope.nstmts);
          break;
       case PTX_STMT_LABEL:
       case PTX_STMT_DECL:
@@ -100,10 +121,12 @@ struct ptx_op_list *
 ptx_ops_collect(void *mem_ctx, const struct ptx_module *m)
 {
    struct ptx_op_list *list = rzalloc(mem_ctx, struct ptx_op_list);
+   struct collector c = { .mem_ctx = mem_ctx, .list = list };
    unsigned i;
 
+   c.by_name = _mesa_string_hash_table_create(mem_ctx);
    for (i = 0; i < m->nfuncs; i++)
-      collect_stmts(mem_ctx, list, m->funcs[i].stmts, m->funcs[i].nstmts);
+      collect_stmts(&c, m->funcs[i].stmts, m->funcs[i].nstmts);
 
    return list;
 }
