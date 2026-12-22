@@ -213,9 +213,10 @@ The builder turns the tree of a module into NIR.  The model:
   `mov.b32 {d0, d1}, s` unpacks `s` into `d0` (the low half) and `d1`, and
   `mov.b32 d, {s0, s1}` packs the two into `d`; `mov.b32` takes two
   16-bit elements, and `mov.b64` two 32-bit elements or four 16-bit ones.
-  The register on the other side has the width of the type.  The sink `_` is a destination element whose value is
-  discarded: `mov.b32 {_, %rs1}, %r1` reads the high half of a half2.  The
-  vector-qualified `mov.v2` and `mov.v4` are refused;
+  The register on the other side has the width of the type.  The sink `_`
+  is a destination element whose value is discarded: `mov.b32 {_, %rs1}, %r1`
+  reads the high half of a half2.  The vector-qualified `mov.v2` and
+  `mov.v4` are refused;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is

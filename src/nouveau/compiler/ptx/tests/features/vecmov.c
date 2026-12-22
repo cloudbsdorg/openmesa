@@ -84,8 +84,14 @@ test_vecmov_values(void)
                "mov.b64 %rd3, {%rs4, %rs3, %rs2, %rs1};",
                "\tst.global.b64 [%rd1], %rd3;\n", 0x7788556633441122ull,
                &shown, &bad);
+   /* Every 16-bit register keeps its value: a sink is no register. */
    vecmov_case("a vector of sinks only writes nothing",
-               "\tmov.b32 %r2, 5;\n", "mov.b32 {_, _}, %r1;", st32, 5,
+               "\tmov.b32 %r1, 0xaabbccdd;\n\tmov.b16 %rs1, 0x1111;\n"
+               "\tmov.b16 %rs2, 0x2222;\n\tmov.b16 %rs3, 0x3333;\n"
+               "\tmov.b16 %rs4, 0x4444;\n",
+               "mov.b32 {_, _}, %r1;",
+               "\tmov.b64 %rd3, {%rs1, %rs2, %rs3, %rs4};\n"
+               "\tst.global.b64 [%rd1], %rd3;\n", 0x4444333322221111ull,
                &shown, &bad);
 
    check(bad == 0, "mov of a vector: the values", "%u wrong", bad);
@@ -97,11 +103,15 @@ test_vecmov_refusals(void)
    refused_insn("a vector of five elements", "mov.b64 {_, _, _, _, _}, %q1;",
                 "too many elements in a vector");
    refused_insn("a vector of one element", "mov.b32 {%r1}, %r2;",
-                "a vector of 1 elements: mov.b32 takes 2 elements of 16 bits");
+                "a 1-element vector: mov.b32 takes 2 elements of 16 bits");
    refused_insn("four elements of a b32", "mov.b32 {_, _, _, _}, %r1;",
-                "a vector of 4 elements: mov.b32 takes 2 elements of 16 bits");
+                "a 4-element vector: mov.b32 takes 2 elements of 16 bits");
    refused_insn("three elements of a b64", "mov.b64 {%r1, %r2, %r3}, %q1;",
-                "mov.b64 takes 2 elements of 32 bits or 4 of 16 bits");
+                "mov.b64 takes 2 elements of 32 bits or 4 elements of 16 bits");
+   refused("a vector of a 16-bit type",
+           ".visible .entry k()\n{\n\t.reg .b16 %rs<4>;\n"
+           "\tmov.b16 {%rs1, %rs2}, %rs3;\n\tret;\n}\n", "k",
+           "the vector form of mov takes .b32 or .b64, not 16 bits");
    refused_insn("a b128 vector", "mov.b128 {%q1, %q2}, %q3;",
                 "does not name the type of its operands");
    refused_insn("the v2 qualifier", "mov.v2.b32 {%r1, %r2}, %r3;",
@@ -112,14 +122,15 @@ test_vecmov_refusals(void)
                 "mov.b32 {%r1, %r2}, %r3;", "use a register of 16 bits");
    refused_insn("a pack into a register of the wrong width",
                 "mov.b32 %q1, {%f1, %f2};", "the register %q1 holds 64 bits: "
-                "mov.b32 moves 32 bits");
+                "mov.b32 moves 32 bits; use a register of 32 bits");
    refused_insn("an unpack from a register of the wrong width",
                 "mov.b32 {%f1, %f2}, %q1;", "the register %q1 holds 64 bits: "
-                "mov.b32 moves 32 bits");
+                "mov.b32 moves 32 bits; use a register of 32 bits");
    refused_insn("an immediate element of a pack", "mov.b64 %q1, {1, 2};",
                 "is not a declared register");
    refused_insn("a sink in a pack", "mov.b64 %q1, {_, %r1};",
-                "the sink _ is only for the destination vector of an unpack");
+                "the sink _ is only for the destination vector of an unpack: a "
+                "pack reads registers; name a register of 32 bits");
    refused_insn("an immediate source of an unpack", "mov.b64 {%r1, %r2}, 5;",
                 "needs a register on the other side");
    refused_insn("a vector on both sides", "mov.b64 {%r1, %r2}, {%r3, %r4};",
