@@ -326,6 +326,10 @@ ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod);
 /* The first target of the thread block cluster (the PTX ISA: sm_90). */
 #define PTX_NIR_SM_CLUSTER 90
 
+/* The pair "d|p" of the destination, when there is one, names two registers. */
+bool
+ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 /* A feature of the ISA that needs a target of at least sm_MIN_SM. */
 bool
 ptx_nir_require_sm(struct ptx_nir_ctx *ctx, unsigned line, unsigned min_sm,

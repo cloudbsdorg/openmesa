@@ -46,6 +46,7 @@ main(void)
    run_absval();
    run_unordered();
    run_bf16();
+   run_match();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

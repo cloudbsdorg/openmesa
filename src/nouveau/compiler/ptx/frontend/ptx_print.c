@@ -49,6 +49,8 @@ print_operand(FILE *f, const struct ptx_operand *op)
       if (op->neg)
          fputc('!', f);
       fprintf(f, "%s", op->name ? op->name : "");
+      if (op->name2)
+         fprintf(f, "|%s", op->name2);
       break;
 
    case PTX_OPERAND_IMM_INT:
@@ -106,6 +108,8 @@ print_operand(FILE *f, const struct ptx_operand *op)
 
    case PTX_OPERAND_SINK:
       fputs("_", f);
+      if (op->name2)
+         fprintf(f, "|%s", op->name2);
       break;
 
    case PTX_OPERAND_LIST:

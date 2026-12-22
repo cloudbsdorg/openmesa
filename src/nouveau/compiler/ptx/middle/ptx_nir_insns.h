@@ -93,4 +93,8 @@ ptx_nir_f32_to_bf16(nir_builder *b, nir_def *f32);
 nir_def *
 ptx_nir_f64_to_bf16(nir_builder *b, nir_def *f64);
 
+/* match.any.sync and match.all.sync (match.c). */
+bool
+ptx_nir_lower_match(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 #endif

@@ -212,6 +212,21 @@ ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod)
    return false;
 }
 
+bool
+ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const struct ptx_operand *dst = &insn->operands[0];
+
+   if (dst->name2 && !strcmp(dst->name, dst->name2)) {
+      ptx_nir_fail(ctx, insn->line, "the pair %s|%s names one register twice: "
+                            "the two destinations are two registers",
+                   dst->name, dst->name2);
+      return false;
+   }
+
+   return true;
+}
+
 /*
  * Does the module target an architecture that has the feature?  The PTX ISA
  * names the first target of each feature ("requires sm_90 or higher"); the

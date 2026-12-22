@@ -158,6 +158,7 @@ enum ptx_operand_kind {
 struct ptx_operand {
    enum ptx_operand_kind kind;
    const char *name;
+   const char *name2;         /* the second register of "d|p" (CloudBSD fork) */
    int64_t imm;
    uint64_t imm_bits;
    bool imm_unsigned;

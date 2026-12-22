@@ -63,6 +63,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
 | `middle/atomic.c` | atom and red |
+| `middle/match.c` | match.any.sync and match.all.sync |
 | `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |
 | `middle/body.c` | the body of a function: declarations, labels and statements |
 | `middle/call.c` | the inlining of a call |
@@ -237,6 +238,13 @@ The builder turns the tree of a module into NIR.  The model:
 - the unordered comparisons of `setp` (`equ`, `neu`, `ltu`, `leu`, `gtu`,
   `geu`) are true when an operand is a NaN, and `num` and `nan` test the
   operands for one; they are forms of the floats, and an integer is refused;
+- `match.any.sync.{b32,b64} d, a, mask` is the mask of the threads of the
+  member mask that hold the value of `a` (NAK's `MATCH.ANY`), and
+  `match.all.sync.{b32,b64} d|p, a, mask` gives `p` when every thread of the
+  member mask holds the same value and then `d` is the member mask, else 0.
+  The pair `d|p` is an operand of its own (a register and the predicate it
+  comes with); `setp.cmp.type p|q, a, b` writes the complement of the
+  comparison to `q`.  Any other instruction refuses a pair;
 - `fma` takes `.f32` and `.f64` and, as the ISA says, needs a rounding mode:
   `.rn` builds one fused `ffma`, marked exact so that no pass splits it into
   a multiply and an add.  `.rz`, `.rm` and `.rp` are refused (NIR has no

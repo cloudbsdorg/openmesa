@@ -194,6 +194,18 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!r)
       return false;
 
+   /*
+    * CloudBSD fork: setp p|q gives p the result and q its complement (PTX
+    * ISA, setp: q = !(a cmp b), a NaN making p false and q true).
+    */
+   if (!ptx_nir_check_pair(ctx, insn))
+      return false;
+   if (insn->operands[0].name2 &&
+       !ptx_nir_store_to_reg(ctx, insn->operands[0].name2,
+                             nir_b2i32(&ctx->b, nir_inot(&ctx->b, r)),
+                             insn->line))
+      return false;
+
    /* A predicate is a 32-bit register that holds 0 or 1. */
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, nir_b2i32(&ctx->b, r),
                         insn->line);

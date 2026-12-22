@@ -141,6 +141,7 @@ static const struct {
    { { "trap", "brkpt" }, lower_trap },
    { { "mapa" }, ptx_nir_lower_mapa },
    { { "getctarank" }, ptx_nir_lower_getctarank },
+   { { "match" }, ptx_nir_lower_match },
 };
 
 /* The instruction of a statement, without its guard. */

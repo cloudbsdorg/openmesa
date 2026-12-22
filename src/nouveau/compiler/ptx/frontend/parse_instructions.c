@@ -270,7 +270,29 @@ ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
       op->name = ralloc_strdup(p->ctx, t->text);
       if (!op->name)
          return ptx_oom(p);
-      return ptx_next(p);
+      if (!ptx_next(p))
+         return false;
+      /*
+       * CloudBSD fork: "d|p", the pair of destinations of setp and of
+       * match.all: a register (or the sink) and the predicate it comes with.
+       */
+      if (!in_vector && (op->kind == PTX_OPERAND_REG ||
+                         op->kind == PTX_OPERAND_SINK) &&
+          ptx_is_punct(p, "|")) {
+         if (!ptx_next(p))
+            return false;
+         if (p->tok.kind == PTX_TOKEN_IDENT && ptx_is_sreg(p->tok.text))
+            return ptx_error(p, &p->tok, "expected a destination register "
+                             "after '|', not the special register %s",
+                             p->tok.text);
+         if (p->tok.kind != PTX_TOKEN_IDENT || p->tok.text[0] != '%')
+            return ptx_error(p, &p->tok, "expected a register after '|'");
+         op->name2 = ralloc_strdup(p->ctx, p->tok.text);
+         if (!op->name2)
+            return ptx_oom(p);
+         return ptx_next(p);
+      }
+      return true;
 
    case PTX_TOKEN_INT:
       if (!ptx_set_int_operand(p, op, t, false))

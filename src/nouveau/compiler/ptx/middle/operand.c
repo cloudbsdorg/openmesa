@@ -286,6 +286,13 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
    case PTX_OPERAND_REG: {
       struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, op->name);
 
+      if (op->name2) {
+         ptx_nir_fail(ctx, line, "the pair %s|%s is for the destination of an "
+                               "instruction, not a source", op->name,
+                      op->name2);
+         return NULL;
+      }
+
       if (!reg) {
          ptx_nir_fail(ctx, line, "the register %s is not declared", op->name);
          return NULL;
@@ -552,6 +559,19 @@ ptx_nir_check_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    "the instruction %s takes %u operand%s, not %u",
                    insn->opcode, noperands, noperands == 1 ? "" : "s",
                    insn->noperands);
+      return false;
+   }
+
+   /*
+    * CloudBSD fork: "d|p" is a pair of destinations; only setp and match
+    * have one here.
+    */
+   if (insn->noperands && insn->operands[0].name2 &&
+       strcmp(insn->opcode, "setp") && strcmp(insn->opcode, "match")) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s has one destination: "
+                            "the pair %s|%s is not a form of it",
+                   insn->opcode, insn->operands[0].name,
+                   insn->operands[0].name2);
       return false;
    }
 
