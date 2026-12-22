@@ -70,6 +70,20 @@ struct ptx_nir_reg {
     * address set it.
     */
    enum ptx_nir_space space;
+
+   /*
+    * CloudBSD fork: what the tracking of the space may trust.  The builder
+    * lowers in the order of the text, and a join (a label, or a guarded
+    * write) or a branch back can bring another value than the last one it
+    * lowered.  spaces_set is the mask of the known spaces the register was
+    * given; spaces_read is the mask of the ones an access read through it
+    * after a label (a branch back may bring another one to that read);
+    * ambiguous says that two known spaces were given across a join, and the
+    * register then names no space.
+    */
+   unsigned spaces_set;
+   unsigned spaces_read;
+   bool ambiguous;
 };
 
 /* One object of the module: a shared or a local array. */
@@ -92,6 +106,8 @@ struct ptx_nir_spill {
    uint64_t offset;
    unsigned bytes;   /* the width of the value stored */
    enum ptx_nir_space space; /* the space the value names, or NSPACES */
+   unsigned read;    /* the mask of the spaces read after a label */
+   bool ambiguous;   /* two known spaces were stored across a join */
 };
 
 /*
@@ -184,6 +200,14 @@ struct ptx_nir_ctx {
     * its effects run on some paths only.
     */
    bool guarded;
+
+   /*
+    * CloudBSD fork: the labels lowered so far (a join, and the target of a
+    * branch back, for the tracking of the spaces of addresses) and the line
+    * of the instruction being lowered (for the diagnostics of that tracking).
+    */
+   unsigned nlabels;
+   unsigned line;
 
    /*
     * CloudBSD fork: calls are inlined.  The kernel that is built, the module

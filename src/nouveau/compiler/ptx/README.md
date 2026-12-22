@@ -178,12 +178,16 @@ The builder turns the tree of a module into NIR.  The model:
     was stored with.  The builder assumes that stores through different bases
     of the stack do not overlap, which is what a compiler's stack layout does;
     a hand-written kernel that overlapped them could read a stale space;
-  - the tracking is straight-line: a register written on more than one path may
-    carry the space of the last path the builder lowered, and a pointer spilled
-    before a loop whose base changes inside it may keep a stale space.  A
-    compiler's PTX does neither.  Merging the state at a join and a loop header
-    (a space only where every incoming path agrees) is owed; it is a known
-    limit of this slice;
+  - the builder lowers in the order of the text, so it does not merge the state
+    at a join: a register that is given two different spaces where a label has
+    been lowered, or by a guarded instruction, names no space and a generic
+    access through it is refused; a space that an access read after a label
+    (a loop) and that a later write changes is refused at that write, and so is
+    a spill slot read back in a loop that is then stored with another space or
+    whose base register changes.  One register for each space always works,
+    and so does the straight line.  What is not caught: an ordinary write that
+    clears the space (a register that holds an address of one space on one
+    path and a computed value on another), which is read as unknown after it;
   - an address whose space is not known is refused;
   - a load may name a type smaller than the register it writes (the value is
     extended, with sign extension for a signed type and zero extension for an

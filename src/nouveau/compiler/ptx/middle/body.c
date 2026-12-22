@@ -43,6 +43,9 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->ty = ty;
       reg->type = decl->type;
       reg->space = PTX_NIR_NSPACES;
+      reg->spaces_set = 0;
+      reg->spaces_read = 0;
+      reg->ambiguous = false;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -185,6 +188,9 @@ lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
 
       if (stmt->kind == PTX_STMT_LABEL) {
          nir_block *label = ptx_nir_find_label(ctx, stmt->u.label.name);
+
+         /* A join: what was tracked before it is not all the paths to it. */
+         ctx->nlabels++;
 
          if (ctx->block) {
             /* The block that ends here falls into the label. */

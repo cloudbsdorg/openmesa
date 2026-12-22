@@ -445,7 +445,16 @@ ptx_nir_operand_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *op)
    if (op->kind == PTX_OPERAND_REG) {
       struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, op->name);
 
-      return reg ? reg->space : PTX_NIR_NSPACES;
+      if (!reg || reg->ambiguous)
+         return PTX_NIR_NSPACES;
+      /*
+       * After a label a branch back may bring the register another space
+       * than the one it has now: the read is remembered, and a later write
+       * of another space refuses the module (ptx_nir_set_reg_space).
+       */
+      if (reg->space != PTX_NIR_NSPACES && ctx->nlabels)
+         reg->spaces_read |= 1u << reg->space;
+      return reg->space;
    }
 
    if (op->kind == PTX_OPERAND_SYMBOL) {
@@ -463,9 +472,37 @@ ptx_nir_set_reg_space(struct ptx_nir_ctx *ctx, const char *name,
                       enum ptx_nir_space space)
 {
    struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, name);
+   unsigned others;
 
-   if (reg)
+   if (!reg)
+      return;
+
+   if (space == PTX_NIR_NSPACES) {
       reg->space = space;
+      return;
+   }
+
+   /*
+    * The tracking is the last write in the order of the text.  Where two
+    * known spaces are given to one register and a join can mix them (a label
+    * was lowered, or the write is guarded) a later read may see either: the
+    * register names no space from here on.  A space that was read after a
+    * label cannot be changed at all, as a branch back reaches that read with
+    * the new value: the module is refused.
+    */
+   others = (reg->spaces_set | reg->spaces_read) & ~(1u << space);
+   if (others && (ctx->nlabels || ctx->guarded)) {
+      if (reg->spaces_read & ~(1u << space)) {
+         ptx_nir_fail(ctx, ctx->line, "the register %s is read as an address "
+                      "of one state space and written here with another, "
+                      "where a branch back reaches the read: use one "
+                      "register for each state space", name);
+         return;
+      }
+      reg->ambiguous = true;
+   }
+   reg->spaces_set |= 1u << space;
+   reg->space = space;
 }
 
 /* Widen a value to the given width. */

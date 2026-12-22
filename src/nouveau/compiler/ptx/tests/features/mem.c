@@ -366,6 +366,85 @@ test_store_truncates(void)
            "the instruction st writes f32 from the register %rd2 of type b64");
 }
 
+/*
+ * The prologue of the cases of the joins: a predicate, a shared object, and a
+ * global address in %rd2 for the paths to take or to change.
+ */
+#define JHEAD HEAD                                                           \
+              "\t.reg .pred %p<2>;\n\t.shared .align 4 .b32 sm[4];\n"        \
+              "\tmov.u32 %r1, %tid.x;\n\tsetp.eq.u32 %p1, %r1, 0;\n"
+
+/*
+ * The tracking of the space of an address is in the order of the text: a
+ * register that two paths give two spaces to, or a loop that gives it another
+ * one than the read before it saw, must not be read as the last one lowered.
+ */
+static void
+test_space_joins(void)
+{
+   void *ctx = ralloc_context(NULL);
+
+   refused("a register given two spaces on two paths names no space",
+           JHEAD
+           "\t@%p1 bra $Lshared;\n\tcvta.to.global.u64 %rd2, %rd1;\n"
+           "\tbra $Ljoin;\n$Lshared:\n\tmov.u64 %rd3, sm;\n"
+           "\tcvta.shared.u64 %rd2, %rd3;\n$Ljoin:\n"
+           "\tld.b32 %r2, [%rd2];\n\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n",
+           "k", "holds addresses of different state spaces on the paths that "
+           "join here");
+   refused("a guarded write of another space names no space",
+           JHEAD
+           "\tcvta.to.global.u64 %rd2, %rd1;\n\tmov.u64 %rd3, sm;\n"
+           "\t@%p1 cvta.shared.u64 %rd2, %rd3;\n"
+           "\tld.b32 %r2, [%rd2];\n\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n",
+           "k", "holds addresses of different state spaces on the paths that "
+           "join here");
+   refused("a loop that writes another space than the read before it saw",
+           JHEAD
+           "\tcvta.to.global.u64 %rd2, %rd1;\n$Lloop:\n"
+           "\tld.b32 %r2, [%rd2];\n\tmov.u64 %rd3, sm;\n"
+           "\tcvta.shared.u64 %rd2, %rd3;\n\t@%p1 bra $Lloop;\n"
+           "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n",
+           "k", "is read as an address of one state space and written here "
+           "with another");
+   refused("a loop that stores another space into the slot it read back",
+           JHEAD
+           "\t.local .align 8 .b8 stk[16];\n\tcvta.to.global.u64 %rd2, %rd1;\n"
+           "\tst.local.u64 [stk], %rd2;\n$Lloop:\n"
+           "\tld.local.u64 %rd5, [stk];\n\tld.b32 %r2, [%rd5];\n"
+           "\tmov.u64 %rd3, sm;\n\tcvta.shared.u64 %rd6, %rd3;\n"
+           "\tst.local.u64 [stk], %rd6;\n\t@%p1 bra $Lloop;\n"
+           "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n",
+           "k", "was read back from a spill slot in a loop");
+   refused("a loop that changes the base of a spilled pointer it read back",
+           JHEAD
+           "\t.local .align 8 .b8 stk[32];\n\tmov.u64 %rd7, stk;\n"
+           "\tcvta.local.u64 %rd4, %rd7;\n\tcvta.to.global.u64 %rd2, %rd1;\n"
+           "\tst.local.u64 [%rd4], %rd2;\n$Lloop:\n"
+           "\tld.local.u64 %rd5, [%rd4];\n\tld.b32 %r2, [%rd5];\n"
+           "\tadd.u64 %rd4, %rd4, 8;\n\t@%p1 bra $Lloop;\n"
+           "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n",
+           "k", "is read back in a loop, and the base of that address changes");
+
+   /* What the tracking keeps: the straight line, and a loop that agrees. */
+   check_space(ctx, "one register may hold two spaces one after the other "
+               "without a label",
+               JHEAD
+               "\tcvta.to.global.u64 %rd2, %rd1;\n\tld.b32 %r2, [%rd2];\n"
+               "\tmov.u64 %rd3, sm;\n\tcvta.shared.u64 %rd2, %rd3;\n"
+               "\tst.b32 [%rd2], %r2;\n\tst.global.b32 [%rd1], %r2;\n"
+               "\tret;\n}\n",
+               nir_intrinsic_load_global, 1, nir_intrinsic_store_shared, 1);
+   check_space(ctx, "a loop that writes the space it read keeps the space",
+               JHEAD
+               "\tcvta.to.global.u64 %rd2, %rd1;\n$Lloop:\n"
+               "\tld.b32 %r2, [%rd2];\n\tadd.u64 %rd2, %rd2, 4;\n"
+               "\t@%p1 bra $Lloop;\n\tst.global.b32 [%rd1], %r2;\n"
+               "\tret;\n}\n",
+               nir_intrinsic_load_global, 1, nir_intrinsic_store_global, 1);
+   ralloc_free(ctx);
+}
+
 void
 run_mem(void)
 {
@@ -381,4 +460,5 @@ run_mem(void)
    test_load_extends();
    test_store_truncates();
    test_unknown_refused();
+   test_space_joins();
 }

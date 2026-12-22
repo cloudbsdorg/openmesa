@@ -377,6 +377,7 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 bool
 ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
+   ctx->line = insn->line;
    if (insn->guard)
       return lower_guarded(ctx, insn);
 

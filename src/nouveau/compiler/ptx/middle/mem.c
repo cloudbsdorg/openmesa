@@ -71,8 +71,20 @@ ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base)
    unsigned i, n = 0;
 
    for (i = 0; i < ctx->nspills; i++) {
-      if (ctx->spills[i].base == base)
+      if (ctx->spills[i].base == base) {
+         /*
+          * A pointer that was read back after a label, through a base that
+          * now changes: a branch back reads the slot of the new base with the
+          * space of this one.  The module is refused.
+          */
+         if (ctx->spills[i].read && !ctx->failed)
+            ptx_nir_fail(ctx, ctx->line, "a pointer spilled through an "
+                         "address is read back in a loop, and the base of "
+                         "that address changes here: the state space of the "
+                         "pointer read is not known; spill it through an "
+                         "address that does not change");
          continue;
+      }
       ctx->spills[n++] = ctx->spills[i];
    }
    ctx->nspills = n;
@@ -99,15 +111,37 @@ spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
    if (!base)
       return;
 
+   struct ptx_nir_spill kept = { 0 };
+
    for (i = 0; i < ctx->nspills; i++) {
       const struct ptx_nir_spill *s = &ctx->spills[i];
 
       if (s->base == base &&
-          s->offset < offset + bytes && offset < s->offset + s->bytes)
+          s->offset < offset + bytes && offset < s->offset + s->bytes) {
+         if (s->offset == offset && s->bytes == bytes)
+            kept = *s;
          continue;
+      }
       ctx->spills[n++] = *s;
    }
    ctx->nspills = n;
+
+   /*
+    * The slot held a pointer of another known space: after a label (or in a
+    * guarded store) a later read may see either.  A read of the old one after
+    * a label refuses the module, as for a register.
+    */
+   if (space != PTX_NIR_NSPACES && kept.space != PTX_NIR_NSPACES &&
+       space != kept.space && (ctx->nlabels || ctx->guarded)) {
+      if (kept.read & ~(1u << space)) {
+         ptx_nir_fail(ctx, ctx->line, "a pointer of one state space was read "
+                      "back from a spill slot in a loop and a pointer of "
+                      "another is stored there: use one slot for each state "
+                      "space");
+         return;
+      }
+      kept.ambiguous = true;
+   }
 
    ctx->spills = reralloc(ctx->mem_ctx, ctx->spills, struct ptx_nir_spill,
                           ctx->nspills + 1);
@@ -116,6 +150,8 @@ spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
       .offset = offset,
       .bytes = bytes,
       .space = space,
+      .read = kept.read,
+      .ambiguous = kept.ambiguous,
    };
 }
 
@@ -130,10 +166,15 @@ spill_lookup(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
       return PTX_NIR_NSPACES;
 
    for (i = 0; i < ctx->nspills; i++) {
-      const struct ptx_nir_spill *s = &ctx->spills[i];
+      struct ptx_nir_spill *s = &ctx->spills[i];
 
-      if (s->base == base && s->bytes == bytes && s->offset == offset)
+      if (s->base == base && s->bytes == bytes && s->offset == offset) {
+         if (s->ambiguous)
+            return PTX_NIR_NSPACES;
+         if (s->space != PTX_NIR_NSPACES && ctx->nlabels)
+            s->read |= 1u << s->space;
          return s->space;
+      }
    }
 
    return PTX_NIR_NSPACES;
@@ -208,6 +249,19 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    *space = ptx_nir_operand_space(ctx, addr_op->base);
    if (*space != PTX_NIR_NSPACES)
       return true;
+
+   if (addr_op->base && addr_op->base->kind == PTX_OPERAND_REG) {
+      struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, addr_op->base->name);
+
+      if (reg && reg->ambiguous) {
+         ptx_nir_fail(ctx, insn->line, "the register %s holds addresses of "
+                      "different state spaces on the paths that join here "
+                      "(a label or a guard): write .global, .shared or "
+                      ".local on the instruction, or use one register for "
+                      "each state space", addr_op->base->name);
+         return false;
+      }
+   }
 
    if (addr_op->base) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s does not name the state "
