@@ -45,6 +45,7 @@ struct ptx_parser {
    bool has_ahead;
    bool failed; /* the lexer failed: no token comes any more */
    bool in_call; /* the instruction being read is a call: it takes lists */
+   bool in_tensor; /* it is a tensor instruction: an address takes coordinates */
    struct ptx_diag diag;
    /* The number of elements the lists of the module copied when they
     * grew.

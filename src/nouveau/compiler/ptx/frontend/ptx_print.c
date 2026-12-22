@@ -86,6 +86,10 @@ print_operand(FILE *f, const struct ptx_operand *op)
           * offset does not overflow when it is negated.
           */
          fprintf(f, "-%" PRIu64, (uint64_t)(-(uint64_t)op->offset));
+      if (op->nelems) {
+         fputs(", ", f);
+         print_operand(f, &op->elems[0]);
+      }
       fputc(']', f);
       break;
 

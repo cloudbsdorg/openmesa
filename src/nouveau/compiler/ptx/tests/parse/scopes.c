@@ -154,6 +154,37 @@ parse_scope_module(void *ctx, const char *source, size_t len, const char *what)
    return m;
 }
 
+/* The module of the text with its arena; NULL, the arena freed, on a failure. */
+static struct ptx_module *
+open_scope_module(void **ctx, const char *source, size_t len, const char *what)
+{
+   struct ptx_module *m;
+
+   *ctx = ralloc_context(NULL);
+   m = parse_scope_module(*ctx, source, len, what);
+   if (!m)
+      ralloc_free(*ctx);
+   return m;
+}
+
+/* The text the printer writes holds every needle, and it parses again. */
+static void
+check_printed(const struct ptx_module *m, const char *source, size_t len,
+              const char *const *needles, unsigned nneedles, const char *what)
+{
+   char *text = NULL;
+   size_t used = 0;
+   bool all = true;
+   unsigned i;
+
+   print_to_string(m, &text, &used);
+   for (i = 0; i < nneedles; i++)
+      all = all && text && strstr(text, needles[i]);
+   check(all, what, "got '%s'", text ? text : "");
+   free(text);
+   check_round_trip(what, source, len);
+}
+
 /*
  * A scope that starts with a digit: the prefetch sizes of ld and cp.async
  * ("L2::64B", "L2::128B", "L2::256B"; PTX ISA).
@@ -194,6 +225,94 @@ test_scope_digit(void)
    free(text);
    check_round_trip("the round trip of a scope that starts with a digit",
                     source, sizeof(source) - 1);
+   ralloc_free(ctx);
+}
+
+/*
+ * The address of a tensor instruction: "[tensorMap, {c0, c1}]" names the
+ * tensor map and the coordinates (PTX ISA, cp.async.bulk.tensor).
+ */
+static void
+test_tensor_address(void)
+{
+   static const char source[] =
+      SCOPE_MODULE_HEAD
+      "\tcp.async.bulk.tensor.2d.shared::cluster.global.tile "
+      "[p0], [p1, {%r1, %r2}], [p0];\n"
+      "\tcp.async.bulk.tensor.1d.shared::cluster.global.tile "
+      "[p0], [p1+8, %r1], [p0];\n"
+      "\tret;\n"
+      "}\n";
+   static const char *const needles[] = { "[p1, {%r1, %r2}]", "[p1+8, %r1]" };
+   void *ctx;
+   struct ptx_module *m = open_scope_module(&ctx, source, sizeof(source) - 1,
+                                            "the module with tensor addresses "
+                                            "parses");
+   const struct ptx_insn *insn;
+
+   if (!m)
+      return;
+
+   insn = find_insn_nth(m, "cp", 0);
+   check(insn && insn->noperands == 3 &&
+         insn->operands[1].kind == PTX_OPERAND_ADDRESS &&
+         insn->operands[1].nelems == 1 &&
+         insn->operands[1].elems[0].kind == PTX_OPERAND_VECTOR &&
+         insn->operands[1].elems[0].nelems == 2 &&
+         insn->operands[0].nelems == 0 && insn->operands[2].nelems == 0,
+         "the address of a tensor map keeps its coordinates", "");
+   insn = find_insn_nth(m, "cp", 1);
+   check(insn && insn->operands[1].offset == 8 &&
+         insn->operands[1].nelems == 1 &&
+         insn->operands[1].elems[0].kind == PTX_OPERAND_REG,
+         "an address with an offset keeps a register as its coordinates", "");
+   check_printed(m, source, sizeof(source) - 1, needles, sizeof(needles) / sizeof(needles[0]),
+                 "the printer writes the coordinates back");
+
+   check_refused("error: coordinates in the address of a load",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tld.global.u32 %r1, [%rd1, %r2];\n}\n",
+                 "expected ']'", 5, 26);
+   /* The tensor instruction before it does not carry over to the next one. */
+   check_refused("error: coordinates in a load that follows a tensor copy",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.1d.shared::cluster.global.tile "
+                 "[p0], [p1, %r1], [p0];\n"
+                 "\tld.global.u32 %r1, [%rd1, %r2];\n}\n",
+                 "expected ']'", 6, 26);
+   check_refused("error: a tensor address nested in the coordinates",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.1d.shared::cluster.global.tile "
+                 "[p0], [p1, [p1, [p1, %r1]]], [p0];\n}\n",
+                 "the coordinates of an address are a register or a vector",
+                 5, 65);
+   check_refused("error: an address in the coordinates takes no coordinates",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.1d.shared::cluster.global.tile "
+                 "[p0], [p1, {[p1, %r1]}], [p0];\n}\n",
+                 "expected ']'", 5, 69);
+   check_refused("error: a tensor address with a number as coordinates",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.2d.shared::cluster.global.tile "
+                 "[p0], [p1, 4], [p0];\n}\n",
+                 "the coordinates of an address are a register or a vector",
+                 5, 65);
+   check_refused("error: a tensor address with a trailing comma",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.2d.shared::cluster.global.tile "
+                 "[p0], [p1, ], [p0];\n}\n",
+                 "unexpected operand ']'", 5, 65);
+   check_refused("error: a tensor address with a second coordinate operand",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.2d.shared::cluster.global.tile "
+                 "[p0], [p1, {%r1}, %r2], [p0];\n}\n",
+                 "expected ']'", 5, 70);
+   check_refused("error: a tensor address with an address as coordinates",
+                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
+                 "{\n\tcp.async.bulk.tensor.2d.shared::cluster.global.tile "
+                 "[p0], [p1, [p0]], [p0];\n}\n",
+                 "the coordinates of an address are a register or a vector",
+                 5, 65);
    ralloc_free(ctx);
 }
 
@@ -438,5 +557,6 @@ run_scopes(void)
    test_lookahead_errors();
    test_scope_modifiers();
    test_scope_digit();
+   test_tensor_address();
    test_scope_depth();
 }
