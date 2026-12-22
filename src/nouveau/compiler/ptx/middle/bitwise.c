@@ -205,22 +205,28 @@ convert_value(struct ptx_nir_ctx *ctx, nir_def *value,
               const struct ptx_nir_ty *src, const struct ptx_nir_ty *dst)
 {
    /*
-    * A bf16 is a float whose NIR value is its bits.  Every conversion that
-    * touches one goes through f32: bf2f reads it, f2bf writes it (both round
-    * to nearest even), and the other endpoint converts as usual.
+    * A bf16 is a float whose NIR value is its bits.  NAK has no f2bf and no
+    * bf2f, so the conversions are made from the bits (bf16.c).  A bf16 goes
+    * to another type through f32, which holds every bf16 exactly.  A value
+    * goes to bf16 in one rounding: an f32 directly, an f64 with the round to
+    * odd (bf16.c), and an integer of up to 32 bits through f64, which holds
+    * it exactly (the f32 would round twice).  A 64-bit integer has no exact
+    * float to go through: cvt refuses it before it gets here.
     */
    if (src->type == PTX_TYPE_BF16 || dst->type == PTX_TYPE_BF16) {
       const struct ptx_nir_ty f32 = { 32, true, true, PTX_TYPE_F32 };
+      const struct ptx_nir_ty f64 = { 64, true, true, PTX_TYPE_F64 };
 
-      if (src->type == PTX_TYPE_BF16)
-         value = nir_bf2f(&ctx->b, value);
-      else
-         value = convert_value(ctx, value, src, &f32);
-
-      if (dst->type == PTX_TYPE_BF16)
-         return nir_f2bf(&ctx->b, value);
-
-      return convert_value(ctx, value, &f32, dst);
+      if (src->type == PTX_TYPE_BF16) {
+         value = ptx_nir_bf16_to_f32(&ctx->b, value);
+         return convert_value(ctx, value, &f32, dst);
+      }
+      if (src->type == PTX_TYPE_F32)
+         return ptx_nir_f32_to_bf16(&ctx->b, value);
+      if (src->type == PTX_TYPE_F64)
+         return ptx_nir_f64_to_bf16(&ctx->b, value);
+      value = convert_value(ctx, value, src, &f64);
+      return ptx_nir_f64_to_bf16(&ctx->b, value);
    }
 
    if (src->is_float && dst->is_float)
@@ -239,19 +245,17 @@ convert_value(struct ptx_nir_ctx *ctx, nir_def *value,
    return nir_u2uN(&ctx->b, value, dst->bits);
 }
 
-/* cvt: the conversion of a value. */
-bool
-ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+/*
+ * The type modifiers of cvt name the destination and then the source; with
+ * one only, the source is the destination.  False when there is none.
+ */
+static bool
+cvt_types(const struct ptx_insn *insn, struct ptx_nir_ty *dst,
+          struct ptx_nir_ty *src)
 {
-   struct ptx_nir_ty dst, src;
    bool have_dst = false, have_src = false;
-   nir_def *value, *r;
    unsigned i;
 
-   if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_refuse_modifiers(ctx, insn, false))
-      return false;
-
-   /* The type modifiers name the destination and then the source. */
    for (i = 0; i < insn->nmodifiers; i++) {
       struct ptx_nir_ty ty;
 
@@ -259,22 +263,35 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
          continue;
 
       if (!have_dst) {
-         dst = ty;
+         *dst = ty;
          have_dst = true;
       } else if (!have_src) {
-         src = ty;
+         *src = ty;
          have_src = true;
       }
    }
 
-   if (!have_dst) {
+   if (have_dst && !have_src)
+      *src = *dst;
+
+   return have_dst;
+}
+
+/* cvt: the conversion of a value. */
+bool
+ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty dst, src;
+   nir_def *value, *r;
+
+   if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_refuse_modifiers(ctx, insn, false))
+      return false;
+
+   if (!cvt_types(insn, &dst, &src)) {
       ptx_nir_fail(ctx, insn->line, "the instruction cvt does not name the type of "
                             "its result");
       return false;
    }
-
-   if (!have_src)
-      src = dst;
 
    if (dst.type == PTX_TYPE_F16X2 || dst.type == PTX_TYPE_BF16X2 ||
        src.type == PTX_TYPE_F16X2 || src.type == PTX_TYPE_BF16X2) {
@@ -287,6 +304,17 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (dst.is_float && ptx_nir_has_modifier(insn, "rzi")) {
       ptx_nir_fail(ctx, insn->line, "the modifier rzi of the instruction cvt is not "
                             "supported yet for a float result");
+      return false;
+   }
+
+   /* CloudBSD fork: a 64-bit integer to bf16 would round twice (bf16.c). */
+   if (dst.type == PTX_TYPE_BF16 && !src.is_float && src.bits > 32) {
+      ptx_nir_fail(ctx, insn->line, "a conversion of a 64-bit integer to bf16 "
+                            "is not supported: no float holds it exactly, so "
+                            "a rounding to f64 first could give a wrong last "
+                            "bit; write cvt.rn.f64.s64 (or .u64) and then "
+                            "cvt.rn.bf16.f64 yourself if that error is "
+                            "acceptable");
       return false;
    }
 

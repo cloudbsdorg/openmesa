@@ -45,6 +45,7 @@ main(void)
    run_vecmem();
    run_absval();
    run_unordered();
+   run_bf16();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

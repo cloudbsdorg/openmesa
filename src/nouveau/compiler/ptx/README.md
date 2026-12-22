@@ -56,6 +56,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
+| `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
 | `middle/mem.c` | ld and st |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
@@ -415,6 +416,12 @@ deeper is refused with the limit.
   `mul.rn.f16x2` multiplies the two halves of each operand (NAK's HMUL2).
   The packed half conversion and the other packed half arithmetic are
   refused with their names.
+- the conversions to and from `bf16` are built from the bits: NAK has no
+  `f2bf` or `bf2f`.  `cvt.rn.bf16.f32` rounds the low half to nearest even
+  and keeps a NaN a NaN, `cvt.rn.bf16.f64` rounds once (through the round to
+  odd, so that no double rounding changes the result), an integer of up to 32
+  bits goes through `f64`, which holds it exactly, and a 64-bit integer is
+  refused;
 - `.func` calls are inlined where they stand.  The `.param` objects of the
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local

@@ -163,6 +163,7 @@ corpus = [
     ("gaps_unordered.ptx", {"gaps_unordered": (8, 0, 0)}),
     ("reduce_sum.ptx", {"_Z10reduce_sumPKfPfi": (20, 1024, 0),
                         "_Z14reduce_max_i32PKiPii": (20, 0, 0)}),
+    ("gaps_bf16.ptx", {"gaps_bf16": (8, 0, 0)}),
 ]
 for f, kernels in corpus:
     rc, out, err = run(["--sm", "120"], read(f))

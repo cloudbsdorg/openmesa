@@ -80,4 +80,17 @@ ptx_nir_deref_of_address_vec(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
 bool
 ptx_nir_lower_abs(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/*
+ * The conversions to and from bf16 in integer arithmetic (bf16.c): NAK has
+ * no f2bf and no bf2f.
+ */
+nir_def *
+ptx_nir_bf16_to_f32(nir_builder *b, nir_def *bf16);
+
+nir_def *
+ptx_nir_f32_to_bf16(nir_builder *b, nir_def *f32);
+
+nir_def *
+ptx_nir_f64_to_bf16(nir_builder *b, nir_def *f64);
+
 #endif

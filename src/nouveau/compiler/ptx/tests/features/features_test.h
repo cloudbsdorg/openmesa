@@ -181,4 +181,7 @@ run_absval(void);
 void
 run_unordered(void);
 
+void
+run_bf16(void);
+
 #endif
