@@ -114,13 +114,18 @@ test_fences(void)
       { "fence.sc.gpu;", SCOPE_DEVICE },
       { "fence.acq_rel.cta;", SCOPE_WORKGROUP },
       { "fence.acq_rel.gpu;", SCOPE_DEVICE },
+      /* CloudBSD fork: the system scope of NIR is the cross-device one. */
+      { "membar.sys;", SCOPE_CROSS_DEVICE },
+      { "fence.sc.sys;", SCOPE_CROSS_DEVICE },
+      { "fence.acq_rel.sys;", SCOPE_CROSS_DEVICE },
+      { "fence.acquire.sys;", SCOPE_CROSS_DEVICE },
+      { "fence.release.sys;", SCOPE_CROSS_DEVICE },
+      { "fence.acquire.gpu;", SCOPE_DEVICE },
+      { "fence.release.cta;", SCOPE_WORKGROUP },
    };
    static const struct {
       const char *insn, *msg;
    } bad[] = {
-      { "membar.sys;", "NIR has no system scope" },
-      { "fence.sc.sys;", "NIR has no system scope" },
-      { "fence.acq_rel.sys;", "NIR has no system scope" },
       { "membar.cluster;", "the modifier cluster" },
       { "fence.sc.cluster;", "the modifier cluster" },
       { "membar;", "needs  a scope" },
@@ -128,6 +133,11 @@ test_fences(void)
       { "fence.cta;", "needs a semantic" },
       { "fence.proxy.alias;", "the modifier proxy" },
       { "membar.cta %r1;", "takes no operand" },
+      { "fence.sc.release.gpu;", "names more than one semantic" },
+      { "fence.acquire.release.sys;", "names more than one semantic" },
+      { "fence.release.acq_rel.sys;", "names more than one semantic" },
+      { "fence.sc.sys.cta;", "names more than one scope" },
+      { "membar.cta.sys;", "names more than one scope" },
    };
    unsigned i;
 
@@ -203,6 +213,10 @@ test_atomics(void)
         nir_atomic_op_iadd, 0 },
       { "atom.relaxed.sys.global.max.s32 %r1, [%rd1], %r2;",
         nir_intrinsic_global_atomic, nir_atomic_op_imax, 0 },
+      { "atom.acquire.sys.global.add.u32 %r1, [%rd1], %r2;",
+        nir_intrinsic_global_atomic, nir_atomic_op_iadd, 1 },
+      { "atom.release.sys.global.add.u32 %r1, [%rd1], %r2;",
+        nir_intrinsic_global_atomic, nir_atomic_op_iadd, 1 },
       { "atom.relaxed.gpu.global.add.u32 %r1, [%rd1], %r2;",
         nir_intrinsic_global_atomic, nir_atomic_op_iadd, 0 },
       { "atom.acquire.gpu.global.add.u32 %r1, [%rd1], %r2;",
@@ -249,8 +263,6 @@ test_atomic_refusals(void)
       "atom.global.add.u16 %r1, [%rd1], %r2;" "\t" "works on 32 and 64 bits",
       "atom.global.add %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
       "atom.global.u32 %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
-      "atom.acquire.sys.global.add.u32 %r1, [%rd1], %r2;" "\t" "with an acquire or a release is not supported",
-      "atom.release.sys.global.add.u32 %r1, [%rd1], %r2;" "\t" "with an acquire or a release is not supported",
       "atom.global.add.u32 %r1, [%rd1];" "\t" "takes 3 operands, not 2",
       "atom.global.cas.b32 %r1, [%rd1], %r2;" "\t" "takes 4 operands, not 3",
       "atom.global.add.u32 [%rd1], %r1, %r2;" "\t" "is not a register",

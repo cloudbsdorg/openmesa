@@ -158,6 +158,7 @@ corpus = [
     ("gaps_match.ptx", {"gaps_match": (8, 0, 0)}),
     ("reduce_part.ptx", {"_Z12reduce_partPKfPfi": (20, 0, 0)}),
     ("gaps_memvec.ptx", {"gaps_memvec": (8, 0, 0)}),
+    ("gaps_fence.ptx", {"gaps_fence": (8, 0, 0)}),
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
     ("gaps_abs.ptx", {"gaps_abs": (8, 0, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
@@ -268,9 +269,10 @@ refused("recursion", ["--sm", "120"],
         HEADER + ".func f()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
         ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", 1,
         "recursion is not supported")
-refused("a fence at the system scope", ["--sm", "120"],
-        HEADER + ".visible .entry k()\n{\n\tmembar.sys;\n\tret;\n}\n", 1,
-        "NIR has no system scope")
+rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n"
+                   "\tmembar.sys;\n\tfence.acquire.sys;\n\tret;\n}\n")
+check(rc == 0 and isinstance(parse_frame(out), list),
+      "a fence at the system scope compiles (MEMBAR.SYS)", "rc=%d %s" % (rc, err))
 refused("unknown SM", ["--sm", "99"], GOOD, 1, "the SM 99 is not known")
 refused("unknown SM names the ones it knows", ["--sm", "99"], GOOD, 1, " 120 ")
 

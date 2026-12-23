@@ -71,7 +71,8 @@ parse_atom_mods(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       } else if (!strcmp(m, "acq_rel")) {
          a->acquire = a->release = true;
       } else if (ptx_nir_scope_of_modifier(m, &s, &is_sys)) {
-         a->scope = s;
+         /* CloudBSD fork: .sys is the cross-device scope of the fences. */
+         a->scope = is_sys ? SCOPE_CROSS_DEVICE : s;
          a->sys = is_sys;
       } else if (ptx_nir_ty_of_modifier(m, &a->ty)) {
          a->have_ty = true;
@@ -103,10 +104,6 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    } else if (a->ty.bits != 32 && a->ty.bits != 64) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s works on 32 and 64 bits, not "
                             "%u", insn->opcode, a->ty.bits);
-   } else if (a->sys && (a->acquire || a->release)) {
-      ptx_nir_fail(ctx, insn->line, "the scope .sys of %s with an acquire or a "
-                            "release is not supported: NIR has no system "
-                            "scope", insn->opcode);
    } else if (a->ty.is_float && strcmp(ptx_nir_atomics[a->op].name, "add")) {
       ptx_nir_fail(ctx, insn->line, "the operation %s is not supported on floats",
                    ptx_nir_atomics[a->op].name);
@@ -142,8 +139,10 @@ check_atom_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
  * red is atom without the old value.  The semantic of the ISA (.release,
  * .acquire, .acq_rel) is a fence before, after or around the atomic;
  * .relaxed and none are the atomic alone.  The atomic is made at the scope
- * of the device whatever the scope says, which is enough for .cta and .gpu;
- * at .sys only a relaxed atomic is taken.
+ * of the device whatever the scope says, which is enough for .cta and .gpu
+ * and for the atomic itself at .sys (the memory it touches is the device's);
+ * the fences of an acquire or a release take the scope the instruction names,
+ * the system scope included.
  */
 bool
 ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)

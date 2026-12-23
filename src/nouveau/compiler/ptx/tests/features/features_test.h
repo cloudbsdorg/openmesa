@@ -187,4 +187,7 @@ run_bf16(void);
 void
 run_match(void);
 
+void
+run_fence(void);
+
 #endif

@@ -3707,6 +3707,9 @@ impl<'a> ShaderFromNir<'a> {
                             }
                         }
                         SCOPE_QUEUE_FAMILY | SCOPE_DEVICE => MemScope::GPU,
+                        // CloudBSD fork: PTX .sys is the scope of the whole
+                        // system (MEMBAR.SYS), wider than the device.
+                        SCOPE_CROSS_DEVICE => MemScope::System,
                         _ => panic!("Unhandled memory scope"),
                     };
                     b.push_op(OpMemBar { scope: mem_scope });

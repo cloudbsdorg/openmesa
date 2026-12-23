@@ -1652,6 +1652,8 @@ typedef enum {
    SCOPE_WORKGROUP,
    SCOPE_QUEUE_FAMILY,
    SCOPE_DEVICE,
+   /* CloudBSD fork: the whole system, wider than the device (PTX .sys). */
+   SCOPE_CROSS_DEVICE,
 } mesa_scope;
 
 const char *mesa_scope_name(mesa_scope scope);

@@ -346,15 +346,18 @@ deeper is refused with the limit.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the
-  `.reqntid` size, `bar.warp.sync`, a fence or an acquire/release atomic at
-  `.sys` scope (NIR has no system scope), calls through a register, calls of
+  `.reqntid` size, `bar.warp.sync`, calls through a register, calls of
   a function with no body, and recursion.
 
 ## Slice 4: barriers, calls, atomics, division, dynamic shared memory
 
 - `bar.sync` and `barrier.sync` (barrier 0) are a NIR workgroup barrier that
-  orders shared and global memory; `membar.{cta,gl}` and
-  `fence.{sc,acq_rel}.{cta,gpu}` are NIR memory barriers of that scope.
+  orders shared and global memory; `membar.{cta,gl,sys}` and
+  `fence.{sc,acq_rel,acquire,release}.{cta,gpu,sys}` are NIR memory barriers
+  of that scope.  `.sys` is the cross-device scope of NIR (a scope of the
+  fork, wider than the device), which NAK makes `MEMBAR.SYS`; `.acquire` and
+  `.release` order one side of the fence only; a fence names one semantic and
+  one scope.
 - `atom` and `red` (global and shared; add, min, max, and, or, xor, exch, cas;
   32 and 64 bits; `add.f32`) become NIR atomics; `.acquire`, `.release` and
   `.acq_rel` add a fence after, before or around.  `shfl.sync.{up,down,bfly,idx}.b32`

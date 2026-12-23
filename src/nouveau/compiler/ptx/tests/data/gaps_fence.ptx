@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 REVYTECH, Inc.
+//
+// An end to end sample of the instruction gaps of the PTX builder: it must
+// compile for sm_120 through NAK.
+//
+
+.version 9.0
+.target sm_120
+.address_size 64
+
+.visible .entry gaps_fence(.param .u64 p)
+{
+	.reg .b64 	%rd<2>;
+	.reg .b32 	%r<3>;
+
+	ld.param.u64 	%rd1, [p];
+	mov.u32 	%r1, 1;
+	st.global.u32 	[%rd1], %r1;
+	fence.release.sys;
+	fence.acq_rel.sys;
+	membar.sys;
+	fence.acquire.sys;
+	fence.sc.gpu;
+	membar.cta;
+	ld.global.u32 	%r2, [%rd1+4];
+	st.global.u32 	[%rd1+8], %r2;
+	ret;
+}
