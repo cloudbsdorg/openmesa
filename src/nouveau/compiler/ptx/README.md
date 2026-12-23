@@ -1,6 +1,6 @@
 # libnvptx: the PTX front end of native CUDA
 
-CloudBSD fork of Mesa (Track #2426).  This directory is ours; nothing here
+CloudBSD fork of Mesa.  This directory is ours; nothing here
 comes from upstream Mesa.
 
 ## What it is
@@ -8,10 +8,10 @@ comes from upstream Mesa.
 `libnvptx` reads a PTX module into a syntax tree.  It is the first part of
 our native CUDA pipeline.
 
-The NIR and the NAK side are later slices of #2426.  Slice 1 is the
-parser: it reads a module, reports the first error with its line and
-column, and prints the tree back as canonical PTX text.  Slice 2, this one,
-is the NIR builder: it turns the tree into NIR.
+The work comes in slices.  Slice 1 is the parser: it reads a module, reports
+the first error with its line and column, and prints the tree back as
+canonical PTX text.  Slice 2, this one, is the NIR builder: it turns the tree
+into NIR.  Slice 3 is NAK and the tool nvptx-compile (see "Slice 3" below).
 
 ```
 CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
@@ -176,7 +176,7 @@ compiler holds, so that no real module is refused.
 
 ## What slice 1 does not cover
 
-- NAK: a later slice of #2426.
+- NAK: slice 3, below.
 
 ## What slice 2 covers
 
