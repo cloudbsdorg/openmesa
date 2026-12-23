@@ -129,6 +129,17 @@ test_join_disagree(void)
                        "\tadd.u64 %rd2, %rd2, %rd3;\n"
                        "\tld.u32 %r2, [%rd2];\n"), "k",
            "the address %rd2 names one state space on one way into this code");
+   refused("a jump back with a register of two spaces says so",
+           join_kernel(ctx, "\tmov.u64 %rd2, sh;\nL1:\n\tld.u32 %r2, [%rd2];\n"
+                       "\t@%p1 mov.u64 %rd2, %rd1;\n\t@%p1 bra L1;\n"), "k",
+           "the register %rd2 names the shared space at the label L1 and has "
+           "two spaces on the ways to the jump back to it");
+   refused("the difference of an address in conflict is refused",
+           join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, sh;\n"
+                       "\tbra L2;\nL1:\n\tmov.u64 %rd2, %rd1;\nL2:\n"
+                       "\tsub.u64 %rd3, %rd2, 4;\n"
+                       "\tld.u32 %r2, [%rd3];\n"), "k",
+           "the address %rd3 names one state space on one way into this code");
    refused("a jump back that loses the space is refused",
            join_kernel(ctx, "\tmov.u64 %rd2, sh;\nL1:\n\tld.u32 %r2, [%rd2];\n"
                        "\tld.global.u64 %rd2, [%rd1+8];\n\t@%p1 bra L1;\n"), "k",
@@ -155,6 +166,13 @@ test_join_loop(void)
    check(s && count_intr(s, nir_intrinsic_load_global) == 1 &&
             count_intr(s, nir_intrinsic_load_shared) == 0,
          "a loop that adds to a global pointer keeps the global space", "");
+
+   /* A write of a register to itself keeps the space it read. */
+   s = accepted(ctx, "a copy of a register to itself lowers",
+                join_kernel(ctx, "\tmov.u64 %rd2, sh;\n\tmov.u64 %rd2, %rd2;\n"
+                            "\tld.u32 %r2, [%rd2];\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_shared) == 1,
+         "mov of a register to itself keeps its space", "");
 
    /* A guarded write that keeps the space keeps it. */
    s = accepted(ctx, "a guarded write that keeps the space lowers",
@@ -190,10 +208,45 @@ test_join_loop(void)
    ralloc_free(ctx);
 }
 
+/* The labels of a function are its own: a callee with the label of its caller. */
+static void
+test_join_call(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   s = accepted(
+      ctx, "a callee with a label of the caller lowers",
+      ".shared .align 4 .b32 sh[32];\n"
+      ".visible .func (.param .b32 func_retval0) g(.param .b32 g_param_0)\n{\n"
+      "\t.reg .pred %p<2>;\n\t.reg .b32 %r<4>;\n\t.reg .b64 %rd<3>;\n"
+      "\tld.param.b32 %r1, [g_param_0];\n\tmov.u64 %rd1, sh;\n"
+      "\tsetp.eq.u32 %p1, %r1, 0;\n\t@%p1 bra L1;\n\tmov.u64 %rd1, sh;\n"
+      "L1:\n\tld.u32 %r2, [%rd1];\n\tst.param.b32 [func_retval0], %r2;\n"
+      "\tret;\n}\n"
+      ".visible .entry k(.param .u64 p, .param .u32 c)\n{\n"
+      "\t.reg .pred %p<2>;\n\t.reg .b32 %r<4>;\n\t.reg .b64 %rd<4>;\n"
+      "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd1, %rd1;\n"
+      "\tld.param.u32 %r1, [c];\n\tsetp.eq.u32 %p1, %r1, 0;\n"
+      "\tmov.u64 %rd2, %rd1;\n\t@%p1 bra L1;\n\tmov.u64 %rd2, %rd1;\n"
+      "L1:\n\tld.u32 %r2, [%rd2];\n"
+      "\t{\n\t.param .b32 param0;\n\t.param .b32 retval0;\n"
+      "\tst.param.b32 [param0], %r2;\n"
+      "\tcall.uni (retval0), g, (param0);\n"
+      "\tld.param.b32 %r3, [retval0];\n\t}\n"
+      "\tst.global.u32 [%rd1], %r3;\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1 &&
+            count_intr(s, nir_intrinsic_load_shared) == 1,
+         "the callee reads shared and the caller global, each by its own "
+         "labels", "");
+   ralloc_free(ctx);
+}
+
 void
 run_joins(void)
 {
    test_join_agree();
    test_join_disagree();
    test_join_loop();
+   test_join_call();
 }

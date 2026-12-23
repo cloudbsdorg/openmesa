@@ -16,9 +16,9 @@
  * loaded from memory may be a pointer of any space), has no space at the label
  * and an access through it is refused.  A jump back to a label already written
  * cannot change what the code after the label took for true, so a register
- * whose space it changes or loses is refused at the jump.  A label that only
- * jumps back reach keeps the state it was written with, which the jumps back
- * must then keep.
+ * whose space it changes or loses is refused at the jump.  A label that no
+ * jump reaches before it (only jumps back to it, after a ret or a bra) keeps
+ * the state it was written with, which the jumps back must then keep.
  */
 
 #include <assert.h>
@@ -107,6 +107,13 @@ check_jump_back(struct ptx_nir_ctx *ctx, const struct label_state *st,
                                "keep one space in the register in the loop",
                       e->key, way_space_name((uintptr_t)had->data), label,
                       way_space_name(now));
+      } else if (now == WAY_DISAGREE) {
+         ptx_nir_fail(ctx, line, "the register %s names the %s space at the "
+                               "label %s and has two spaces on the ways to "
+                               "the jump back to it (a write under a guard "
+                               "or two ways that disagree): keep one space in "
+                               "the register in the loop", e->key,
+                      way_space_name((uintptr_t)had->data), label);
       } else {
          ptx_nir_fail(ctx, line, "the register %s names the %s space at the "
                                "label %s and no known space at the jump back "
@@ -155,7 +162,7 @@ ptx_nir_enter_label(struct ptx_nir_ctx *ctx, const char *label, bool falls_in)
     * nothing else to take its state from: it keeps the state it was written
     * with, and every jump back is checked against it (check_jump_back).
     */
-   if (!falls_in && st->jumps && _mesa_hash_table_num_entries(st->jumps) > 0) {
+   if (!falls_in && _mesa_hash_table_num_entries(st->jumps) > 0) {
       hash_table_foreach(ctx->regs, e) {
          struct ptx_nir_reg *reg = e->data;
 
