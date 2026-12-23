@@ -22,6 +22,7 @@ use nak_latencies::sm100::*;
 fn op_reg_latency(op: &Op, reader: bool, op_reg_idx: usize) -> RegLatencySM100 {
     use RegLatencySM100::*;
     match op {
+        // CloudBSD fork: the trap.
         Op::Trap(_) => Decoupled,
         // this will need updating if imad grows support for input predicates
         Op::IMad(_) | Op::IMul(_) => Fma,

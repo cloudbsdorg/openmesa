@@ -49,6 +49,7 @@ impl RegLatencySM75 {
     fn op_category(op: &Op, reader: bool, op_reg_idx: usize) -> RegLatencySM75 {
         use RegLatencySM75::*;
         match op {
+            // CloudBSD fork: the trap.
             Op::Trap(_) => Decoupled,
             // this will need updating if imad grows support for input predicates
             Op::IMad(_) | Op::IMul(_) => IMADLo,

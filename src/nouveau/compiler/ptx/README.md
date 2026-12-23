@@ -23,10 +23,13 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | Path | What it is |
 |---|---|
 | `ptx.h` | the syntax tree, the parser, the printer and the layout functions (the API of slice 1) |
+| `ptx_ops.h` | the instruction forms a module uses (included by `ptx.h`) |
 | `ptx_nir.h` | the NIR builder: ptx_to_nir, ptx_to_nir_ex, ptx_nir_lower, ptx_to_nak_nir |
 | `ptx_launch.h` | the ABI of the constant buffer of a launch (installed for libcuda) |
 | `nvptx_compile.c` | the tool nvptx-compile: PTX in, NAK code or JSON out |
-| `report.c` | the reports of the tool: the JSON string and the dry run |
+| `output.c`, `output.h` | the kernels the tool compiled and how it writes them: the NVPTXIMG image and the JSON |
+| `targets.c`, `targets.h` | what the device must have for a module: the PTX target, and an encoding for each instruction |
+| `report.c`, `report.h` | the reports of the tool: the JSON string and the dry run |
 | `nvptx-compile.1` | the man page of the tool |
 | `nvptx-compile.schema.json` | the JSON Schema of `nvptx-compile --json` |
 | `nvptx-compile.dry.schema.json` | the JSON Schema of `nvptx-compile --dry --json` |
@@ -49,10 +52,14 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `frontend/ptx_layout.c` | sizes, alignments and the layout of the parameters |
 | `frontend/ops.c` | the instruction forms a module uses (the dry run) |
 | `middle/build.c` | the NIR builder: ptx_to_nir and the design of the builder (read first) |
-| `middle/ptx_nir_private.h` | what the files of the builder share |
+| `middle/ptx_nir_private.h` | the types the files of the builder share |
+| `middle/ptx_nir_insns.h` | the lowerings of the instructions the files of the builder call |
+| `middle/ptx_nir_helpers.h` | the functions the files of the builder share (included by `ptx_nir_private.h`) |
 | `middle/util.c` | errors, the types of values, scopes and symbols |
 | `middle/operand.c` | special registers, operands, registers and the form checks |
-| `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
+| `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem), neg and rcp |
+| `middle/float_arith.c` | the float forms of the arithmetic: min and max, div of f32, the fused forms, mul of f16x2 |
+| `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
@@ -61,13 +68,22 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/nanosleep.c` | nanosleep |
-| `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
+| `middle/sync.c` | bar, membar and fence |
+| `middle/warp.c` | shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
 | `middle/atomic.c` | atom and red |
 | `middle/match.c` | match.any.sync and match.all.sync |
+| `middle/matrix.c` | ldmatrix |
+| `middle/mma.c` | mma.sync, as the cooperative-matrix operation of NAK |
+| `middle/dot.c` | dp4a |
+| `middle/video.c` | the SIMD video instructions vsub4 and vset4 |
+| `middle/special.c` | the special registers (%tid, %ctaid, %ntid, %nctaid and the rest) |
 | `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |
 | `middle/body.c` | the body of a function: declarations, labels and statements |
 | `middle/call.c` | the inlining of a call |
+| `middle/joins.c` | the state space of an address at the joins of the control flow |
+| `middle/constdata.c` | the initializers: constant data of `.const` and `.global`, the stores of `.local` |
+| `middle/link.c` | the link of a module against our libdevice |
 | `middle/layout.c` | the layout of the state spaces |
 | `middle/callgraph.c` | the walk of the calls and the layout of a module |
 | `middle/div.c` | div.rn.f32 from fused multiply-adds |
@@ -82,6 +98,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/ptx_chips_test.c` | the SM registry test |
 | `tests/ptx_test_util.h` | the counters and helpers every test program shares (and `ptx_test_util.c`) |
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
+| `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
+| `tests/nvptx_device_test.py` | the test of the instructions the device has no encoding for (trap on every SM below 7.0) |
 | `tests/data/` | the sample modules and the golden files (`golden/`) |
 
 ## What slice 1 covers
@@ -185,12 +203,18 @@ The builder turns the tree of a module into NIR.  The model:
     was stored with.  The builder assumes that stores through different bases
     of the stack do not overlap, which is what a compiler's stack layout does;
     a hand-written kernel that overlapped them could read a stale space;
-  - the tracking is straight-line: a register written on more than one path may
-    carry the space of the last path the builder lowered, and a pointer spilled
-    before a loop whose base changes inside it may keep a stale space.  A
-    compiler's PTX does neither.  Merging the state at a join and a loop header
-    (a space only where every incoming path agrees) is owed; it is a known
-    limit of this slice;
+  - the space of a register is merged where the control flow joins
+    (`middle/joins.c`): a jump records the space of every register, and a
+    label takes the space every way into it agrees on.  A register on which two
+    ways disagree, or on one of which it has no known space (a value loaded
+    from memory), has no space at the label, and an access through it is
+    refused with the way out (write `.global`, `.shared` or `.local` on the
+    instruction).  A copy of such a register (`mov`, `add`) and a write under
+    a guard that changes the space have none too.  A jump back to a label that
+    is already written is refused when it changes or loses the space of a
+    register the code after the label relied on.  A pointer spilled before a
+    loop whose base changes inside it may still keep a stale space, which a
+    compiler's PTX does not do;
   - an address whose space is not known is refused;
   - a load may name a type smaller than the register it writes (the value is
     extended, with sign extension for a signed type and zero extension for an
@@ -234,8 +258,13 @@ The builder turns the tree of a module into NIR.  The model:
   therefore marked exact, so that a pass of NIR cannot change the value:
   the algebraic pass of NIR rewrites `(a*b) + (a*c)` into `a*(b+c)` for an
   operation that is not marked exact.  The flush to zero of the denormals
-  (`.ftz`) is modelled by `div.rn` and by the fused `mad` only; the other
-  float operations refuse it, rather than drop the flush;
+  (`.ftz`) is a form of the floats and means what the ISA says for each:
+  `div`, `mad`, `fma`, `neg`, `abs`, `rcp`, `setp` and `cvt` flush (by the
+  width of the type: `f32`, `f16` and the halves of `f16x2`; `cvt.ftz` is the
+  form of an `f32` source), and every other instruction that names `.ftz`, and
+  the forms that would drop it (`.f64`, `.bf16`, the integers, `rcp.rn.approx`
+  that names two forms), are refused rather than compiled with the flush
+  dropped;
 - the unordered comparisons of `setp` (`equ`, `neu`, `ltu`, `leu`, `gtu`,
   `geu`) are true when an operand is a NaN, and `num` and `nan` test the
   operands for one; they are forms of the floats, and an integer is refused;
@@ -338,6 +367,13 @@ about.
 The calls may not be nested deeper than 64 calls, the limit of the inlining:
 the walk of the call graph is bounded in depth, and a chain of calls that is
 deeper is refused with the limit.
+
+## The device
+
+`trap` and `brkpt` are the BPT instruction, which NAK encodes for SM 7.0 and
+newer.  `nvptx-compile --sm N` for N below 70 refuses a module that uses
+either (also one whose libdevice functions it calls do), with the line and the
+SM it needs, and the dry run reports the form.
 
 ## What slice 2 does not cover yet
 

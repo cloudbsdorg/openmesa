@@ -37,14 +37,25 @@ def run(args, text):
 MODULE = ".version 8.0\n.target sm_50\n.address_size 64\n" \
          ".visible .entry k()\n{\n\t%s;\n\tret;\n}\n"
 
-for sm in (50, 52, 60, 61):
+# The SMs the compiler knows are in the message of an unknown one: every one
+# below 7.0 refuses the trap and every one from 7.0 on builds it.
+rc, out, err = run(["--sm", "1"], MODULE % "trap")
+KNOWN = [int(w) for w in err.split("knows are:")[1].split("(")[0].split()]
+check(len(KNOWN) > 8 and KNOWN[0] == 50,
+      "the SMs the compiler knows are read from its message", err[:200])
+OLD = [sm for sm in KNOWN if sm < 70]
+NEW = [sm for sm in KNOWN if sm >= 70]
+check(OLD == [50, 52, 53, 60, 61, 62],
+      "the SMs below 7.0 are the ones the check is for", str(OLD))
+
+for sm in OLD:
     for op in ("trap", "brkpt"):
         rc, out, err = run(["--sm", str(sm)], MODULE % op)
         check(rc == 1 and "%s needs a device of SM 7.0 or newer" % op in err
               and "panick" not in err and "Unhandled" not in err,
               "%s on sm_%d is refused with a diagnostic" % (op, sm), err[:200])
 
-for sm in (70, 75, 80, 120):
+for sm in NEW:
     for op in ("trap", "brkpt"):
         rc, out, err = run(["--sm", str(sm)], MODULE % op)
         check(rc == 0, "%s on sm_%d builds" % (op, sm), err[:200])

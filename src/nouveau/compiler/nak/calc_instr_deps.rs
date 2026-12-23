@@ -1044,6 +1044,8 @@ fn calc_delays(f: &mut Function, sm: &ShaderModelInfo) -> u64 {
             instr.op = Op::Nop(OpNop { label: None });
             [instr].into()
         } else if sm.exec_latency(&instr.op) > 1
+            // CloudBSD fork: the trap gets no Nop after it: its tail is the
+            // branch to itself, right after the BPT (see below).
             && !matches!(instr.op, Op::Trap(_))
         {
             // It's unclear exactly why but the blob inserts a Nop with a delay

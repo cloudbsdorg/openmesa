@@ -154,6 +154,8 @@ Success.
 A refusal: the PTX is wrong, uses what is not supported yet, targets a newer
 SM than
 .Ar N ,
+uses an instruction the device has no encoding for
+.Pq trap and brkpt need SM 7.0 or newer ,
 has parameters that do not fit, or NAK could not compile it.
 The first lines of standard error are the diagnostic, with line and column
 when the PTX is at fault.

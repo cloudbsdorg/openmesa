@@ -7258,7 +7258,7 @@ impl DisplayOp for OpExit {
 }
 impl_display_for_op!(OpExit);
 
-/// The trap: the BPT instruction with the TRAP mode.  It ends the program
+/// The trap (CloudBSD fork): the BPT instruction with the TRAP mode.  It ends the program
 /// and raises an error; the back end emits the branch to itself after it.
 #[repr(C)]
 #[derive(Clone, SrcsAsSlice, DstsAsSlice)]
@@ -8199,6 +8199,7 @@ pub enum Op {
     Cont(OpCont),
     PCnt(OpPCnt),
     Exit(OpExit),
+    /// CloudBSD fork: the trap of PTX (trap and brkpt).
     Trap(OpTrap),
     WarpSync(Box<OpWarpSync>),
     Bar(Box<OpBar>),
@@ -8416,6 +8417,7 @@ impl Op {
             | Op::Annotate(_) => {
                 panic!("Not a hardware opcode")
             }
+            // CloudBSD fork: the trap is not a hardware pseudo-op.
             Op::Trap(_) => false,
         }
     }
