@@ -120,6 +120,34 @@ void
 run_scopes(void);
 
 void
+run_modifiers(void);
+
+void
 run_tree(void);
+
+/* The head of a module of one kernel with two pointers and four registers. */
+#define SCOPE_MODULE_HEAD \
+      ".version 9.0\n" \
+      ".target sm_120\n" \
+      ".address_size 64\n" \
+      ".visible .entry k(\n" \
+      ".param .u64 .ptr .align 1 p0,\n" \
+      ".param .u64 .ptr .align 1 p1\n" \
+      ")\n" \
+      "{\n" \
+      "\t.reg .b32 %r<5>;\n"
+
+/* The module of the text, or NULL with the failure checked and reported. */
+struct ptx_module *
+parse_scope_module(void *ctx, const char *source, size_t len, const char *what);
+
+/* The module of the text with its arena; NULL, the arena freed, on a failure. */
+struct ptx_module *
+open_scope_module(void **ctx, const char *source, size_t len, const char *what);
+
+/* The text the printer writes holds every needle, and it parses again. */
+void
+check_printed(const struct ptx_module *m, const char *source, size_t len,
+              const char *const *needles, unsigned nneedles, const char *what);
 
 #endif

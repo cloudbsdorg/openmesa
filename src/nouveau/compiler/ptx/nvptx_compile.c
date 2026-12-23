@@ -10,7 +10,9 @@
  * make NIR, and NAK makes the code.  See nvptx-compile(1).
  */
 
+#include "output.h"
 #include "report.h"
+#include "targets.h"
 #include "ptx_nir.h"
 #include "chips/ptx_chips.h"
 
@@ -30,7 +32,6 @@
 #define NVPTX_INPUT_MAX (64UL * 1024 * 1024)
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
-#define NVPTX_JSON_SCHEMA_VERSION 3
 
 /*
  * NAK asks its user for where the graphics sample tables and the printf
@@ -39,20 +40,6 @@
  */
 const struct nak_constant_offset_info nak_const_offsets_base = { 0 };
 const struct nak_constant_offset_info nak_const_offsets_turing_graphics = { 0 };
-
-/* One compiled kernel. */
-struct kernel {
-   const char *name;
-   struct nak_shader_bin *bin;
-   unsigned gprs, shared, local, param_bytes;
-   struct ptx_nir_out dyn; /* the dynamic shared memory of the kernel */
-   unsigned const_bytes;   /* the constant data of the module */
-   uint8_t *const_data;
-   struct {
-      uint64_t offset, size;
-   } *params;
-   unsigned nparams;
-};
 
 static void
 usage(FILE *f)
@@ -139,179 +126,13 @@ parse_sm(const char *text, unsigned *sm)
    return true;
 }
 
-/* Does the PTX target run on the device SM?  The ISA's rule. */
-static bool
-target_runs_on(const struct ptx_module *m, unsigned sm, char *why, size_t n)
-{
-   unsigned i;
-
-   for (i = 0; i < m->ntargets; i++) {
-      const struct ptx_target *t = &m->targets[i];
-      bool ok;
-
-      if (t->suffix == 'a')
-         ok = t->sm == sm;
-      else if (t->suffix == 'f')
-         ok = t->sm / 10 == sm / 10 && sm >= t->sm;
-      else
-         ok = t->sm <= sm;
-
-      if (ok)
-         return true;
-   }
-
-   if (m->ntargets) {
-      snprintf(why, n, "the PTX targets %s and the device is sm_%u",
-               m->targets[0].name, sm);
-      return false;
-   }
-   return true;
-}
-
-/*
- * The module uses no instruction the device has no encoding for: trap and
- * brkpt are BPT.TRAP, which NAK encodes from SM 7.0 on.
- */
-static bool
-device_has_forms(void *ctx, const struct ptx_module *m, unsigned sm, char *why,
-                 size_t n)
-{
-   const struct ptx_op_list *list;
-   unsigned i;
-
-   if (sm >= PTX_NIR_DEVICE_SM_TRAP)
-      return true;
-
-   list = ptx_ops_collect(ctx, m);
-   for (i = 0; i < list->nforms; i++) {
-      const char *op = list->forms[i].opcode;
-
-      if (!strcmp(op, "trap") || !strcmp(op, "brkpt")) {
-         snprintf(why, n, "line %u: %s needs a device of SM %u.%u or newer "
-                  "and the device is sm_%u", list->forms[i].first_line, op,
-                  PTX_NIR_DEVICE_SM_TRAP / 10, PTX_NIR_DEVICE_SM_TRAP % 10, sm);
-         return false;
-      }
-   }
-
-   return true;
-}
-
-/*
- * Link the libdevice into the module, then ask the device again for the forms
- * of the module: the functions it copied in may hold a trap.
- */
-static bool
-link_for_device(void *ctx, struct ptx_module *m, const struct ptx_module *lib,
-                unsigned sm, char *why, size_t n)
-{
-   struct ptx_diag diag;
-
-   if (!ptx_nir_link_module(ctx, m, lib, &diag)) {
-      snprintf(why, n, "%s", diag.msg);
-      return false;
-   }
-   if (!device_has_forms(ctx, m, sm, why, n)) {
-      size_t len = strlen(why);
-
-      snprintf(why + len, n - len, " (in a function of the libdevice)");
-      return false;
-   }
-
-   return true;
-}
-
-/* The module and the libdevice both target an architecture the device runs. */
-static bool
-targets_run(void *ctx, const struct ptx_module *m, const struct ptx_module *lib,
-            unsigned sm, char *why, size_t n)
-{
-   char lib_why[192];
-
-   if (!target_runs_on(m, sm, why, n) || !device_has_forms(ctx, m, sm, why, n))
-      return false;
-   if (lib && !target_runs_on(lib, sm, lib_why, sizeof(lib_why))) {
-      snprintf(why, n, "the libdevice: %s", lib_why);
-      return false;
-   }
-
-   return true;
-}
-
-static void
-write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk)
-{
-   unsigned i, j;
-
-   fprintf(f, "{\"schema_version\":%d,\"sm\":%u,", NVPTX_JSON_SCHEMA_VERSION,
-           sm);
-   fprintf(f,
-           "\"abi\":{\"cbuf_index\":%d,\"nctaid_offset\":%d,\"ntid_offset\":%d,"
-           "\"params_offset\":%d,\"max_param_bytes\":%d,"
-           "\"const_cbuf_index\":%d,\"max_const_bytes\":%d},\"kernels\":[",
-           PTX_CBUF_INDEX, PTX_CBUF_NCTAID, PTX_CBUF_NTID, PTX_CBUF_PARAMS,
-           PTX_CBUF_MAX_PARAM_BYTES, PTX_CBUF_CONST_INDEX,
-           PTX_CBUF_CONST_MAX_BYTES);
-   for (i = 0; i < nk; i++) {
-      fprintf(f, "%s{\"name\":", i ? "," : "");
-      json_string(f, k[i].name);
-      fprintf(f,
-              ",\"code_bytes\":%u,\"gprs\":%u,\"shared_bytes\":%u,"
-              "\"local_bytes\":%u,\"param_bytes\":%u,\"const_bytes\":%u,"
-              "\"dynamic_shared\":{\"used\":%s,\"offset\":%u,\"align\":%u},"
-              "\"params\":[",
-              k[i].bin->code_size, k[i].gprs, k[i].shared, k[i].local,
-              k[i].param_bytes, k[i].const_bytes,
-              k[i].dyn.dynamic_shared ? "true" : "false",
-              k[i].dyn.dynamic_shared_offset, k[i].dyn.dynamic_shared_align);
-      for (j = 0; j < k[i].nparams; j++)
-         fprintf(f, "%s{\"offset\":%llu,\"size\":%llu}", j ? "," : "",
-                 (unsigned long long)k[i].params[j].offset,
-                 (unsigned long long)k[i].params[j].size);
-      fprintf(f, "]}");
-   }
-   fprintf(f, "]}\n");
-}
-
-static void
-write_image(FILE *f, const struct kernel *k, unsigned nk)
-{
-   unsigned i;
-   bool has_const = false;
-
-   /*
-    * Version 2 is an image with constant data: each entry line ends with the
-    * bytes of the data, which follow the code (ptx_launch.h).  A reader of
-    * version 1 refuses it, so that no launch runs a table that it did not
-    * bind.  An image without constant data stays version 1.
-    */
-   for (i = 0; i < nk; i++)
-      has_const = has_const || k[i].const_bytes;
-
-   fprintf(f, "NVPTXIMG %d\n", has_const ? 2 : 1);
-   for (i = 0; i < nk; i++) {
-      fprintf(f, "entry %s %u %u %u %u", k[i].name, k[i].bin->code_size,
-              k[i].gprs, k[i].shared, k[i].local);
-      if (has_const)
-         fprintf(f, " %u", k[i].const_bytes);
-      fputc('\n', f);
-      fwrite(k[i].bin->code, 1, k[i].bin->code_size, f);
-      fputc('\n', f);
-      if (has_const) {
-         fwrite(k[i].const_data, 1, k[i].const_bytes, f);
-         fputc('\n', f);
-      }
-   }
-   fprintf(f, "end\n");
-}
-
 /*
  * The parameters of a kernel, laid out by ptx_param_layout: the function the
  * NIR builder lays them out with, so the offsets reported here are the
  * offsets the code reads.
  */
 static bool
-report_params(void *ctx, const struct ptx_func *fn, struct kernel *k,
+report_params(void *ctx, const struct ptx_func *fn, struct nvptx_kernel *k,
               char *err, unsigned err_size)
 {
    struct ptx_param_slot *slots =
@@ -384,7 +205,7 @@ set_block_for_nak(nir_shader *nir, const char *name, int *rc)
 static int
 compile_kernel(void *ctx, const struct ptx_module *m,
                const struct ptx_func *fn, const struct nak_compiler *nak,
-               unsigned sm, struct kernel *k)
+               unsigned sm, struct nvptx_kernel *k)
 {
    struct ptx_diag diag;
    nir_shader *nir;
@@ -497,7 +318,7 @@ parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
 static int
 compile_module(void *ctx, const struct ptx_module *m,
                const struct nak_compiler *nak, unsigned sm,
-               struct kernel *k, unsigned *nk)
+               struct nvptx_kernel *k, unsigned *nk)
 {
    unsigned i;
    int rc = 0;
@@ -568,7 +389,7 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
 {
    struct nv_device_info dev;
    struct nak_compiler *nak;
-   struct kernel *k;
+   struct nvptx_kernel *k;
    unsigned nk = 0, i;
    int rc;
 
@@ -576,14 +397,14 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
    dev.sm = sm;
    dev.max_warps_per_mp = warps;
    nak = nak_compiler_create(&dev);
-   k = rzalloc_array(ctx, struct kernel, m->nfuncs ? m->nfuncs : 1);
+   k = rzalloc_array(ctx, struct nvptx_kernel, m->nfuncs ? m->nfuncs : 1);
 
    rc = compile_module(ctx, m, nak, sm, k, &nk);
    if (!rc) {
       if (json)
-         write_json(stdout, sm, k, nk);
+         nvptx_write_json(stdout, sm, k, nk);
       else
-         write_image(stdout, k, nk);
+         nvptx_write_image(stdout, k, nk);
       if (fflush(stdout) != 0)
          rc = refuse("cannot write the answer: %s", strerror(errno));
    }
@@ -650,9 +471,9 @@ main(int argc, char **argv)
       if (lib)
          report_unresolved(ctx, m, lib);
       rc = dry_run(ctx, m, sm, json);
-   } else if (!rc && !targets_run(ctx, m, lib, sm, why, sizeof(why)))
+   } else if (!rc && !nvptx_targets_run(ctx, m, lib, sm, why, sizeof(why)))
       rc = refuse("%s", why);
-   else if (!rc && lib && !link_for_device(ctx, m, lib, sm, why, sizeof(why)))
+   else if (!rc && lib && !nvptx_link_for_device(ctx, m, lib, sm, why, sizeof(why)))
       rc = refuse("%s", why);
    else if (!rc)
       rc = compile_all(ctx, m, sm, json, warps);

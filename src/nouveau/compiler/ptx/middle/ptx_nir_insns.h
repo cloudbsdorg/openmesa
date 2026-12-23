@@ -112,4 +112,37 @@ ptx_nir_flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x,
 bool
 ptx_nir_has_ftz_form(const struct ptx_nir_ty *ty);
 
+/* The arithmetic table: the result of one operation (arith.c). */
+nir_def *
+ptx_nir_arith_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
+                     const struct ptx_nir_ty *ty, bool hi, nir_def *a,
+                     nir_def *b, nir_def *c);
+
+/* The float forms of the arithmetic (float_arith.c). */
+bool
+ptx_nir_check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                          const struct ptx_nir_ty *ty);
+
+nir_def *
+ptx_nir_div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                nir_def *a, nir_def *b);
+
+bool
+ptx_nir_check_fmad_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                        const struct ptx_nir_ty *ty);
+
+nir_def *
+ptx_nir_mad_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                   const struct ptx_nir_op *op, const struct ptx_nir_ty *ty,
+                   const struct ptx_nir_ty *dst_ty, nir_def *a, nir_def *b,
+                   nir_def *c);
+
+bool
+ptx_nir_lower_mul_f16x2(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                        const struct ptx_nir_ty *ty);
+
+/* The value of a special register such as "%tid.x" (special.c). */
+nir_def *
+ptx_nir_sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line);
+
 #endif
