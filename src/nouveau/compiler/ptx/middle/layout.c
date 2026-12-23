@@ -105,9 +105,15 @@ keep_initializer(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    }
 
    if (decl->has_init && decl->space == PTX_SPACE_LOCAL) {
-      uint8_t *probe = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
+      uint8_t *probe;
+      bool ok;
 
-      return ptx_nir_encode_init(ctx, decl, line, probe, size);
+      if (!ptx_nir_check_local_init_size(ctx, decl, line, size))
+         return false;
+      probe = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
+      ok = ptx_nir_encode_init(ctx, decl, line, probe, size);
+      ralloc_free(probe);
+      return ok;
    }
 
    return true;

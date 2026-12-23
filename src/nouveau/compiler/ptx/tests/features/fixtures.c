@@ -466,6 +466,8 @@ ev_def_uncached(struct ev *e, nir_def *d)
       if (i->intrinsic == nir_intrinsic_reduce)
          return ev_redux(e, i);
       if (i->intrinsic == nir_intrinsic_ldc_nv &&
+          nir_src_is_const(i->src[0]) &&
+          nir_src_as_uint(i->src[0]) == PTX_CBUF_INDEX &&
           nir_src_is_const(i->src[1]) &&
           nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
          return e->in[nir_src_as_uint(i->src[1]) / 4];

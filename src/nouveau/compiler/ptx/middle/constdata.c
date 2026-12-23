@@ -27,11 +27,39 @@
 #define BITS_PER_BYTE 8
 #define PTX_MAX_INIT_BITS 64u
 
+/*
+ * The size of a .local object with an initializer, in bytes: the object is
+ * built by stores in the shader, so the size of what is stored is bounded.
+ */
+#define PTX_MAX_LOCAL_INIT_BYTES (64u * 1024u)
+
+/* The elements of such an object: each is one store in the shader. */
+#define PTX_MAX_LOCAL_INIT_ELEMS 16384u
+
 /* Is a type one of the floats that a float literal can give? */
 static bool
 is_float_literal_type(enum ptx_type type)
 {
    return type == PTX_TYPE_F32 || type == PTX_TYPE_F64;
+}
+
+/* A half type, packed or not: it has no literal, its values are written in bits. */
+static bool
+is_half_type(enum ptx_type type)
+{
+   return type == PTX_TYPE_F16 || type == PTX_TYPE_BF16 ||
+          type == PTX_TYPE_F16X2 || type == PTX_TYPE_BF16X2;
+}
+
+/* A half value has no literal: it is refused with the way to write it. */
+static bool
+half_value_fail(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                unsigned line)
+{
+   ptx_nir_fail(ctx, line, "initializer of %s: the object is %s, and a half "
+                "value is written in bits: declare it .b16 (.b32 for two "
+                "halves) and write the values as integers", decl->name, ptx_type_name(decl->type));
+   return false;
 }
 
 /* The mask of a value of a width in bits (64 keeps every bit). */
@@ -71,6 +99,8 @@ init_value_bits(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
 {
    switch (op->kind) {
    case PTX_OPERAND_IMM_INT:
+      if (is_half_type(decl->type))
+         return half_value_fail(ctx, decl, line);
       if (is_float_literal_type(decl->type)) {
          ptx_nir_fail(ctx, line, "initializer of %s: the value %u is an integer "
                       "and the object is %s: write the bits of the float as "
@@ -87,6 +117,8 @@ init_value_bits(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       return true;
 
    case PTX_OPERAND_IMM_FLOAT:
+      if (is_half_type(decl->type))
+         return half_value_fail(ctx, decl, line);
       if (!is_float_literal_type(decl->type) || op->fwidth != bits) {
          ptx_nir_fail(ctx, line, "initializer of %s: the value %u is a float "
                       "literal of %u bits and the object is %s: only an f32 "
@@ -179,6 +211,25 @@ ptx_nir_const_reserve(struct ptx_nir_ctx *ctx, unsigned line, uint64_t used)
    return true;
 }
 
+/* The size of a .local object with an initializer is bounded (before any room is made for it). */
+bool
+ptx_nir_check_local_init_size(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                              unsigned line, uint64_t size)
+{
+   if (size <= PTX_MAX_LOCAL_INIT_BYTES &&
+       (decl->count ? decl->count : 1) <= PTX_MAX_LOCAL_INIT_ELEMS)
+      return true;
+
+   ptx_nir_fail(ctx, line, "initializer of %s: the object takes %llu bytes "
+                "and %llu elements, and a .local object with an initializer "
+                "takes at most %u bytes and %u elements (each element is a "
+                "store): make it .const or .global", decl->name,
+                (unsigned long long)size,
+                (unsigned long long)(decl->count ? decl->count : 1),
+                PTX_MAX_LOCAL_INIT_BYTES, PTX_MAX_LOCAL_INIT_ELEMS);
+   return false;
+}
+
 /*
  * One .local object with an initializer: a store of every element at the
  * object's room in the scratch memory, written at the cursor.
@@ -191,18 +242,29 @@ init_local(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
    struct ptx_nir_ty ty;
    uint64_t size;
    unsigned align, bytes, i, b;
+   uint64_t elems;
    uint8_t *buf;
 
    if (!sym || !ptx_nir_ty_of_ptx_type(decl->type, &ty) ||
        !ptx_nir_decl_geometry(ctx, decl, line, "object", &size, &align))
       return false;
 
+   if (!ptx_nir_check_local_init_size(ctx, decl, line, size))
+      return false;
+
    buf = rzalloc_array(ctx->mem_ctx, uint8_t, size ? size : 1);
    if (!ptx_nir_encode_init(ctx, decl, line, buf, size))
       return false;
 
+   /*
+    * Every element is stored: the ISA zero fills the ones the initializer
+    * leaves out, and scratch memory holds whatever it held.  The value is
+    * the bits of the element: a constant of NIR has no type, so a float
+    * element keeps every bit, a NaN payload included.
+    */
    bytes = (ty.bits + BITS_PER_BYTE - 1) / BITS_PER_BYTE;
-   for (i = 0; i < decl->ninit; i++) {
+   elems = decl->count ? decl->count : 1;
+   for (i = 0; i < elems; i++) {
       uint64_t value = 0;
       nir_def *addr = nir_imm_int64(&ctx->b, sym->offset + (uint64_t)i * bytes);
 

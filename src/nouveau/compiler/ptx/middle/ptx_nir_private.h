@@ -302,6 +302,11 @@ bool
 ptx_nir_encode_init(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
                     unsigned line, uint8_t *dst, uint64_t size);
 
+/* The size of a .local object with an initializer is bounded: false, with a diagnostic, over it. */
+bool
+ptx_nir_check_local_init_size(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
+                              unsigned line, uint64_t size);
+
 /* Grow the constant data of the module to cover the bytes of the arena. */
 bool
 ptx_nir_const_reserve(struct ptx_nir_ctx *ctx, unsigned line, uint64_t used);

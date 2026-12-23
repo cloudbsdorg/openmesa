@@ -32,6 +32,7 @@ main(void)
    run_rcp();
    run_mem();
    run_constdata();
+   run_localinit();
    run_vote();
    run_brx();
    run_video();
