@@ -199,6 +199,8 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
              const struct ptx_operand *addr_op, const char *verbs,
              enum ptx_nir_space *space)
 {
+   struct ptx_nir_reg *base_reg;
+
    *space = modifier_space(insn);
 
    /* CloudBSD fork: an initialized .global object is constant data. */
@@ -212,7 +214,16 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (*space != PTX_NIR_NSPACES)
       return true;
 
-   if (addr_op->base) {
+   if (addr_op->base && addr_op->base->kind == PTX_OPERAND_REG &&
+       (base_reg = ptx_nir_find_reg(ctx, addr_op->base->name)) &&
+       base_reg->space_conflict) {
+      ptx_nir_fail(ctx, insn->line, "the address %s names one state space on "
+                            "one way into this code and another, or none "
+                            "known, on another way, so the instruction %s cannot take the "
+                            "space from it: write .global, .shared or "
+                            ".local on the instruction", addr_op->base->name,
+                   insn->opcode);
+   } else if (addr_op->base) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s does not name the state "
                             "space it %s, and the address %s does not name one: "
                             "write .global, .shared or .local, or take the address "

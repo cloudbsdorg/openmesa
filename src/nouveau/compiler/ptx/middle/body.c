@@ -43,6 +43,7 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->ty = ty;
       reg->type = decl->type;
       reg->space = PTX_NIR_NSPACES;
+      reg->space_conflict = false;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -186,6 +187,7 @@ lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
       if (stmt->kind == PTX_STMT_LABEL) {
          nir_block *label = ptx_nir_find_label(ctx, stmt->u.label.name);
 
+         ptx_nir_enter_label(ctx, stmt->u.label.name, ctx->block != NULL);
          if (ctx->block) {
             /* The block that ends here falls into the label. */
             nir_goto(&ctx->b, label);
@@ -246,6 +248,7 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    ctx->regs = _mesa_string_hash_table_create(ctx->mem_ctx);
    ctx->labels = _mesa_string_hash_table_create(ctx->mem_ctx);
    ctx->label_targets = _mesa_string_hash_table_create(ctx->mem_ctx);
+   ctx->label_spaces = _mesa_string_hash_table_create(ctx->mem_ctx);
 
    if (!declare_body(ctx, func->stmts, func->nstmts) ||
        !ptx_nir_init_locals(ctx, func->stmts, func->nstmts))

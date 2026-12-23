@@ -33,6 +33,7 @@ main(void)
    run_mem();
    run_constdata();
    run_localinit();
+   run_joins();
    run_vote();
    run_brx();
    run_video();

@@ -146,6 +146,9 @@ void
 run_localinit(void);
 
 void
+run_joins(void);
+
+void
 run_vote(void);
 
 void

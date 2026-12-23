@@ -1,0 +1,199 @@
+/*
+ * Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * features/joins.c: the feature test of libnvptx: the state space of an
+ * address at the joins of the control flow.  A generic access takes the space
+ * from the register; a register that two ways into a label give two spaces
+ * has none there, and a jump back that changes the space the code after the
+ * label took is refused.
+ */
+
+#include "features_test.h"
+
+/* A kernel: a shared array, a global pointer in %rd1 and the body. */
+static char *
+join_kernel(void *ctx, const char *body)
+{
+   return ralloc_asprintf(
+      ctx, ".shared .align 4 .b32 sh[32];\n"
+           ".visible .entry k(.param .u64 p, .param .u32 c)\n{\n"
+           "\t.reg .pred %%p<2>;\n\t.reg .b32 %%r<4>;\n\t.reg .b64 %%rd<4>;\n"
+           "\tld.param.u64 %%rd1, [p];\n\tcvta.to.global.u64 %%rd1, %%rd1;\n"
+           "\tld.param.u32 %%r1, [c];\n\tsetp.eq.u32 %%p1, %%r1, 0;\n%s"
+           "\tst.global.u32 [%%rd1], %%r2;\n\tret;\n}\n", body);
+}
+
+static void
+test_join_agree(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   /* Both ways give the global space: the load is a global load. */
+   s = accepted(ctx, "two ways with the same space lower",
+                join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, %rd1;\n"
+                            "\tbra L2;\nL1:\n\tadd.u64 %rd2, %rd1, 4;\n"
+                            "L2:\n\tld.u32 %r2, [%rd2];\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1 &&
+            count_intr(s, nir_intrinsic_load_shared) == 0,
+         "two ways with the global space give a global access", "");
+
+   /* No way knows the space of the register: the access is refused as ever. */
+   refused("an address of no known space on every way is refused",
+           join_kernel(ctx, "\tld.global.u64 %rd2, [%rd1+8];\n\t@%p1 bra L1;\n"
+                       "\tld.global.u64 %rd2, [%rd1+16];\nL1:\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "does not name the state space");
+
+   /* The space of a jump alone is the space of the label after a jump. */
+   s = accepted(ctx, "the space of a jump reaches its label",
+                join_kernel(ctx, "\tmov.u64 %rd2, sh;\n\tbra L1;\nL1:\n"
+                            "\tld.u32 %r2, [%rd2];\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_shared) == 1,
+         "the space a jump carries is the space at its label", "");
+   ralloc_free(ctx);
+}
+
+static void
+test_join_disagree(void)
+{
+   void *ctx = ralloc_context(NULL);
+
+   refused("two ways with two spaces are refused at the access",
+           join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, sh;\n"
+                       "\tbra L2;\nL1:\n\tmov.u64 %rd2, %rd1;\nL2:\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code "
+           "and another");
+   refused("the fall through and a jump with two spaces are refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, sh;\n\t@%p1 bra L1;\n"
+                       "\tmov.u64 %rd2, %rd1;\nL1:\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code "
+           "and another");
+   /* A way that knows nothing about the register is a way that may hold a
+    * pointer of any space (a value loaded from memory). */
+   refused("a way of unknown space against a way of known space is refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, sh;\n\t@%p1 bra L1;\n"
+                       "\tld.global.u64 %rd2, [%rd1+8];\nL1:\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code "
+           "and another, or none known");
+   refused("a fall through of unknown space against a jump is refused",
+           join_kernel(ctx, "\tld.global.u64 %rd2, [%rd1+8];\n\t@%p1 bra L1;\n"
+                       "\tmov.u64 %rd2, %rd1;\nL1:\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code");
+   /* Two jumps and no fall through: the label has the two spaces. */
+   refused("two jumps with two spaces are refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, sh;\n\t@%p1 bra L1;\n"
+                       "\tmov.u64 %rd2, %rd1;\n\tbra L2;\nL1:\n"
+                       "\tmov.u64 %rd3, %rd2;\n\tbra L3;\nL2:\n"
+                       "\tmov.u64 %rd3, %rd2;\nL3:\n"
+                       "\tld.u32 %r2, [%rd3];\n"), "k",
+           "the address %rd3 names one state space on one way into this code");
+   /* A register in conflict at one label stays in conflict at the next. */
+   refused("a conflict goes through a second label",
+           join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, sh;\n"
+                       "\tbra L2;\nL1:\n\tmov.u64 %rd2, %rd1;\nL2:\n"
+                       "\tbra L3;\nL3:\n\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code");
+   refused("a jump table with two spaces is refused",
+           join_kernel(ctx, "$ts: .branchtargets $L0, $L1;\n"
+                       "\tmov.u64 %rd2, sh;\n\tbrx.idx %r1, $ts;\n"
+                       "\tmov.u64 %rd2, %rd1;\n$L0:\n$L1:\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code");
+   /* A copy of an address in conflict, and its sum, are in conflict. */
+   refused("a copy of an address in conflict is refused",
+           join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, sh;\n"
+                       "\tbra L2;\nL1:\n\tmov.u64 %rd2, %rd1;\nL2:\n"
+                       "\tmov.u64 %rd3, %rd2;\n\tld.u32 %r2, [%rd3];\n"), "k",
+           "the address %rd3 names one state space on one way into this code");
+   refused("the sum with an address in conflict is refused",
+           join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, sh;\n"
+                       "\tbra L2;\nL1:\n\tmov.u64 %rd2, %rd1;\nL2:\n"
+                       "\tadd.u64 %rd3, %rd2, %rd1;\n"
+                       "\tld.u32 %r2, [%rd3];\n"), "k",
+           "the address %rd3 names one state space on one way into this code");
+   /* A write under a guard leaves the register with two spaces. */
+   refused("a guarded write that changes the space is refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, %rd1;\n\t@%p1 mov.u64 %rd2, sh;\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code");
+   refused("the sum of two addresses of two spaces is refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, %rd1;\n\tmov.u64 %rd3, sh;\n"
+                       "\tadd.u64 %rd2, %rd2, %rd3;\n"
+                       "\tld.u32 %r2, [%rd2];\n"), "k",
+           "the address %rd2 names one state space on one way into this code");
+   refused("a jump back that loses the space is refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, sh;\nL1:\n\tld.u32 %r2, [%rd2];\n"
+                       "\tld.global.u64 %rd2, [%rd1+8];\n\t@%p1 bra L1;\n"), "k",
+           "the register %rd2 names the shared space at the label L1 and no "
+           "known space at the jump back to it");
+   refused("a jump back that changes the space is refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, sh;\nL1:\n\tld.u32 %r2, [%rd2];\n"
+                       "\tmov.u64 %rd2, %rd1;\n\t@%p1 bra L1;\n"), "k",
+           "the register %rd2 names the shared space at the label L1 and the "
+           "global space at the jump back to it");
+   ralloc_free(ctx);
+}
+
+static void
+test_join_loop(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   s = accepted(ctx, "a loop that keeps the space lowers",
+                join_kernel(ctx, "\tmov.u64 %rd2, %rd1;\nL1:\n"
+                            "\tld.u32 %r2, [%rd2];\n\tadd.u64 %rd2, %rd2, 4;\n"
+                            "\t@%p1 bra L1;\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1 &&
+            count_intr(s, nir_intrinsic_load_shared) == 0,
+         "a loop that adds to a global pointer keeps the global space", "");
+
+   /* A guarded write that keeps the space keeps it. */
+   s = accepted(ctx, "a guarded write that keeps the space lowers",
+                join_kernel(ctx, "\tmov.u64 %rd2, %rd1;\n"
+                            "\t@%p1 add.u64 %rd2, %rd2, 4;\n"
+                            "\tld.u32 %r2, [%rd2];\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1,
+         "a guarded add to a global pointer keeps the global space", "");
+
+   /* The way out the message names: the space written on the instruction. */
+   s = accepted(ctx, "an access that names the space after a conflict lowers",
+                join_kernel(ctx, "\t@%p1 bra L1;\n\tmov.u64 %rd2, sh;\n"
+                            "\tbra L2;\nL1:\n\tmov.u64 %rd2, %rd1;\nL2:\n"
+                            "\tld.global.u32 %r2, [%rd2];\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1 &&
+            count_intr(s, nir_intrinsic_load_shared) == 0,
+         "the space written on the instruction is the space of the access", "");
+
+   /* A label that only a jump back reaches keeps the space it was written with. */
+   s = accepted(ctx, "a label reached only by a jump back lowers",
+                join_kernel(ctx, "\tmov.u64 %rd2, %rd1;\n\tbra L2;\nL1:\n"
+                            "\tld.u32 %r2, [%rd2];\n\tbra L3;\nL2:\n"
+                            "\t@%p1 bra L1;\nL3:\n"), "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1,
+         "a label reached only by a jump back keeps the space of the code "
+         "above it", "");
+   refused("a jump back that changes the space of such a label is refused",
+           join_kernel(ctx, "\tmov.u64 %rd2, %rd1;\n\tbra L2;\nL1:\n"
+                       "\tld.u32 %r2, [%rd2];\n\tbra L3;\nL2:\n"
+                       "\tmov.u64 %rd2, sh;\n\t@%p1 bra L1;\nL3:\n"), "k",
+           "the register %rd2 names the global space at the label L1 and the "
+           "shared space at the jump back to it");
+   ralloc_free(ctx);
+}
+
+void
+run_joins(void)
+{
+   test_join_agree();
+   test_join_disagree();
+   test_join_loop();
+}

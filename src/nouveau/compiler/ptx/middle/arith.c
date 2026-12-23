@@ -50,6 +50,7 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct ptx_nir_ty ty;
    nir_def *value;
    enum ptx_nir_space space = PTX_NIR_NSPACES;
+   bool conflict;
    unsigned i;
 
    /* CloudBSD fork: a vector on one side packs or unpacks (vecmov.c). */
@@ -65,31 +66,38 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!value)
       return false;
 
+   /*
+    * The space is read before the store: "mov %rd2, %rd2" and "add %rd2,
+    * %rd2, 4" write the register they read, and the store makes its space
+    * unknown.
+    */
+   if (ty.bits == 64) {
+      if (!strcmp(insn->opcode, "cvta")) {
+         for (i = 0; i < insn->nmodifiers; i++) {
+            if (ptx_nir_space_of_modifier(insn->modifiers[i], &space))
+               break;
+         }
+         /*
+          * CloudBSD fork: an initialized .global object is constant data, and
+          * the address of it stays the address of the constant data.
+          */
+         if (space == PTX_NIR_GLOBAL &&
+             ptx_nir_operand_space(ctx, &insn->operands[1]) == PTX_NIR_CONST)
+            space = PTX_NIR_CONST;
+      } else {
+         space = ptx_nir_operand_space(ctx, &insn->operands[1]);
+      }
+   }
+
+   conflict = ty.bits == 64 && strcmp(insn->opcode, "cvta") &&
+              ptx_nir_operand_conflicts(ctx, &insn->operands[1]);
    if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, value, insn->line))
       return false;
 
-   /* Only a 64-bit value is an address. */
-   if (ty.bits != 64)
-      return true;
-
-   if (!strcmp(insn->opcode, "cvta")) {
-      for (i = 0; i < insn->nmodifiers; i++) {
-         if (ptx_nir_space_of_modifier(insn->modifiers[i], &space))
-            break;
-      }
-      /*
-       * CloudBSD fork: an initialized .global object is constant data, and
-       * the address of it stays the address of the constant data.
-       */
-      if (space == PTX_NIR_GLOBAL &&
-          ptx_nir_operand_space(ctx, &insn->operands[1]) == PTX_NIR_CONST)
-         space = PTX_NIR_CONST;
-   } else {
-      space = ptx_nir_operand_space(ctx, &insn->operands[1]);
-   }
-
    if (space != PTX_NIR_NSPACES)
       ptx_nir_set_reg_space(ctx, insn->operands[0].name, space);
+   else if (conflict)
+      ptx_nir_set_reg_conflict(ctx, insn->operands[0].name);
 
    return true;
 }
@@ -411,23 +419,61 @@ check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
  * space of an operand that names one.  Any other arithmetic makes it
  * unknown.
  */
-static void
-propagate_address_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                        const struct ptx_nir_ty *dst_ty)
+static enum ptx_nir_space
+address_space_of_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                        const struct ptx_nir_ty *dst_ty, bool *conflict)
 {
    bool is_add = !strcmp(insn->opcode, "add");
    bool is_sub = !strcmp(insn->opcode, "sub");
    enum ptx_nir_space space;
 
+   *conflict = false;
    if (dst_ty->is_float || dst_ty->bits != 64 || (!is_add && !is_sub))
-      return;
+      return PTX_NIR_NSPACES;
+
+   /* An address that has two spaces on the ways into the code has none to give. */
+   if (ptx_nir_operand_conflicts(ctx, &insn->operands[1]) ||
+       (is_add && ptx_nir_operand_conflicts(ctx, &insn->operands[2]))) {
+      *conflict = true;
+      return PTX_NIR_NSPACES;
+   }
 
    space = ptx_nir_operand_space(ctx, &insn->operands[1]);
-   if (space == PTX_NIR_NSPACES && is_add)
-      space = ptx_nir_operand_space(ctx, &insn->operands[2]);
+   if (is_add) {
+      enum ptx_nir_space other = ptx_nir_operand_space(ctx, &insn->operands[2]);
 
-   if (space != PTX_NIR_NSPACES)
+      /* Two addresses of two spaces have no space as a sum. */
+      if (space != PTX_NIR_NSPACES && other != PTX_NIR_NSPACES &&
+          space != other) {
+         *conflict = true;
+         return PTX_NIR_NSPACES;
+      }
+      if (space == PTX_NIR_NSPACES)
+         space = other;
+   }
+
+   return space;
+}
+
+/* The result of an arithmetic instruction goes to its register, with the space of the address. */
+static bool
+store_arith_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                   nir_def *r, const struct ptx_nir_ty *dst_ty)
+{
+   bool conflict;
+   /* The space is read before the store: the result may go to a source. */
+   enum ptx_nir_space space = address_space_of_result(ctx, insn, dst_ty,
+                                                      &conflict);
+
+   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line))
+      return false;
+
+   if (conflict)
+      ptx_nir_set_reg_conflict(ctx, insn->operands[0].name);
+   else if (space != PTX_NIR_NSPACES)
       ptx_nir_set_reg_space(ctx, insn->operands[0].name, space);
+
+   return true;
 }
 
 /*
@@ -539,11 +585,7 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       r = mad_result(ctx, insn, op, &ty, &dst_ty, a, b, c);
    }
 
-   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line))
-      return false;
-
-   propagate_address_space(ctx, insn, &dst_ty);
-   return true;
+   return store_arith_result(ctx, insn, r, &dst_ty);
 }
 
 /*

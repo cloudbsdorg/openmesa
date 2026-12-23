@@ -70,6 +70,9 @@ struct ptx_nir_reg {
     * address set it.
     */
    enum ptx_nir_space space;
+
+   /* The ways into a label gave the register two spaces: it has none. */
+   bool space_conflict;
 };
 
 /* One object of the module: a shared or a local array. */
@@ -173,6 +176,9 @@ struct ptx_nir_ctx {
 
    /* The .branchtargets of a label: the name to its target list. */
    struct hash_table *label_targets;
+
+   /* The spaces of the registers at the labels (joins.c). */
+   struct hash_table *label_spaces;
 
    /* The block the builder writes into, or NULL after a jump. */
    nir_block *block;
@@ -337,6 +343,25 @@ ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 /* The first target of nanosleep (the PTX ISA: sm_70). */
 #define PTX_NIR_SM_NANOSLEEP 70
+
+/*
+ * The state space of the registers at a join of the control flow: a jump
+ * to a label records what the builder knows, and the label takes what the
+ * ways into it agree on (middle/joins.c).  False and a diagnostic when a
+ * jump back to a label changes a space the code after it relied on.
+ */
+bool
+ptx_nir_note_jump(struct ptx_nir_ctx *ctx, const char *label, unsigned line);
+
+void
+ptx_nir_enter_label(struct ptx_nir_ctx *ctx, const char *label, bool falls_in);
+
+/* An address register in conflict at a join: a copy of it is in conflict too. */
+bool
+ptx_nir_operand_conflicts(struct ptx_nir_ctx *ctx, const struct ptx_operand *op);
+
+void
+ptx_nir_set_reg_conflict(struct ptx_nir_ctx *ctx, const char *name);
 
 /* A feature of the ISA that needs a target of at least sm_MIN_SM. */
 bool

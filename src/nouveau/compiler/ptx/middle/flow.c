@@ -44,6 +44,9 @@ lower_branch(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
+   if (!ptx_nir_note_jump(ctx, insn->operands[0].name, insn->line))
+      return false;
+
    nir_goto(&ctx->b, target);
    ctx->block = NULL;
    return true;
@@ -285,6 +288,9 @@ ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
          return false;
       }
 
+      if (!ptx_nir_note_jump(ctx, targets->names[i], insn->line))
+         return false;
+
       next = ptx_nir_new_block(ctx);
       nir_goto_if(&ctx->b, target,
                   nir_ieq_imm(&ctx->b, index, (int)i), next);
@@ -305,6 +311,9 @@ static bool
 lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->guard);
+   struct ptx_nir_reg *dst = NULL;
+   enum ptx_nir_space space_before = PTX_NIR_NSPACES;
+   bool conflict_before = false;
    nir_def *value, *cond;
    nir_block *body, *cont;
 
@@ -323,10 +332,29 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    cont = ptx_nir_new_block(ctx);
    nir_goto_if(&ctx->b, body, cond, cont);
 
+   /* The register the instruction writes: its space is the space of one way only. */
+   if (insn->noperands > 0 && insn->operands[0].kind == PTX_OPERAND_REG)
+      dst = ptx_nir_find_reg(ctx, insn->operands[0].name);
+   if (dst) {
+      space_before = dst->space;
+      conflict_before = dst->space_conflict;
+   }
+
    ctx->block = body;
    ctx->b.cursor = nir_after_block(body);
    if (!lower_unguarded(ctx, insn))
       return false;
+
+   /*
+    * CloudBSD fork: when the guard is false the register keeps what it held,
+    * so a write that changes the space of an address leaves it with two
+    * spaces after the guard: it has none (joins.c).
+    */
+   if (dst && (dst->space != space_before ||
+               dst->space_conflict != conflict_before)) {
+      dst->space = PTX_NIR_NSPACES;
+      dst->space_conflict = true;
+   }
 
    /* The instruction may have jumped or left: then nothing falls through. */
    if (ctx->block)

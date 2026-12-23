@@ -86,6 +86,7 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const struct ptx_nir_layout *layout = NULL, *saved_layout = ctx->layout;
    const struct ptx_nir_scope *saved_scope = ctx->scope;
    struct hash_table *saved_regs = ctx->regs, *saved_labels = ctx->labels;
+   struct hash_table *saved_spaces = ctx->label_spaces;
    struct hash_table *saved_aliases = ctx->aliases, *aliases;
    nir_block *saved_ret = ctx->ret_block, *cont;
    unsigned i;
@@ -141,6 +142,7 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    ctx->scope = saved_scope;
    ctx->regs = saved_regs;
    ctx->labels = saved_labels;
+   ctx->label_spaces = saved_spaces;
    ctx->aliases = saved_aliases;
    ctx->ret_block = saved_ret;
 
