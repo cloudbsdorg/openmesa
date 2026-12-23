@@ -19,7 +19,7 @@
 static uint64_t
 half_magnitude_mask(const struct ptx_nir_ty *ty)
 {
-   return ty->bits == 32 ? 0x7fff7fffull : 0x7fffull;
+   return ty->bits == 32 ? PTX_NIR_F16X2_MAGNITUDES : PTX_NIR_F16_MAGNITUDE;
 }
 
 static bool
@@ -97,10 +97,10 @@ ptx_nir_lower_abs(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       if (ftz) {
          /* A denormal operand is zero: its magnitude bits are below the
           * smallest normal f32, and the zero keeps no sign here. */
-         nir_def *mag = nir_iand_imm(&ctx->b, a, 0x7fffffff);
+         nir_def *mag = nir_iand_imm(&ctx->b, a, PTX_NIR_F32_MAGNITUDE);
 
          r = nir_bcsel(&ctx->b,
-                       nir_ult_imm(&ctx->b, mag, 0x00800000),
+                       nir_ult_imm(&ctx->b, mag, PTX_NIR_F32_MIN_NORMAL),
                        nir_imm_int(&ctx->b, 0), mag);
       } else {
          r = nir_fabs(&ctx->b, a);

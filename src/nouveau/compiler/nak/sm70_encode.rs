@@ -4794,6 +4794,7 @@ macro_rules! sm70_op_match {
             Op::BSync($x) => $y,
             Op::Bra($x) => $y,
             Op::Exit($x) => $y,
+            // CloudBSD fork: the trap.
             Op::Trap($x) => $y,
             Op::WarpSync($x) => $y,
             Op::Bar($x) => $y,

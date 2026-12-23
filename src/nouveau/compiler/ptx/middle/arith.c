@@ -399,7 +399,7 @@ ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (ftz)
       a = ptx_nir_flush_denormal(ctx, a, &ty);
    if (ty.type == PTX_TYPE_F16X2 || ty.type == PTX_TYPE_BF16X2)
-      r = nir_ixor(&ctx->b, a, nir_imm_int(&ctx->b, 0x80008000)); /* both signs */
+      r = nir_ixor(&ctx->b, a, nir_imm_int(&ctx->b, PTX_NIR_F16X2_SIGNS));
    else
       r = nir_build_alu1(&ctx->b, ty.is_float ? nir_op_fneg : nir_op_ineg, a);
    if (ftz)

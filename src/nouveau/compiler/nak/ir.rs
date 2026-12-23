@@ -8427,6 +8427,7 @@ impl Op {
     pub fn no_scoreboard(&self) -> bool {
         matches!(
             self,
+            // CloudBSD fork: the trap needs no scoreboard.
             Op::Trap(_)
                 | Op::BClear(_)
                 | Op::Break(_)
@@ -8605,6 +8606,7 @@ impl Op {
             | Op::ParCopy(_)
             | Op::RegOut(_)
             | Op::Annotate(_) => true,
+            // CloudBSD fork: the trap is a hardware instruction, not a virtual one.
             Op::Trap(_) => false,
         }
     }
@@ -8975,6 +8977,7 @@ impl Instr {
             | Op::Cont(_)
             | Op::PCnt(_)
             | Op::Exit(_)
+            // CloudBSD fork: the trap is never eliminated: it ends the program.
             | Op::Trap(_)
             | Op::WarpSync(_)
             | Op::Bar(_)
@@ -9118,6 +9121,7 @@ impl Instr {
             | Op::Cont(_)
             | Op::PCnt(_)
             | Op::Exit(_)
+            // CloudBSD fork: the trap has no float to flush.
             | Op::Trap(_)
             | Op::WarpSync(_)
             | Op::Bar(_)

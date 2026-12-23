@@ -10,6 +10,11 @@
 
 #include "ptx_nir_private.h"
 
+/* The operands a, b and c of the video instructions, and the types vsub4 names. */
+#define VIDEO_OPERANDS 3
+#define VIDEO_SUB_TYPES 3
+#define VIDEO_MAX_TYPES VIDEO_SUB_TYPES
+
 /*
  * The video instructions work on the four bytes of a 32-bit word.  This
  * lowering takes the ISA's default form: the mask .b3210 (every byte), the
@@ -52,11 +57,11 @@ video_place(struct ptx_nir_ctx *ctx, nir_def *d, nir_def *byte, unsigned place)
  */
 static bool
 video_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-               nir_def *out[3])
+               nir_def *out[VIDEO_OPERANDS])
 {
    unsigned i;
 
-   for (i = 0; i < 3; i++) {
+   for (i = 0; i < VIDEO_OPERANDS; i++) {
       const struct ptx_operand *op = &insn->operands[i + 1];
       struct ptx_nir_reg *reg;
 
@@ -128,7 +133,7 @@ video_is_mask(const char *m)
 /* The type words of a video instruction, with their signedness. */
 static bool
 video_types(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-            unsigned ntypes, bool signed_of[3])
+            unsigned ntypes, bool signed_of[VIDEO_MAX_TYPES])
 {
    unsigned types = 0, i;
 
@@ -140,7 +145,7 @@ video_types(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       if (types >= ntypes) {
          ptx_nir_fail(ctx, insn->line, "the instruction %s takes %u types, as "
                                "in %s.u32.u32%s", insn->opcode, ntypes,
-                      insn->opcode, ntypes == 3 ? ".u32" : ".ne");
+                      insn->opcode, ntypes == VIDEO_SUB_TYPES ? ".u32" : ".ne");
          return false;
       }
       if (ty.bits != 32 || ty.is_float || ty.type == PTX_TYPE_B32) {
@@ -157,7 +162,7 @@ video_types(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (types != ntypes) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s takes %u types, as in "
                             "%s.u32.u32%s", insn->opcode, ntypes, insn->opcode,
-                   ntypes == 3 ? ".u32" : ".ne");
+                   ntypes == VIDEO_SUB_TYPES ? ".u32" : ".ne");
       return false;
    }
    return true;
@@ -245,7 +250,7 @@ video_other(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, unsigned *cmp)
  */
 static bool
 video_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                unsigned ntypes, unsigned *cmp, bool signed_of[3])
+                unsigned ntypes, unsigned *cmp, bool signed_of[VIDEO_MAX_TYPES])
 {
    return video_types(ctx, insn, ntypes, signed_of) &&
           video_other(ctx, insn, cmp);
@@ -261,12 +266,12 @@ bool
 ptx_nir_lower_vsub4(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    nir_builder *b = &ctx->b;
-   nir_def *ops[3], *d = nir_imm_int(b, 0);
+   nir_def *ops[VIDEO_OPERANDS], *d = nir_imm_int(b, 0);
    unsigned i;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true))
       return false;
-   if (!video_modifiers(ctx, insn, 3, NULL, NULL))
+   if (!video_modifiers(ctx, insn, VIDEO_SUB_TYPES, NULL, NULL))
       return false;
    if (!video_dest(ctx, insn))
       return false;
@@ -293,9 +298,9 @@ bool
 ptx_nir_lower_vset4(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    nir_builder *b = &ctx->b;
-   bool signed_of[3];
+   bool signed_of[VIDEO_MAX_TYPES];
    unsigned cmp = PTX_NIR_VSET_EQ;
-   nir_def *ops[3], *d = nir_imm_int(b, 0);
+   nir_def *ops[VIDEO_OPERANDS], *d = nir_imm_int(b, 0);
    unsigned i;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true))

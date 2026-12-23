@@ -112,6 +112,20 @@ ptx_nir_flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x,
 bool
 ptx_nir_has_ftz_form(const struct ptx_nir_ty *ty);
 
+/*
+ * The bits of the floats the flush, abs and neg work on: the sign, the
+ * magnitude and the smallest normal magnitude of an f16 and of an f32, and the
+ * same of the two halves of an f16x2.
+ */
+#define PTX_NIR_F16_SIGN 0x8000u
+#define PTX_NIR_F16_MAGNITUDE 0x7fffu
+#define PTX_NIR_F16_MIN_NORMAL 0x0400u
+#define PTX_NIR_F32_SIGN 0x80000000u
+#define PTX_NIR_F32_MAGNITUDE 0x7fffffffu
+#define PTX_NIR_F32_MIN_NORMAL 0x00800000u
+#define PTX_NIR_F16X2_SIGNS (PTX_NIR_F16_SIGN * 0x10001u)
+#define PTX_NIR_F16X2_MAGNITUDES (PTX_NIR_F16_MAGNITUDE * 0x10001u)
+
 /* The arithmetic table: the result of one operation (arith.c). */
 nir_def *
 ptx_nir_arith_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,

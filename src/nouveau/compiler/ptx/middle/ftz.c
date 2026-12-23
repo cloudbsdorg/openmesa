@@ -23,8 +23,8 @@ struct float_bits {
    uint64_t min_normal;
 };
 
-static const struct float_bits f16_bits = { 0x8000, 0x0400 };
-static const struct float_bits f32_bits = { 0x80000000, 0x00800000 };
+static const struct float_bits f16_bits = { PTX_NIR_F16_SIGN, PTX_NIR_F16_MIN_NORMAL };
+static const struct float_bits f32_bits = { PTX_NIR_F32_SIGN, PTX_NIR_F32_MIN_NORMAL };
 
 /* One float (given as bits) of the width of x: a denormal goes to the zero of its sign. */
 static nir_def *

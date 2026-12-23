@@ -67,6 +67,25 @@ test_fast_division_ftz(void)
    }
 }
 
+/*
+ * The named bits of the floats are the bits of the formats: the sign, the
+ * magnitude and the smallest normal of an f16, an f32 and the two halves of an
+ * f16x2.  The scope of a .sys fence is wider than the device.
+ */
+#include "middle/ptx_nir_insns.h"
+
+_Static_assert(PTX_NIR_F16_SIGN == 0x8000u, "the sign of an f16");
+_Static_assert(PTX_NIR_F16_MAGNITUDE == 0x7fffu, "the magnitude of an f16");
+_Static_assert(PTX_NIR_F16_MIN_NORMAL == 0x0400u, "2^-14 as an f16");
+_Static_assert(PTX_NIR_F32_SIGN == 0x80000000u, "the sign of an f32");
+_Static_assert(PTX_NIR_F32_MAGNITUDE == 0x7fffffffu, "the magnitude of an f32");
+_Static_assert(PTX_NIR_F32_MIN_NORMAL == 0x00800000u, "2^-126 as an f32");
+_Static_assert(PTX_NIR_F16X2_SIGNS == 0x80008000u, "the two signs of an f16x2");
+_Static_assert(PTX_NIR_F16X2_MAGNITUDES == 0x7fff7fffu,
+               "the two magnitudes of an f16x2");
+_Static_assert(SCOPE_CROSS_DEVICE > SCOPE_DEVICE,
+               "the scope of a .sys fence is wider than the device");
+
 static void
 test_refused_forms(void)
 {

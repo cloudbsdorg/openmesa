@@ -11,6 +11,21 @@
 
 #include "ptx_nir_private.h"
 
+/* The layouts an mma names (a and b), its types (d, a, b, c) and the k of the integer shape. */
+#define MMA_LAYOUTS 2
+#define MMA_TYPES 4
+#define MMA_K_INT 32
+
+/* The 32-bit registers of the fragments: a and b, and c and d as f32 and as f16. */
+#define MMA_A_REGS 4
+#define MMA_B_REGS 2
+#define MMA_C_REGS_F32 4
+#define MMA_C_REGS_F16 2
+
+/* The most registers of any fragment, and the operands of the instruction (d, a, b, c). */
+#define MMA_MAX_REGS 4
+#define MMA_OPERANDS 4
+
 /*
  * The cooperative-matrix types of NAK (the enum order of nak_private.h).
  * The flags are the bitfields cmat_type:3, a_type:5, b_type:5, sat:1 packed
@@ -139,12 +154,12 @@ mma_check(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                             ".m16n8k32");
       return false;
    }
-   if (nlayout != 2 || strcmp(layout[0], "row") || strcmp(layout[1], "col")) {
+   if (nlayout != MMA_LAYOUTS || strcmp(layout[0], "row") || strcmp(layout[1], "col")) {
       ptx_nir_fail(ctx, insn->line, "mma needs the .row.col layouts: this "
                             "compiler takes no other pair");
       return false;
    }
-   if (nty != 4) {
+   if (nty != MMA_TYPES) {
       ptx_nir_fail(ctx, insn->line, "mma needs four types (dtype, atype, "
                             "btype, ctype)");
       return false;
@@ -204,7 +219,7 @@ mma_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
             return false;
          }
          have_shape = true;
-         form->k32 = k == 32;
+         form->k32 = k == MMA_K_INT;
          break;
       }
       case PTX_NIR_MMA_LAYOUT:
@@ -312,16 +327,16 @@ ptx_nir_lower_mma(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct ptx_nir_mma form = { 0 };
    nir_builder *b = &ctx->b;
    struct ptx_nir_cmat_flags flags = { 0 };
-   nir_def *a, *bb, *c, *r, *regs[4];
-   unsigned a_len = 4, b_len = 2, c_len, d_len, i;
+   nir_def *a, *bb, *c, *r, *regs[MMA_MAX_REGS];
+   unsigned a_len = MMA_A_REGS, b_len = MMA_B_REGS, c_len, d_len, i;
    uint32_t packed;
 
-   if (!ptx_nir_check_form(ctx, insn, 4, false))
+   if (!ptx_nir_check_form(ctx, insn, MMA_OPERANDS, false))
       return false;
    if (!mma_form(ctx, insn, &form))
       return false;
 
-   c_len = form.f16 ? 2 : 4;
+   c_len = form.f16 ? MMA_C_REGS_F16 : MMA_C_REGS_F32;
    d_len = c_len;
 
    if (!mma_vector(ctx, insn, 0, d_len, "destination") ||

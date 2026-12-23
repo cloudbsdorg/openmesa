@@ -41,9 +41,8 @@ pub fn instr_exec_latency(sm: u8, op: &Op) -> u32 {
         | Op::Txq(_) => 17,
         Op::MemBar(_) => 16,
         Op::Cont(_) | Op::Brk(_) if is_kepler_a => 5,
-        Op::Exit(_) => 15,
-        // CloudBSD fork: the trap.
-        Op::Trap(_) => 15,
+        // CloudBSD fork: the trap has the latency of the exit it ends like.
+        Op::Exit(_) | Op::Trap(_) => 15,
         _ => 1,
     }
 }
