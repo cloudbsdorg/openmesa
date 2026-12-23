@@ -103,15 +103,18 @@ int
 dry_run(void *ctx, const struct ptx_module *m, unsigned sm, bool json)
 {
    struct ptx_op_list *list = ptx_ops_collect(ctx, m);
+   bool flush_failed;
 
    if (json)
       dry_write_json(stdout, sm, list);
    else
       dry_write_text(stdout, sm, list);
 
-   if (fflush(stdout) != 0) {
-      fprintf(stderr, "nvptx-compile: cannot write the report: %s\n",
-              strerror(errno));
+   /* A write that failed earlier leaves the error indicator and maybe no errno. */
+   flush_failed = fflush(stdout) != 0;
+   if (flush_failed || ferror(stdout)) {
+      fprintf(stderr, "nvptx-compile: cannot write the report%s%s\n",
+              flush_failed ? ": " : "", flush_failed ? strerror(errno) : "");
       return 1;
    }
 

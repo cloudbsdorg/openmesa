@@ -61,7 +61,6 @@ test_brx_idx(void)
       "$L2:\n\tmov.u32 %r2, 30;\n"
       "$Ldone:\n\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n";
    void *ctx = ralloc_context(NULL);
-   struct ptx_diag diag;
    nir_shader *s = accepted(ctx, "brx.idx lowers", body, "k");
    int64_t constants[4];
    unsigned n = s ? ieq_constants(s, constants, ARRAY_SIZE(constants)) : 0;

@@ -103,7 +103,6 @@ test_ldmatrix(void)
    /* The address, with an offset, is the intrinsic's per-lane address. */
    {
       void *ctx = ralloc_context(NULL);
-      struct ptx_diag diag;
       char *body = ralloc_asprintf(
          ctx, ".visible .entry k(.param .u64 p)\n{\n"
               "\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<5>;\n"
@@ -120,7 +119,7 @@ test_ldmatrix(void)
       check(ld && const_address(ld->src[0].ssa, &offset) &&
             (uint32_t)offset == 16,
             "the offset of the address reaches the shared-matrix load",
-            "%s", ld ? "the address is not the offset 16" : diag.msg);
+            "%s", ld ? "the address is not the offset 16" : "no load was built");
       ralloc_free(ctx);
    }
 }

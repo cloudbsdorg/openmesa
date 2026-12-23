@@ -295,6 +295,16 @@ perf_directive_end(struct ptx_parser *p, bool in_header)
        * In the header a ';' is the directive's when another directive,
        * .noreturn or the body's '{' follows it, and the function's prototype
        * terminator otherwise.  Only the first is consumed here.
+       *
+       * CloudBSD fork: the grammar is ambiguous here.  A directive and a
+       * prototype both end with ';', so ".func f() .maxnreg 4; .pragma "x";"
+       * can be one function with two directives or a prototype (with its
+       * directive) followed by a directive of the module.  The parser reads
+       * it as one function with two directives: the printer writes a
+       * function's directives one after the other and then the body or the
+       * ';', so its canonical form reads back the same.  A prototype
+       * without a directive has no such ambiguity: its ';' ends it, and a
+       * directive after it is the module's.
        */
       nx = ptx_peek(p);
       if (nx && nx->kind == PTX_TOKEN_DOTWORD &&

@@ -252,19 +252,6 @@ mma_shape(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, const char *m)
    return 0;
 }
 
-/* Do the four types of mma equal the expected four? */
-static bool
-mma_types_match(const char *ty[4], const char *const want[4])
-{
-   unsigned i;
-
-   for (i = 0; i < 4; i++) {
-      if (strcmp(ty[i], want[i]))
-         return false;
-   }
-   return true;
-}
-
 /* The four types of mma, against the shape, into the form. */
 static bool
 mma_types(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,

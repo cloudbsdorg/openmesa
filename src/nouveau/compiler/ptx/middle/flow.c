@@ -185,8 +185,8 @@ lower_unguarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return ptx_nir_lower_arith(ctx, insn, lowering.arith);
    }
 
-   /* Every kind returns above; this line keeps the compiler quiet. */
-   return false;
+   /* Every kind has a case above; a new kind without one is a bug of the table. */
+   UNREACHABLE("a kind of lowering with no case");
 }
 
 /*

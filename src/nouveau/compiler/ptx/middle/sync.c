@@ -336,12 +336,6 @@ ptx_nir_lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                                insn->line);
 }
 
-/*
- * The type of a predicate: a 32-bit value of 0 or 1, as a .pred register
- * holds it.
- */
-static const struct ptx_nir_ty ptx_nir_ty_pred = { 32, false, false,
-                                                   PTX_TYPE_PRED };
 /* The untyped 32-bit type of a member mask and of a ballot. */
 static const struct ptx_nir_ty ptx_nir_ty_b32 = { 32, false, false,
                                                   PTX_TYPE_B32 };

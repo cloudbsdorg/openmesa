@@ -590,6 +590,47 @@ rc, out, err = run(["--sm", "120", "--dry"],
 check(rc == 0 and "foo.bar" in out.decode(errors="replace"),
       "the dry run of a module the builder refuses still answers", out[:200])
 
+# The refused module is not lowered: a build of it refuses the form, and the
+# report says the opcode has no lowering.
+rc, out, err = run(["--sm", "120", "--dry"],
+                   HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n")
+check("foo.bar" in out.decode(errors="replace") and
+      "no NIR lowering" in out.decode(errors="replace"),
+      "the dry run says a made-up opcode has no lowering", out[:300])
+rc, out, err = run(["--sm", "120"],
+                   HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n")
+check(rc == 1 and "the instruction foo is not supported" in err,
+      "a build refuses the form the dry run reported as unlowered", err)
+
+# More forms than the table starts with, with repeats of the first and the last:
+# the counts of the report are the counts of the uses.
+MANY = HEADER + ".visible .entry k()\n{\n" + "".join(
+    "\tfoo%d.bar %%r1;\n" % i for i in range(100)) + \
+    "\tfoo0.bar %r1;\n\tfoo0.bar %r1;\n\tfoo99.bar %r1;\n\tret;\n}\n"
+rc, out, err = run(["--sm", "120", "--dry"], MANY)
+text = out.decode(errors="replace")
+check(rc == 0 and "instruction forms 101," in text and
+      "foo0.bar 3 uses" in text and "foo99.bar 2 uses" in text and
+      "foo50.bar 1 use," in text,
+      "the dry run counts the uses of more forms than the table starts with",
+      text[:300])
+
+# A module that does not parse has no report: the dry run refuses it.
+rc, out, err = run(["--sm", "120", "--dry"], HEADER + ".visible .entry k(\n")
+check(rc == 1 and out == b"" and err != "",
+      "the dry run of a module that does not parse is refused", err)
+
+# A report that cannot be written is an error, not a truncated success.
+# (the report is larger than the buffer of stdout, so a write fails before the
+# flush at the end)
+BIG = HEADER + ".visible .entry k()\n{\n" + "".join(
+    "\tfoo%d.bar %%r1;\n" % i for i in range(3000)) + "\tret;\n}\n"
+with open("/dev/full", "wb") as full:
+    p = subprocess.run([helper, "--sm", "120", "--dry"], input=BIG.encode(),
+                       stdout=full, stderr=subprocess.PIPE)
+check(p.returncode == 1 and b"cannot write the report" in p.stderr,
+      "the dry run reports a report it cannot write", p.stderr)
+
 # The documented limit: the answer is about the opcode, so a form of a
 # lowered opcode that a build refuses is reported as lowered.  This pins the
 # limitation the README and the man page state.
