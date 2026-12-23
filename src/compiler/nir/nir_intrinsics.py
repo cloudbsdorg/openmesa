@@ -3143,6 +3143,9 @@ intrinsic("ssa_bar_nv", src_comp=[1])
 # never eliminated and the block that holds it is terminated by the tail the
 # back end emits.
 intrinsic("trap_nv")
+# CloudBSD fork: PTX nanosleep.  Sleeps the thread for about the number of
+# nanoseconds of the source (a 32-bit value) and at most twice that.
+intrinsic("nanosleep_nv", src_comp=[1])
 
 # NVIDIA-specific muladd intrinsics.
 # src[] = { a, b, c}

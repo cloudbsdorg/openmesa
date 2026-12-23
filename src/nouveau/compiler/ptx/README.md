@@ -60,6 +60,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/mem.c` | ld and st |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
+| `middle/nanosleep.c` | nanosleep |
 | `middle/sync.c` | bar, membar, fence, shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
 | `middle/atomic.c` | atom and red |
@@ -440,6 +441,8 @@ deeper is refused with the limit.
   objects.  A function nothing calls takes no room, and the shared and local
   objects of a called function sit beside the kernel's.  Recursion is
   refused before the build, with the names.
+- `nanosleep.u32 t` suspends the thread for about `t` nanoseconds (the NIR
+  intrinsic `nanosleep_nv`, NAK's `NANOSLEEP`, sm_70 and later);
 - `div.rn.f32` is IEEE division, correctly rounded for every input
   (`middle/div.c`, from fused multiply-adds, branch free; `.ftz` flushes
   denormals).  `div.approx.f32` and `div.full.f32` use the reciprocal as the

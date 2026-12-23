@@ -97,4 +97,8 @@ ptx_nir_f64_to_bf16(nir_builder *b, nir_def *f64);
 bool
 ptx_nir_lower_match(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/* nanosleep.u32 (nanosleep.c). */
+bool
+ptx_nir_lower_nanosleep(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 #endif

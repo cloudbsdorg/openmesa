@@ -330,6 +330,9 @@ ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod);
 bool
 ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/* The first target of nanosleep (the PTX ISA: sm_70). */
+#define PTX_NIR_SM_NANOSLEEP 70
+
 /* A feature of the ISA that needs a target of at least sm_MIN_SM. */
 bool
 ptx_nir_require_sm(struct ptx_nir_ctx *ctx, unsigned line, unsigned min_sm,

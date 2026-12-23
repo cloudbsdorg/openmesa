@@ -4179,6 +4179,10 @@ impl<'a> ShaderFromNir<'a> {
             nir_intrinsic_trap_nv => {
                 b.push_op(OpTrap {});
             }
+            nir_intrinsic_nanosleep_nv => {
+                let time = self.get_src(&srcs[0]);
+                b.push_op(OpNanosleep { time: time });
+            }
             _ => panic!(
                 "Unsupported intrinsic instruction: {}",
                 intrin.info().name()

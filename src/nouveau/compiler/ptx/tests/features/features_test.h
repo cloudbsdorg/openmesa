@@ -190,4 +190,7 @@ run_match(void);
 void
 run_fence(void);
 
+void
+run_nanosleep(void);
+
 #endif
