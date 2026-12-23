@@ -225,6 +225,22 @@ test_atomics(void)
         nir_intrinsic_global_atomic, nir_atomic_op_iadd, 1 },
       { "atom.acq_rel.gpu.global.add.u32 %r1, [%rd1], %r2;",
         nir_intrinsic_global_atomic, nir_atomic_op_iadd, 2 },
+      { "atom.global.inc.u32 %r1, [%rd1], %r2;", nir_intrinsic_global_atomic,
+        nir_atomic_op_inc_wrap, 0 },
+      { "atom.global.dec.u32 %r1, [%rd1], %r2;", nir_intrinsic_global_atomic,
+        nir_atomic_op_dec_wrap, 0 },
+      { "atom.shared.inc.u32 %r1, [%rd1], %r2;", nir_intrinsic_shared_atomic,
+        nir_atomic_op_inc_wrap, 0 },
+      { "atom.shared.dec.u32 %r1, [%rd1], %r2;", nir_intrinsic_shared_atomic,
+        nir_atomic_op_dec_wrap, 0 },
+      { "red.global.inc.u32 [%rd1], %r2;", nir_intrinsic_global_atomic,
+        nir_atomic_op_inc_wrap, 0 },
+      { "red.global.dec.u32 [%rd1], %r2;", nir_intrinsic_global_atomic,
+        nir_atomic_op_dec_wrap, 0 },
+      { "red.shared.inc.u32 [%rd1], %r2;", nir_intrinsic_shared_atomic,
+        nir_atomic_op_inc_wrap, 0 },
+      { "red.shared.dec.u32 [%rd1], %r2;", nir_intrinsic_shared_atomic,
+        nir_atomic_op_dec_wrap, 0 },
    };
    unsigned i;
 
@@ -255,8 +271,11 @@ test_atomic_refusals(void)
 {
    /* Each case is the instruction, a tab and the words of the refusal. */
    static const char *const bad[] = {
-      "atom.global.inc.u32 %r1, [%rd1], %r2;" "\t" "is not supported yet",
-      "atom.global.dec.u32 %r1, [%rd1], %r2;" "\t" "is not supported yet",
+      "atom.global.inc.s32 %r1, [%rd1], %r2;" "\t" "atom.inc takes the type .u32, not .s32",
+      "atom.global.dec.u64 %r1, [%rd1], %r2;" "\t" "atom.dec takes the type .u32, not .u64",
+      "atom.global.inc.f32 %r1, [%rd1], %r2;" "\t" "atom.inc takes the type .u32, not .f32",
+      "atom.global.inc.u16 %r1, [%rd1], %r2;" "\t" "atom.inc takes the type .u32, not .u16",
+      "red.global.inc.s32 [%rd1], %r2;" "\t" "red.inc takes the type .u32, not .s32",
       "atom.global.min.f32 %r1, [%rd1], %r2;" "\t" "not supported on floats",
       "atom.local.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
       "atom.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",

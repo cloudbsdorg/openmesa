@@ -17,6 +17,8 @@ static const struct {
    { "add", nir_atomic_op_iadd, nir_atomic_op_iadd, nir_atomic_op_fadd },
    { "min", nir_atomic_op_imin, nir_atomic_op_umin, 0 },
    { "max", nir_atomic_op_imax, nir_atomic_op_umax, 0 },
+   { "inc", nir_atomic_op_inc_wrap, nir_atomic_op_inc_wrap, 0 },
+   { "dec", nir_atomic_op_dec_wrap, nir_atomic_op_dec_wrap, 0 },
    { "and", nir_atomic_op_iand, nir_atomic_op_iand, 0 },
    { "or", nir_atomic_op_ior, nir_atomic_op_ior, 0 },
    { "xor", nir_atomic_op_ixor, nir_atomic_op_ixor, 0 },
@@ -101,6 +103,13 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       ptx_nir_fail(ctx, insn->line, "the instruction %s needs .global or .shared: an "
                             "atomic of another memory is not supported",
                    insn->opcode);
+   } else if ((!strcmp(ptx_nir_atomics[a->op].name, "inc") ||
+               !strcmp(ptx_nir_atomics[a->op].name, "dec")) &&
+              a->ty.type != PTX_TYPE_U32) {
+      /* CloudBSD fork: the wrapping increment and decrement are .u32 forms. */
+      ptx_nir_fail(ctx, insn->line, "%s.%s takes the type .u32, not .%s",
+                   insn->opcode, ptx_nir_atomics[a->op].name,
+                   ptx_type_name(a->ty.type));
    } else if (a->ty.bits != 32 && a->ty.bits != 64) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s works on 32 and 64 bits, not "
                             "%u", insn->opcode, a->ty.bits);

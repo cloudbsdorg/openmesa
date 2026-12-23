@@ -358,8 +358,10 @@ deeper is refused with the limit.
   fork, wider than the device), which NAK makes `MEMBAR.SYS`; `.acquire` and
   `.release` order one side of the fence only; a fence names one semantic and
   one scope.
-- `atom` and `red` (global and shared; add, min, max, and, or, xor, exch, cas;
-  32 and 64 bits; `add.f32`) become NIR atomics; `.acquire`, `.release` and
+- `atom` and `red` (global and shared; add, min, max, inc, dec, and, or, xor,
+  exch, cas; 32 and 64 bits; `add.f32`; `inc` and `dec` are the wrapping
+  forms, `.u32` only, NIR's `inc_wrap` and `dec_wrap`, `ATOM.INC` and
+  `ATOM.DEC` in NAK) become NIR atomics; `.acquire`, `.release` and
   `.acq_rel` add a fence after, before or around.  `shfl.sync.{up,down,bfly,idx}.b32`
   follows the ISA (clamp, segment mask, out-of-range lanes keep their value);
   the member mask is assumed to name the running threads.  `vote.sync.{all,any,uni}.pred`

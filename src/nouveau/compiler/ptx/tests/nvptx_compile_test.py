@@ -161,6 +161,7 @@ corpus = [
     ("gaps_fence.ptx", {"gaps_fence": (8, 0, 0)}),
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
     ("gaps_abs.ptx", {"gaps_abs": (8, 0, 0)}),
+    ("gaps_atom.ptx", {"gaps_atom": (8, 16, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
     ("gaps_unordered.ptx", {"gaps_unordered": (8, 0, 0)}),
     ("reduce_sum.ptx", {"_Z10reduce_sumPKfPfi": (20, 1024, 0),
