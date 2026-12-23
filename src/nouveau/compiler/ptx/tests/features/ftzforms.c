@@ -82,6 +82,14 @@ test_refused_forms(void)
    refused_insn("mul.ftz of an integer", "mul.lo.ftz.s32 %r1, %r2, %r3;",
                 "the modifier ftz of the instruction mul exists for the "
                 "floats, not for s32");
+   refused_insn("selp with a modifier it has not", "selp.foo.u32 %r1, %r2, %r3, %p1;",
+                "the modifier foo is not a form of the instruction selp");
+   refused_insn("bfe with sat", "bfe.sat.u32 %r1, %r2, 4, 8;",
+                "the modifier sat is not a form of the instruction bfe");
+   refused_insn("setp with sat", "setp.lt.sat.f32 %p1, %f1, %f2;",
+                "the modifier sat is not a form of the instruction setp");
+   refused_insn("setp with abs", "setp.lt.abs.f32 %p1, %f1, %f2;",
+                "the modifier abs is not a form of the instruction setp");
    refused_insn("not.ftz has no ftz form", "not.ftz.b32 %r1, %r2;",
                 "the instruction not has no .ftz form");
    refused_insn("and.ftz has no ftz form", "and.ftz.b32 %r1, %r2, %r3;",

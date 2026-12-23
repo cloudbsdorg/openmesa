@@ -170,6 +170,37 @@ setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    return NULL;
 }
 
+/*
+ * The modifiers of an instruction are its type, the ones it lists and, for
+ * setp, a comparison; any other is refused, never ignored.
+ */
+static bool
+refuse_foreign_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                         const char *const *allowed, unsigned nallowed,
+                         bool comparisons)
+{
+   unsigned i, j;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      const char *mod = insn->modifiers[i];
+      struct ptx_nir_ty mod_ty;
+      bool known = ptx_nir_ty_of_modifier(mod, &mod_ty) ||
+                   (comparisons &&
+                    ptx_nir_op_of_name(ptx_nir_cmps, ARRAY_SIZE(ptx_nir_cmps),
+                                       mod));
+
+      for (j = 0; j < nallowed && !known; j++)
+         known = !strcmp(mod, allowed[j]);
+      if (!known) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s is not a form of the "
+                               "instruction %s: drop it", mod, insn->opcode);
+         return false;
+      }
+   }
+
+   return true;
+}
+
 /* setp: the comparison of two values. */
 bool
 ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
@@ -182,7 +213,8 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    op = setp_comparison(ctx, insn);
-   if (!op)
+   if (!op || !refuse_foreign_modifiers(ctx, insn, (const char *const[]){ "ftz" },
+                                        1, true))
       return false;
 
    /* No type but f32 and f16 has the .ftz of setp. */
@@ -421,7 +453,8 @@ ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *a, *b, *p, *r;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
+       !refuse_foreign_modifiers(ctx, insn, NULL, 0, false))
       return false;
 
    /* The predicate operand is a .pred register, with the ISA's '!'. */
@@ -453,7 +486,8 @@ ptx_nir_lower_bfe(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *base, *r;
 
    if (!ptx_nir_check_form(ctx, insn, 4, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty))
+       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
+       !refuse_foreign_modifiers(ctx, insn, NULL, 0, false))
       return false;
 
    if (ty.is_float || ty.bits != 32) {
