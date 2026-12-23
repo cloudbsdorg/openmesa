@@ -93,6 +93,14 @@ struct ptx_nir_spill {
    uint64_t offset;
    unsigned bytes;   /* the width of the value stored */
    enum ptx_nir_space space; /* the space the value names, or NSPACES */
+   bool conflict;    /* the ways into the code gave it two spaces (joins.c) */
+};
+
+/* A copy of the map of the spilled values at a point of the control flow. */
+struct ptx_nir_spill_set {
+   struct ptx_nir_spill *v;
+   unsigned n;
+   bool set; /* a way has been recorded */
 };
 
 /*
@@ -211,6 +219,12 @@ struct ptx_nir_ctx {
     */
    struct ptx_nir_spill *spills;
    unsigned nspills;
+
+   /* Counts the changes of the map above, to see that a guarded instruction made none. */
+   unsigned spill_gen;
+
+   /* The map of the spilled values at the rets of an inlined function. */
+   struct ptx_nir_spill_set ret_spills;
 
    /*
     * CloudBSD fork: the constant data of the module: the values of the

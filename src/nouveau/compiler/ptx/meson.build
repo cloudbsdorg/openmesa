@@ -130,6 +130,7 @@ nvptx_features_test = executable(
     files('tests/features/fixtures.c'),
     files('tests/features/ftzforms.c'),
     files('tests/features/joins.c'),
+    files('tests/features/spills.c'),
     files('tests/features/localinit.c'),
     files('tests/features/fma.c'),
     files('tests/features/half.c'),

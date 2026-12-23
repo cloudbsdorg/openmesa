@@ -212,9 +212,12 @@ The builder turns the tree of a module into NIR.  The model:
     instruction).  A copy of such a register (`mov`, `add`) and a write under
     a guard that changes the space have none too.  A jump back to a label that
     is already written is refused when it changes or loses the space of a
-    register the code after the label relied on.  A pointer spilled before a
-    loop whose base changes inside it may still keep a stale space, which a
-    compiler's PTX does not do;
+    register the code after the label relied on.  The slots of the stack and
+    the `.param` objects of a call are joined the same way: a slot on which the
+    ways into a label, the two sides of a guard or the rets of a function give
+    two spaces (or a space and none) holds a conflict, and a generic load
+    through the pointer read from it is refused; a jump back that changes the
+    space a slot had at the label is refused at the jump;
   - an address whose space is not known is refused;
   - a load may name a type smaller than the register it writes (the value is
     extended, with sign extension for a signed type and zero extension for an

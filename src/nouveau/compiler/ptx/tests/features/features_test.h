@@ -149,6 +149,9 @@ void
 run_joins(void);
 
 void
+run_spills(void);
+
+void
 run_ftzforms(void);
 
 void

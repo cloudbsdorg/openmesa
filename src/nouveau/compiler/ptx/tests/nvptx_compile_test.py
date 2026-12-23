@@ -615,6 +615,13 @@ check(rc == 0 and "instruction forms 101," in text and
       "the dry run counts the uses of more forms than the table starts with",
       text[:300])
 
+# The pointer of a stack slot that is shared on one path and global on the
+# other (clang -O0): the load through it is refused, never built for one space.
+with open(os.path.join(data, "spill_join_clang_o0.ptx")) as f:
+    rc, out, err = run(["--sm", "80"], f.read())
+check(rc == 1 and "names one state space on one way into this code" in err,
+      "a pointer kept in memory with two spaces is refused", err[:200])
+
 # A module that does not parse has no report: the dry run refuses it.
 rc, out, err = run(["--sm", "120", "--dry"], HEADER + ".visible .entry k(\n")
 check(rc == 1 and out == b"" and err != "",

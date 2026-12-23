@@ -34,6 +34,7 @@ main(void)
    run_constdata();
    run_localinit();
    run_joins();
+   run_spills();
    run_ftzforms();
    run_vote();
    run_brx();

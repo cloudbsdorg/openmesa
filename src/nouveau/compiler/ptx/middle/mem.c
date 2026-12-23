@@ -75,6 +75,8 @@ ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base)
          continue;
       ctx->spills[n++] = ctx->spills[i];
    }
+   if (n != ctx->nspills)
+      ctx->spill_gen++;
    ctx->nspills = n;
 }
 
@@ -108,6 +110,11 @@ ptx_nir_spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
       ctx->spills[n++] = *s;
    }
    ctx->nspills = n;
+   ctx->spill_gen++;
+
+   /* A value of no known space is not kept: a slot that is not there has none. */
+   if (space == PTX_NIR_NSPACES)
+      return;
 
    ctx->spills = reralloc(ctx->mem_ctx, ctx->spills, struct ptx_nir_spill,
                           ctx->nspills + 1);
@@ -117,6 +124,18 @@ ptx_nir_spill_record(struct ptx_nir_ctx *ctx, const void *base, uint64_t offset,
       .bytes = bytes,
       .space = space,
    };
+}
+
+void
+ptx_nir_spill_record_conflict(struct ptx_nir_ctx *ctx, const void *base,
+                              uint64_t offset, unsigned bytes)
+{
+   if (!base)
+      return;
+
+   ptx_nir_spill_record(ctx, base, offset, bytes, PTX_NIR_GLOBAL);
+   ctx->spills[ctx->nspills - 1].space = PTX_NIR_NSPACES;
+   ctx->spills[ctx->nspills - 1].conflict = true;
 }
 
 /* The space of the value stored at an address, or NSPACES. */
@@ -286,6 +305,8 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
 
    ptx_nir_set_reg_space(ctx, insn->operands[0].name, prov);
+   if (space == PTX_NIR_LOCAL && ptx_nir_spill_conflicts(ctx, base, offset, bytes))
+      ptx_nir_set_reg_conflict(ctx, insn->operands[0].name);
 
    return true;
 }
@@ -325,7 +346,9 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
 
-   if (space == PTX_NIR_LOCAL)
+   if (space == PTX_NIR_LOCAL && ptx_nir_operand_conflicts(ctx, &insn->operands[1]))
+      ptx_nir_spill_record_conflict(ctx, base, offset, bytes);
+   else if (space == PTX_NIR_LOCAL)
       ptx_nir_spill_record(ctx, base, offset, bytes,
                    ptx_nir_operand_space(ctx, &insn->operands[1]));
 

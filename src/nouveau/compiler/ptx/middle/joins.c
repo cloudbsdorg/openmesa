@@ -29,6 +29,8 @@
 struct label_state {
    struct hash_table *jumps;  /* register to its state on all the jumps */
    struct hash_table *header; /* the states at the label, once it is written */
+   struct ptx_nir_spill_set jump_spills;   /* the spilled spaces on the jumps */
+   struct ptx_nir_spill_set header_spills; /* and at the label, once written */
    bool placed;
 };
 
@@ -86,6 +88,191 @@ label_state_of(struct ptx_nir_ctx *ctx, const char *name)
    return st;
 }
 
+/*
+ * The map of the spaces of the values kept in memory (a slot of the stack,
+ * the .param object of a call) is joined as the registers are: a slot on
+ * which every way agrees on a space keeps it; a slot that two ways give two
+ * spaces, or a space and none, holds a conflict, and a pointer loaded from it
+ * has no space (mem.c).  A slot that no way knows is not kept.
+ */
+enum spill_state { SPILL_UNKNOWN, SPILL_KNOWN, SPILL_CONFLICT };
+
+static enum spill_state
+spill_state_of(const struct ptx_nir_spill *e)
+{
+   if (!e)
+      return SPILL_UNKNOWN;
+   if (e->conflict)
+      return SPILL_CONFLICT;
+
+   return e->space == PTX_NIR_NSPACES ? SPILL_UNKNOWN : SPILL_KNOWN;
+}
+
+static const struct ptx_nir_spill *
+spill_find(const struct ptx_nir_spill *v, unsigned n,
+           const struct ptx_nir_spill *key)
+{
+   unsigned i;
+
+   for (i = 0; i < n; i++) {
+      if (v[i].base == key->base && v[i].offset == key->offset &&
+          v[i].bytes == key->bytes)
+         return &v[i];
+   }
+
+   return NULL;
+}
+
+/* What two ways give one slot: the entry, or nothing when no way knows it. */
+static bool
+spill_combine(const struct ptx_nir_spill *key, const struct ptx_nir_spill *a,
+              const struct ptx_nir_spill *b, struct ptx_nir_spill *out)
+{
+   enum spill_state sa = spill_state_of(a), sb = spill_state_of(b);
+
+   *out = *key;
+   out->conflict = false;
+   out->space = PTX_NIR_NSPACES;
+   if (sa == SPILL_UNKNOWN && sb == SPILL_UNKNOWN)
+      return false;
+   if (sa == SPILL_KNOWN && sb == SPILL_KNOWN && a->space == b->space) {
+      out->space = a->space;
+      return true;
+   }
+   out->conflict = true;
+   return true;
+}
+
+static void
+spills_copy(struct ptx_nir_ctx *ctx, struct ptx_nir_spill_set *to,
+            const struct ptx_nir_spill *v, unsigned n)
+{
+   to->v = ralloc_array(ctx->mem_ctx, struct ptx_nir_spill, n ? n : 1);
+   if (n)
+      memcpy(to->v, v, n * sizeof(*v));
+   to->n = n;
+   to->set = true;
+}
+
+/* The join of two maps, into a new array under mem_ctx. */
+static unsigned
+spills_merge(struct ptx_nir_ctx *ctx, const struct ptx_nir_spill *a,
+             unsigned na, const struct ptx_nir_spill *b, unsigned nb,
+             struct ptx_nir_spill **out)
+{
+   struct ptx_nir_spill *r = ralloc_array(ctx->mem_ctx, struct ptx_nir_spill,
+                                          na + nb + 1);
+   unsigned i, n = 0;
+
+   for (i = 0; i < na; i++) {
+      if (spill_combine(&a[i], &a[i], spill_find(b, nb, &a[i]), &r[n]))
+         n++;
+   }
+   for (i = 0; i < nb; i++) {
+      if (!spill_find(a, na, &b[i]) && spill_combine(&b[i], NULL, &b[i], &r[n]))
+         n++;
+   }
+   *out = r;
+   return n;
+}
+
+void
+ptx_nir_spills_save(struct ptx_nir_ctx *ctx, struct ptx_nir_spill_set *out)
+{
+   spills_copy(ctx, out, ctx->spills, ctx->nspills);
+}
+
+void
+ptx_nir_spills_join(struct ptx_nir_ctx *ctx, struct ptx_nir_spill_set *into)
+{
+   struct ptx_nir_spill *r;
+   unsigned n;
+
+   if (!into->set) {
+      ptx_nir_spills_save(ctx, into);
+      return;
+   }
+
+   n = spills_merge(ctx, into->v, into->n, ctx->spills, ctx->nspills, &r);
+   ralloc_free(into->v);
+   into->v = r;
+   into->n = n;
+}
+
+void
+ptx_nir_spills_free(struct ptx_nir_spill_set *set)
+{
+   ralloc_free(set->v);
+   *set = (struct ptx_nir_spill_set){ 0 };
+}
+
+void
+ptx_nir_spills_restore(struct ptx_nir_ctx *ctx,
+                       const struct ptx_nir_spill_set *from)
+{
+   ctx->spills = reralloc(ctx->mem_ctx, ctx->spills, struct ptx_nir_spill,
+                          from->n + 1);
+   if (from->n)
+      memcpy(ctx->spills, from->v, from->n * sizeof(*from->v));
+   ctx->nspills = from->n;
+}
+
+bool
+ptx_nir_spill_conflicts(struct ptx_nir_ctx *ctx, const void *base,
+                        uint64_t offset, unsigned bytes)
+{
+   const struct ptx_nir_spill key = { .base = base, .offset = offset,
+                                      .bytes = bytes };
+   const struct ptx_nir_spill *e = base ? spill_find(ctx->spills, ctx->nspills,
+                                                     &key) : NULL;
+
+   return e && e->conflict;
+}
+
+/* What a slot holds, for the message of a jump back. */
+static const char *
+spill_describe(const struct ptx_nir_spill *e)
+{
+   switch (spill_state_of(e)) {
+   case SPILL_KNOWN:
+      return ptx_nir_space_names[e->space];
+   case SPILL_CONFLICT:
+      return "two spaces on the ways to it";
+   case SPILL_UNKNOWN:
+      break;
+   }
+
+   return "no known space";
+}
+
+/* The slots the code after a label took for a space keep it at a jump back. */
+static bool
+check_spills_back(struct ptx_nir_ctx *ctx, const struct label_state *st,
+                  const char *label, unsigned line)
+{
+   unsigned i;
+
+   for (i = 0; i < st->header_spills.n; i++) {
+      const struct ptx_nir_spill *h = &st->header_spills.v[i];
+      const struct ptx_nir_spill *now;
+
+      if (spill_state_of(h) != SPILL_KNOWN)
+         continue;
+      now = spill_find(ctx->spills, ctx->nspills, h);
+      if (spill_state_of(now) == SPILL_KNOWN && now->space == h->space)
+         continue;
+
+      ptx_nir_fail(ctx, line, "a pointer kept in memory names the %s space at "
+                              "the label %s and %s at the jump back to it: an "
+                              "access through it cannot name both; keep one "
+                              "space in the slot in the loop",
+                   ptx_nir_space_names[h->space], label, spill_describe(now));
+      return false;
+   }
+
+   return true;
+}
+
 /* A jump to a label written already: no register changes or loses the space it had there. */
 static bool
 check_jump_back(struct ptx_nir_ctx *ctx, const struct label_state *st,
@@ -134,8 +321,12 @@ ptx_nir_note_jump(struct ptx_nir_ctx *ctx, const char *label, unsigned line)
 {
    struct label_state *st = label_state_of(ctx, label);
 
-   if (st->placed)
-      return check_jump_back(ctx, st, label, line);
+   if (st->placed) {
+      return check_jump_back(ctx, st, label, line) &&
+             check_spills_back(ctx, st, label, line);
+   }
+
+   ptx_nir_spills_join(ctx, &st->jump_spills);
 
    hash_table_foreach(ctx->regs, e) {
       const struct ptx_nir_reg *reg = e->data;
@@ -181,6 +372,15 @@ ptx_nir_enter_label(struct ptx_nir_ctx *ctx, const char *label, bool falls_in)
       reg->space = way_is_space(state) ? (enum ptx_nir_space)(state - 1)
                                        : PTX_NIR_NSPACES;
    }
+
+   /* The slots: the ways that jumped here, and the way that falls in. */
+   if (st->jump_spills.set) {
+      if (falls_in)
+         ptx_nir_spills_join(ctx, &st->jump_spills);
+      ptx_nir_spills_restore(ctx, &st->jump_spills);
+   }
+   ptx_nir_spills_free(&st->header_spills);
+   ptx_nir_spills_save(ctx, &st->header_spills);
 
    st->placed = true;
    hash_table_foreach(ctx->regs, e) {

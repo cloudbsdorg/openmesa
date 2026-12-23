@@ -59,8 +59,11 @@ lower_branch(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 static bool
 lower_return(struct ptx_nir_ctx *ctx)
 {
-   if (ctx->ret_block)
+   if (ctx->ret_block) {
+      /* The slots at this ret join with the ones at the other rets. */
+      ptx_nir_spills_join(ctx, &ctx->ret_spills);
       nir_goto(&ctx->b, ctx->ret_block);
+   }
    else
       nir_jump(&ctx->b, nir_jump_return);
    ctx->block = NULL;
@@ -328,6 +331,8 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->guard);
    struct ptx_nir_reg *dst = NULL;
+   struct ptx_nir_spill_set slots = { 0 };
+   unsigned spill_gen;
    enum ptx_nir_space space_before = PTX_NIR_NSPACES;
    bool conflict_before = false;
    nir_def *value, *cond;
@@ -356,10 +361,20 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       conflict_before = dst->space_conflict;
    }
 
+   ptx_nir_spills_save(ctx, &slots);
+   spill_gen = ctx->spill_gen;
+
    ctx->block = body;
    ctx->b.cursor = nir_after_block(body);
    if (!lower_unguarded(ctx, insn))
       return false;
+
+   /* A store under the guard joins with the slots as they were without it. */
+   if (spill_gen != ctx->spill_gen) {
+      ptx_nir_spills_join(ctx, &slots);
+      ptx_nir_spills_restore(ctx, &slots);
+   }
+   ptx_nir_spills_free(&slots);
 
    /*
     * CloudBSD fork: when the guard is false the register keeps what it held,

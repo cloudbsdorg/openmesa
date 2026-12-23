@@ -89,6 +89,7 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct hash_table *saved_spaces = ctx->label_spaces;
    struct hash_table *saved_aliases = ctx->aliases, *aliases;
    nir_block *saved_ret = ctx->ret_block, *cont;
+   struct ptx_nir_spill_set saved_ret_spills = ctx->ret_spills;
    unsigned i;
    int target;
 
@@ -128,14 +129,23 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    cont = nir_block_create(ctx->impl);
    ctx->aliases = aliases;
    ctx->ret_block = cont;
+   ctx->ret_spills = (struct ptx_nir_spill_set){ 0 };
    ctx->call_depth++;
 
    if (!ptx_nir_lower_function_body(ctx, layout))
       return false;
 
    /* The end of the body falls into the block after the call. */
-   if (ctx->block)
+   if (ctx->block) {
+      ptx_nir_spills_join(ctx, &ctx->ret_spills);
       nir_goto(&ctx->b, cont);
+   }
+
+   /* After the call the slots are the join of the ways out of the function. */
+   if (ctx->ret_spills.set)
+      ptx_nir_spills_restore(ctx, &ctx->ret_spills);
+   ptx_nir_spills_free(&ctx->ret_spills);
+   ctx->ret_spills = saved_ret_spills;
 
    ctx->call_depth--;
    ctx->layout = saved_layout;

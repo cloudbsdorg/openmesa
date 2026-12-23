@@ -124,6 +124,9 @@ ptx_nir_lower_load_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       if (!ptx_nir_store_to_reg(ctx, vec->elems[i].name, elem, insn->line))
          return false;
       ptx_nir_set_reg_space(ctx, vec->elems[i].name, prov[i]);
+      if (space == PTX_NIR_LOCAL &&
+          ptx_nir_spill_conflicts(ctx, base, offset + i * bytes, bytes))
+         ptx_nir_set_reg_conflict(ctx, vec->elems[i].name);
    }
    return true;
 }
@@ -156,9 +159,13 @@ ptx_nir_lower_store_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    nir_vec(&ctx->b, elems, n), (1u << n) - 1);
 
    if (space == PTX_NIR_LOCAL) {
-      for (i = 0; i < n; i++)
-         ptx_nir_spill_record(ctx, base, offset + i * bytes, bytes,
-                      ptx_nir_operand_space(ctx, &vec->elems[i]));
+      for (i = 0; i < n; i++) {
+         if (ptx_nir_operand_conflicts(ctx, &vec->elems[i]))
+            ptx_nir_spill_record_conflict(ctx, base, offset + i * bytes, bytes);
+         else
+            ptx_nir_spill_record(ctx, base, offset + i * bytes, bytes,
+                         ptx_nir_operand_space(ctx, &vec->elems[i]));
+      }
    }
    return true;
 }
