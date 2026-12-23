@@ -146,6 +146,9 @@ bool
 ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
                     const struct ptx_module *lib, struct ptx_diag *diag);
 
+/* The first device with the trap: NAK encodes BPT.TRAP from SM 7.0 (volta). */
+#define PTX_NIR_DEVICE_SM_TRAP 70
+
 /* The deepest chain of calls the link follows. */
 #define PTX_NIR_LINK_MAX_DEPTH 64
 

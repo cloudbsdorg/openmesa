@@ -4231,6 +4231,17 @@ impl SM70Op for OpExit {
     }
 }
 
+/// CloudBSD fork: the fields of the BPT instruction that makes a trap.
+mod bpt {
+    /// The opcode of BPT.
+    pub const OPCODE: u16 = 0x95c;
+    /// The bit that holds the immediate 1 of the trap (the immediate form).
+    pub const IMM_ONE_BIT: usize = 34;
+    /// The field of the mode of the BPT, and its value TRAP.
+    pub const MODE: std::ops::Range<usize> = 84..86;
+    pub const MODE_TRAP: u8 = 0b11;
+}
+
 impl SM70Op for OpTrap {
     fn legalize(&mut self, _b: &mut LegalizeBuilder) {
         // Nothing to do
@@ -4238,9 +4249,9 @@ impl SM70Op for OpTrap {
 
     fn encode(&self, e: &mut SM70Encoder<'_>) {
         /* The BPT with the TRAP mode and the immediate 1. */
-        e.set_opcode(0x95c);
-        e.set_bit(34, true);
-        e.set_field(84..86, 0b11_u8);
+        e.set_opcode(bpt::OPCODE);
+        e.set_bit(bpt::IMM_ONE_BIT, true);
+        e.set_field(bpt::MODE, bpt::MODE_TRAP);
     }
 }
 

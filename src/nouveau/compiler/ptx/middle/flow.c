@@ -84,6 +84,22 @@ lower_trap(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!ptx_nir_check_form(ctx, insn, 0, false))
       return false;
 
+   /*
+    * A conditional brkpt that continues needs the threads that did not take
+    * the breakpoint to come together again around it, which this builder does
+    * not build, so the form is refused rather than emitted in a shape the
+    * hardware does not run as written.  The guard is the guard of the
+    * instruction whatever the way the instruction is reached.
+    */
+   if (is_brkpt && insn->guard) {
+      ptx_nir_fail(ctx, insn->line, "the conditional brkpt is not "
+                    "supported yet: the threads that skip it must come "
+                    "together again around it, and this compiler does not "
+                    "build that; write the brkpt without a guard, or branch "
+                    "around it");
+      return false;
+   }
+
    /* trap and brkpt take no modifier (PTX ISA: trap; and brkpt;). */
    for (i = 0; i < insn->nmodifiers; i++) {
       ptx_nir_fail(ctx, insn->line,
@@ -373,21 +389,8 @@ ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!ptx_nir_refuse_ftz(ctx, insn))
       return false;
 
-   if (insn->guard) {
-      /*
-       * A conditional brkpt that continues needs the threads that skip it to
-       * come together again around it, which this builder does not build, so
-       * the form is refused rather than emitted in a shape the hardware does
-       * not run as written.
-       */
-      if (!strcmp(insn->opcode, "brkpt")) {
-         ptx_nir_fail(ctx, insn->line, "the conditional brkpt is not supported yet: "
-                       "the threads that skip it must come together again around "
-                       "it, and this compiler does not build that");
-         return false;
-      }
+   if (insn->guard)
       return lower_guarded(ctx, insn);
-   }
 
    return lower_unguarded(ctx, insn);
 }

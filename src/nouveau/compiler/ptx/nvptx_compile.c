@@ -168,14 +168,67 @@ target_runs_on(const struct ptx_module *m, unsigned sm, char *why, size_t n)
    return true;
 }
 
+/*
+ * The module uses no instruction the device has no encoding for: trap and
+ * brkpt are BPT.TRAP, which NAK encodes from SM 7.0 on.
+ */
+static bool
+device_has_forms(void *ctx, const struct ptx_module *m, unsigned sm, char *why,
+                 size_t n)
+{
+   const struct ptx_op_list *list;
+   unsigned i;
+
+   if (sm >= PTX_NIR_DEVICE_SM_TRAP)
+      return true;
+
+   list = ptx_ops_collect(ctx, m);
+   for (i = 0; i < list->nforms; i++) {
+      const char *op = list->forms[i].opcode;
+
+      if (!strcmp(op, "trap") || !strcmp(op, "brkpt")) {
+         snprintf(why, n, "line %u: %s needs a device of SM %u.%u or newer "
+                  "and the device is sm_%u", list->forms[i].first_line, op,
+                  PTX_NIR_DEVICE_SM_TRAP / 10, PTX_NIR_DEVICE_SM_TRAP % 10, sm);
+         return false;
+      }
+   }
+
+   return true;
+}
+
+/*
+ * Link the libdevice into the module, then ask the device again for the forms
+ * of the module: the functions it copied in may hold a trap.
+ */
+static bool
+link_for_device(void *ctx, struct ptx_module *m, const struct ptx_module *lib,
+                unsigned sm, char *why, size_t n)
+{
+   struct ptx_diag diag;
+
+   if (!ptx_nir_link_module(ctx, m, lib, &diag)) {
+      snprintf(why, n, "%s", diag.msg);
+      return false;
+   }
+   if (!device_has_forms(ctx, m, sm, why, n)) {
+      size_t len = strlen(why);
+
+      snprintf(why + len, n - len, " (in a function of the libdevice)");
+      return false;
+   }
+
+   return true;
+}
+
 /* The module and the libdevice both target an architecture the device runs. */
 static bool
-targets_run(const struct ptx_module *m, const struct ptx_module *lib,
+targets_run(void *ctx, const struct ptx_module *m, const struct ptx_module *lib,
             unsigned sm, char *why, size_t n)
 {
    char lib_why[192];
 
-   if (!target_runs_on(m, sm, why, n))
+   if (!target_runs_on(m, sm, why, n) || !device_has_forms(ctx, m, sm, why, n))
       return false;
    if (lib && !target_runs_on(lib, sm, lib_why, sizeof(lib_why))) {
       snprintf(why, n, "the libdevice: %s", lib_why);
@@ -597,10 +650,10 @@ main(int argc, char **argv)
       if (lib)
          report_unresolved(ctx, m, lib);
       rc = dry_run(ctx, m, sm, json);
-   } else if (!rc && !targets_run(m, lib, sm, why, sizeof(why)))
+   } else if (!rc && !targets_run(ctx, m, lib, sm, why, sizeof(why)))
       rc = refuse("%s", why);
-   else if (!rc && lib && !ptx_nir_link_module(ctx, m, lib, &diag))
-      rc = refuse("%s", diag.msg);
+   else if (!rc && lib && !link_for_device(ctx, m, lib, sm, why, sizeof(why)))
+      rc = refuse("%s", why);
    else if (!rc)
       rc = compile_all(ctx, m, sm, json, warps);
 

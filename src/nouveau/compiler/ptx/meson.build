@@ -249,6 +249,13 @@ test(
   suite : ['nvptx'],
 )
 
+test(
+  'nvptx_device',
+  prog_python,
+  args : [files('tests/nvptx_device_test.py'), nvptx_compile],
+  suite : ['nvptx'],
+)
+
 install_man('nvptx-compile.1')
 install_headers('ptx_launch.h', subdir : 'cuda-native')
 install_data(

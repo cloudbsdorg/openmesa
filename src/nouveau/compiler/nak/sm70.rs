@@ -7,6 +7,12 @@ use crate::sm120_instr_latencies::SM120Latency;
 use crate::sm70_encode::*;
 use crate::sm75_instr_latencies::SM75Latency;
 use crate::sm80_instr_latencies::SM80Latency;
+
+/// CloudBSD fork: the stall of a trap, and the SM whose trap stalls less.
+const TRAP_STALL: u32 = 5;
+const TRAP_STALL_SHORT: u32 = 1;
+const TRAP_SM_SHORT_STALL: u8 = 90;
+
 pub struct ShaderModel70 {
     sm: u8,
 }
@@ -190,12 +196,12 @@ impl ShaderModel for ShaderModel70 {
                 }
             }
             Op::Nanosleep(_) => 5,
-            /* The trap: stall 5, 1 on target 90. */
+            /* CloudBSD fork: the stall of the trap: 5, and 1 on SM 9.0. */
             Op::Trap(_) => {
-                if self.sm == 90 {
-                    1
+                if self.sm == TRAP_SM_SHORT_STALL {
+                    TRAP_STALL_SHORT
                 } else {
-                    5
+                    TRAP_STALL
                 }
             }
             Op::CCtl(_op) => {
