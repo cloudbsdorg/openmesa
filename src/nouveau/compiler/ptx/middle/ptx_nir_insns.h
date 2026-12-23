@@ -101,4 +101,15 @@ ptx_nir_lower_match(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 bool
 ptx_nir_lower_nanosleep(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/*
+ * The flush of the denormals of a float of a type (given as bits), each to
+ * the zero of its sign; f32, f16 and the two halves of f16x2 have the form.
+ */
+nir_def *
+ptx_nir_flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x,
+                       const struct ptx_nir_ty *ty);
+
+bool
+ptx_nir_has_ftz_form(const struct ptx_nir_ty *ty);
+
 #endif

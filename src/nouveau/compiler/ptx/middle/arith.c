@@ -191,6 +191,23 @@ check_arith_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
    }
 
+   /* The .ftz is a form of the floats: an integer add or mul names none. */
+   if (!ty->is_float && ptx_nir_has_modifier(insn, "ftz")) {
+      ptx_nir_fail(ctx, insn->line, "the modifier ftz of the instruction %s "
+                            "exists for the floats, not for %s: drop .ftz",
+                   insn->opcode, ptx_type_name(ty->type));
+      return false;
+   }
+
+   /* The .ftz of the ISA is a form of the f32 (and of the halves, which have their own flush). */
+   if (ty->is_float && ty->bits == 64 && !op->is_mad &&
+       ptx_nir_has_modifier(insn, "ftz")) {
+      ptx_nir_fail(ctx, insn->line, "the modifier ftz of the instruction %s "
+                            "exists for f32, not for .f64: drop .ftz",
+                   insn->opcode);
+      return false;
+   }
+
    return check_minmax_form(ctx, insn, ty);
 }
 
@@ -245,20 +262,18 @@ check_minmax_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                                "acceptable", insn->opcode);
          return false;
       }
+      if (ptx_nir_has_modifier(insn, "abs")) {
+         ptx_nir_fail(ctx, insn->line, "the modifier abs of %s is not "
+                               "supported by this compiler: .abs is the "
+                               "second half of .xorsign.abs, which does not "
+                               "take the absolute value alone; remove it "
+                               "only if the plain form is acceptable",
+                      insn->opcode);
+         return false;
+      }
    }
 
    return true;
-}
-
-/* Flush a denormal float (given as bits) to the zero of its sign. */
-static nir_def *
-flush_denormal(struct ptx_nir_ctx *ctx, nir_def *x)
-{
-   nir_builder *b = &ctx->b;
-   nir_def *mag = nir_iand_imm(b, x, 0x7fffffff);
-
-   return nir_bcsel(b, nir_ult(b, mag, nir_imm_int(b, 0x00800000)),
-                    nir_iand_imm(b, x, 0x80000000), x);
 }
 
 /*
@@ -272,11 +287,21 @@ static nir_def *
 div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
         nir_def *b)
 {
+   const struct ptx_nir_ty f32 = { 32, true, true, PTX_TYPE_F32 };
    bool ftz = ptx_nir_has_modifier(insn, "ftz");
    nir_def *r;
 
-   if (ptx_nir_has_modifier(insn, "approx") || ptx_nir_has_modifier(insn, "full"))
-      return nir_fdiv(&ctx->b, a, b);
+   if (ptx_nir_has_modifier(insn, "approx") || ptx_nir_has_modifier(insn, "full")) {
+      nir_def *q;
+
+      /* The .ftz of the fast forms flushes the operands and the quotient. */
+      if (ftz) {
+         a = ptx_nir_flush_denormal(ctx, a, &f32);
+         b = ptx_nir_flush_denormal(ctx, b, &f32);
+      }
+      q = nir_fdiv(&ctx->b, a, b);
+      return ftz ? ptx_nir_flush_denormal(ctx, q, &f32) : q;
+   }
 
    if (!ptx_nir_has_modifier(insn, "rn")) {
       ptx_nir_fail(ctx, insn->line, "div.f32 needs a form: .rn (IEEE), .approx or "
@@ -285,11 +310,11 @@ div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a,
    }
 
    if (ftz) {
-      a = flush_denormal(ctx, a);
-      b = flush_denormal(ctx, b);
+      a = ptx_nir_flush_denormal(ctx, a, &f32);
+      b = ptx_nir_flush_denormal(ctx, b, &f32);
    }
    r = ptx_nir_div_rn_f32(&ctx->b, a, b, NULL, NULL);
-   return ftz ? flush_denormal(ctx, r) : r;
+   return ftz ? ptx_nir_flush_denormal(ctx, r, &f32) : r;
 }
 
 /*
@@ -385,14 +410,14 @@ mad_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (ty->is_float)
       ctx->b.fp_math_ctrl |= nir_fp_exact;
    if (ftz) {
-      a = flush_denormal(ctx, a);
-      b = flush_denormal(ctx, b);
-      c = flush_denormal(ctx, c);
+      a = ptx_nir_flush_denormal(ctx, a, ty);
+      b = ptx_nir_flush_denormal(ctx, b, ty);
+      c = ptx_nir_flush_denormal(ctx, c, ty);
    }
    r = arith_result(ctx, op, dst_ty, ptx_nir_has_modifier(insn, "hi"), a, b, c);
    ctx->b.fp_math_ctrl = saved;
    if (ftz)
-      r = flush_denormal(ctx, r);
+      r = ptx_nir_flush_denormal(ctx, r, ty);
    if (fp_mad && ptx_nir_has_modifier(insn, "sat"))
       r = nir_fsat(&ctx->b, r);
 
@@ -608,9 +633,9 @@ ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    ftz = ptx_nir_has_modifier(insn, "ftz");
-   if (ftz && !ty.is_float) {
-      ptx_nir_fail(ctx, insn->line, "the modifier .ftz is a form of the floats of "
-                            "neg only");
+   if (ftz && !ptx_nir_has_ftz_form(&ty)) {
+      ptx_nir_fail(ctx, insn->line, "neg.ftz exists for f32, f16 and f16x2, "
+                            "not for .%s: drop .ftz", ptx_type_name(ty.type));
       return false;
    }
 
@@ -619,10 +644,13 @@ ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    if (ftz)
-      a = flush_denormal(ctx, a);
-   r = nir_build_alu1(&ctx->b, ty.is_float ? nir_op_fneg : nir_op_ineg, a);
+      a = ptx_nir_flush_denormal(ctx, a, &ty);
+   if (ty.type == PTX_TYPE_F16X2 || ty.type == PTX_TYPE_BF16X2)
+      r = nir_ixor(&ctx->b, a, nir_imm_int(&ctx->b, 0x80008000)); /* both signs */
+   else
+      r = nir_build_alu1(&ctx->b, ty.is_float ? nir_op_fneg : nir_op_ineg, a);
    if (ftz)
-      r = flush_denormal(ctx, r);
+      r = ptx_nir_flush_denormal(ctx, r, &ty);
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }
@@ -661,13 +689,18 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                             "rounded to nearest even) or .approx");
       return false;
    }
+   if (approx && ptx_nir_has_modifier(insn, "rn")) {
+      ptx_nir_fail(ctx, insn->line, "rcp.f32 names both .rn and .approx: write "
+                            "one of them");
+      return false;
+   }
 
    x = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
    if (!x)
       return false;
 
    if (ftz)
-      x = flush_denormal(ctx, x);
+      x = ptx_nir_flush_denormal(ctx, x, &ty);
 
    if (approx)
       r = nir_frcp(&ctx->b, x);
@@ -676,7 +709,7 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                              NULL);
 
    if (ftz)
-      r = flush_denormal(ctx, r);
+      r = ptx_nir_flush_denormal(ctx, r, &ty);
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }

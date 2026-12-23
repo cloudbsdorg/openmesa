@@ -72,6 +72,17 @@ test_abs_values(void)
       { "abs.f16", ".b16", "b16", 0xbc00, 0x3c00, false },
       { "abs.bf16", ".b16", "b16", 0xbf80, 0x3f80, false },
       { "abs.f16x2", ".b32", "b32", 0x8001bc00u, 0x00013c00u, false },
+      /* neg.ftz flushes a denormal to the zero of its sign, then flips it. */
+      { "neg.ftz.f32", ".b32", "b32", 0x00000001u, 0x80000000u, false },
+      { "neg.ftz.f32", ".b32", "b32", 0x3f800000u, 0xbf800000u, false },
+      { "neg.ftz.f16", ".b16", "b16", 0x0001, 0x8000, false },
+      { "neg.ftz.f16", ".b16", "b16", 0x8001, 0x0000, false },
+      { "neg.ftz.f16", ".b16", "b16", 0x3c00, 0xbc00, false },
+      { "neg.ftz.f16x2", ".b32", "b32", 0x80013c00u, 0x0000bc00u, false },
+      { "neg.f16", ".b16", "b16", 0x0001, 0x8001, false },
+      { "neg.f16x2", ".b32", "b32", 0x80013c00u, 0x0001bc00u, false },
+      { "neg.bf16", ".b16", "b16", 0x3f80, 0xbf80, false },
+      { "neg.bf16x2", ".b32", "b32", 0x3f80bf80u, 0xbf803f80u, false },
       { "abs.bf16x2", ".b32", "b32", 0xbf80ff80u, 0x3f807f80u, false },
    };
    unsigned shown = 0, bad = 0, i;

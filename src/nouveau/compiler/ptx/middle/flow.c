@@ -369,6 +369,10 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 bool
 ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
+   /* An instruction that has no .ftz form is refused when it names one. */
+   if (!ptx_nir_refuse_ftz(ctx, insn))
+      return false;
+
    if (insn->guard) {
       /*
        * A conditional brkpt that continues needs the threads that skip it to

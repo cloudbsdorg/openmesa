@@ -185,10 +185,36 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!op)
       return false;
 
+   /* No type but f32 and f16 has the .ftz of setp. */
+   if (ptx_nir_has_modifier(insn, "ftz") &&
+       (!ptx_nir_has_ftz_form(&ty) || ty.type == PTX_TYPE_F16X2)) {
+      ptx_nir_fail(ctx, insn->line, "setp.ftz exists for f32 and f16, not "
+                            "for %s: drop .ftz", ptx_type_name(ty.type));
+      return false;
+   }
+
    a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
    b = ptx_nir_operand_value(ctx, &insn->operands[2], &ty, insn);
    if (!a || !b)
       return false;
+
+   /* setp.ftz of f32 and of f16 flushes both operands. */
+   if (ptx_nir_has_modifier(insn, "ftz")) {
+      a = ptx_nir_flush_denormal(ctx, a, &ty);
+      b = ptx_nir_flush_denormal(ctx, b, &ty);
+   }
+
+   /*
+    * CloudBSD fork: a bf16 is the high half of an f32, so it is compared as
+    * the f32 it is (exact), and not as the bits of an IEEE half.
+    */
+   if (ty.type == PTX_TYPE_BF16) {
+      const struct ptx_nir_ty f32 = { 32, true, true, PTX_TYPE_F32 };
+
+      a = ptx_nir_bf16_to_f32(&ctx->b, a);
+      b = ptx_nir_bf16_to_f32(&ctx->b, b);
+      ty = f32;
+   }
 
    r = compare_result(ctx, op, &ty, a, b, insn->line);
    if (!r)
@@ -289,12 +315,54 @@ cvt_types(const struct ptx_insn *insn, struct ptx_nir_ty *dst,
    return have_dst;
 }
 
+/* The forms of cvt the builder does not lower are refused, with the way out. */
+static bool
+cvt_forms_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+             const struct ptx_nir_ty *dst, const struct ptx_nir_ty *src)
+{
+   if (dst->type == PTX_TYPE_F16X2 || dst->type == PTX_TYPE_BF16X2 ||
+       src->type == PTX_TYPE_F16X2 || src->type == PTX_TYPE_BF16X2) {
+      ptx_nir_fail(ctx, insn->line, "the packed half conversion of cvt is not "
+                            "supported yet: convert the halves one by one");
+      return false;
+   }
+
+   /* rzi rounds to an integer: for an integer result f2i does it, no more. */
+   if (dst->is_float && ptx_nir_has_modifier(insn, "rzi")) {
+      ptx_nir_fail(ctx, insn->line, "the modifier rzi of the instruction cvt is not "
+                            "supported yet for a float result");
+      return false;
+   }
+
+   /* CloudBSD fork: a 64-bit integer to bf16 would round twice (bf16.c). */
+   if (dst->type == PTX_TYPE_BF16 && !src->is_float && src->bits > 32) {
+      ptx_nir_fail(ctx, insn->line, "a conversion of a 64-bit integer to bf16 "
+                            "is not supported: no float holds it exactly, so "
+                            "a rounding to f64 first could give a wrong last "
+                            "bit; write cvt.rn.f64.s64 (or .u64) and then "
+                            "cvt.rn.bf16.f64 yourself if that error is "
+                            "acceptable");
+      return false;
+   }
+
+   if (ptx_nir_has_modifier(insn, "ftz") && src->type != PTX_TYPE_F32) {
+      ptx_nir_fail(ctx, insn->line, "cvt.ftz is the form of an f32 source "
+                            "(cvt.ftz.dtype.f32), and this one converts %s "
+                            "from %s: drop .ftz", ptx_type_name(dst->type),
+                   ptx_type_name(src->type));
+      return false;
+   }
+
+   return true;
+}
+
 /* cvt: the conversion of a value. */
 bool
 ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_ty dst, src;
    nir_def *value, *r;
+   bool ftz;
 
    if (!ptx_nir_check_form(ctx, insn, 2, true) || !ptx_nir_refuse_modifiers(ctx, insn, false))
       return false;
@@ -305,34 +373,20 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
-   if (dst.type == PTX_TYPE_F16X2 || dst.type == PTX_TYPE_BF16X2 ||
-       src.type == PTX_TYPE_F16X2 || src.type == PTX_TYPE_BF16X2) {
-      ptx_nir_fail(ctx, insn->line, "the packed half conversion of cvt is not "
-                            "supported yet: convert the halves one by one");
+   if (!cvt_forms_ok(ctx, insn, &dst, &src))
       return false;
-   }
 
-   /* rzi rounds to an integer: for an integer result f2i does it, no more. */
-   if (dst.is_float && ptx_nir_has_modifier(insn, "rzi")) {
-      ptx_nir_fail(ctx, insn->line, "the modifier rzi of the instruction cvt is not "
-                            "supported yet for a float result");
-      return false;
-   }
-
-   /* CloudBSD fork: a 64-bit integer to bf16 would round twice (bf16.c). */
-   if (dst.type == PTX_TYPE_BF16 && !src.is_float && src.bits > 32) {
-      ptx_nir_fail(ctx, insn->line, "a conversion of a 64-bit integer to bf16 "
-                            "is not supported: no float holds it exactly, so "
-                            "a rounding to f64 first could give a wrong last "
-                            "bit; write cvt.rn.f64.s64 (or .u64) and then "
-                            "cvt.rn.bf16.f64 yourself if that error is "
-                            "acceptable");
-      return false;
-   }
-
+   ftz = ptx_nir_has_modifier(insn, "ftz");
    value = ptx_nir_operand_value(ctx, &insn->operands[1], &src, insn);
    if (!value)
       return false;
+
+   /*
+    * The .ftz of cvt is the form of an f32 source (cvt.ftz.dtype.f32): it
+    * flushes the denormals of the input and of the result.
+    */
+   if (ftz)
+      value = ptx_nir_flush_denormal(ctx, value, &src);
 
    /*
     * CloudBSD fork: a conversion that touches a float is exact too: the
@@ -347,6 +401,9 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    } else {
       r = convert_value(ctx, value, &src, &dst);
    }
+
+   if (ftz && ptx_nir_has_ftz_form(&dst))
+      r = ptx_nir_flush_denormal(ctx, r, &dst);
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }

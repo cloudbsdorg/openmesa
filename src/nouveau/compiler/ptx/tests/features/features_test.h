@@ -149,6 +149,9 @@ void
 run_joins(void);
 
 void
+run_ftzforms(void);
+
+void
 run_vote(void);
 
 void

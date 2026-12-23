@@ -122,7 +122,6 @@ test_neg(void)
    for (t = 0; t < ARRAY_SIZE(tys); t++) {
       unsigned bits = tys[t].bits;
       uint64_t mask = mask_of(bits);
-      uint64_t sign = 1ull << (bits - 1);
 
       for (fi = 0; fi < (tys[t].is_float ? 2u : 1u); fi++) {
          bool ftz = fi == 1;
@@ -174,7 +173,7 @@ test_neg(void)
    refused("neg.ftz on an integer",
            ".visible .entry k()\n{\n\t.reg .b32 %r<3>;\n"
            "\tneg.ftz.s32 %r1, %r2;\n\tret;\n}\n", "k",
-           "the modifier .ftz is a form of the floats of neg only");
+           "neg.ftz exists for f32, f16 and f16x2, not for .s32: drop .ftz");
 }
 
 void

@@ -213,6 +213,32 @@ ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod)
 }
 
 bool
+ptx_nir_refuse_ftz(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   /* The instructions of the ISA that have a .ftz form (the float operations). */
+   static const char *const ftz_opcodes[] = {
+      "add", "sub", "mul", "mad", "fma", "div", "rcp", "sqrt", "rsqrt", "abs",
+      "neg", "min", "max", "setp", "set", "cvt", "ex2", "lg2", "sin", "cos",
+      "tanh",
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(ftz_opcodes); i++) {
+      if (!strcmp(insn->opcode, ftz_opcodes[i]))
+         return true;
+   }
+
+   if (ptx_nir_has_modifier(insn, "ftz")) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s has no .ftz form: it "
+                            "does not flush denormals; drop .ftz",
+                   insn->opcode);
+      return false;
+   }
+
+   return true;
+}
+
+bool
 ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    const struct ptx_operand *dst = &insn->operands[0];
