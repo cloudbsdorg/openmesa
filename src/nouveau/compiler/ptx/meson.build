@@ -233,6 +233,17 @@ test(
   suite : ['nvptx'],
 )
 
+test(
+  'nvptx_link',
+  prog_python,
+  args : [
+    files('tests/nvptx_link_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
+  suite : ['nvptx'],
+)
+
 install_man('nvptx-compile.1')
 install_headers('ptx_launch.h', subdir : 'cuda-native')
 install_data(

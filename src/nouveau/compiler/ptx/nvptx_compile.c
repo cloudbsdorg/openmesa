@@ -168,6 +168,23 @@ target_runs_on(const struct ptx_module *m, unsigned sm, char *why, size_t n)
    return true;
 }
 
+/* The module and the libdevice both target an architecture the device runs. */
+static bool
+targets_run(const struct ptx_module *m, const struct ptx_module *lib,
+            unsigned sm, char *why, size_t n)
+{
+   char lib_why[192];
+
+   if (!target_runs_on(m, sm, why, n))
+      return false;
+   if (lib && !target_runs_on(lib, sm, lib_why, sizeof(lib_why))) {
+      snprintf(why, n, "the libdevice: %s", lib_why);
+      return false;
+   }
+
+   return true;
+}
+
 static void
 write_json(FILE *f, unsigned sm, const struct kernel *k, unsigned nk)
 {
@@ -476,8 +493,13 @@ report_unresolved(void *ctx, const struct ptx_module *m,
 {
    const char **names;
    unsigned n, i;
+   bool cut;
 
-   names = ptx_nir_unresolved_calls(ctx, m, lib, &n);
+   names = ptx_nir_unresolved_calls(ctx, m, lib, &n, &cut);
+   if (cut)
+      fprintf(stderr, "nvptx-compile: warning: the calls of the libdevice are "
+              "nested deeper than %u: the calls that cannot be linked are not "
+              "all named\n", PTX_NIR_LINK_MAX_DEPTH);
    for (i = 0; i < n; i++)
       fprintf(stderr, "nvptx-compile: warning: the call of %s is not in the "
               "module or the libdevice\n", names[i]);
@@ -575,7 +597,7 @@ main(int argc, char **argv)
       if (lib)
          report_unresolved(ctx, m, lib);
       rc = dry_run(ctx, m, sm, json);
-   } else if (!rc && !target_runs_on(m, sm, why, sizeof(why)))
+   } else if (!rc && !targets_run(m, lib, sm, why, sizeof(why)))
       rc = refuse("%s", why);
    else if (!rc && lib && !ptx_nir_link_module(ctx, m, lib, &diag))
       rc = refuse("%s", diag.msg);

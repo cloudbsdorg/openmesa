@@ -146,13 +146,18 @@ bool
 ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
                     const struct ptx_module *lib, struct ptx_diag *diag);
 
+/* The deepest chain of calls the link follows. */
+#define PTX_NIR_LINK_MAX_DEPTH 64
+
 /*
  * The calls of a module that neither it nor the libdevice defines, in the
- * order they are read.
+ * order they are read.  *cut is set when a chain of calls was deeper than
+ * PTX_NIR_LINK_MAX_DEPTH: the list is then not complete.
  */
 const char **
 ptx_nir_unresolved_calls(void *mem_ctx, const struct ptx_module *m,
-                         const struct ptx_module *lib, unsigned *count);
+                         const struct ptx_module *lib, unsigned *count,
+                         bool *cut);
 
 #ifdef __cplusplus
 }
