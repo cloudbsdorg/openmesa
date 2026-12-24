@@ -155,6 +155,25 @@ ptx_nir_reg_ty(struct ptx_nir_ctx *ctx, const char *name, struct ptx_nir_ty *ty,
                unsigned line);
 
 /*
+ * CloudBSD fork: the checks of an address that may be the address of an
+ * initialized object (constaddr.c): false, and a diagnostic, when an access
+ * through the base register, or a store of the value register, is refused.
+ */
+bool
+ptx_nir_insn_names_space(const struct ptx_insn *insn, enum ptx_nir_space want);
+
+bool
+ptx_nir_check_constdata_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                              const struct ptx_operand *value,
+                              const struct ptx_operand *addr_base,
+                              enum ptx_nir_space space);
+
+bool
+ptx_nir_check_constdata_address(struct ptx_nir_ctx *ctx,
+                                const struct ptx_operand *base,
+                                const struct ptx_insn *insn);
+
+/*
  * CloudBSD fork: the state space of an operand, when the builder knows it: a
  * register whose value came from a cvta or an address, or an object of a
  * state space.  PTX_NIR_NSPACES when it does not know.

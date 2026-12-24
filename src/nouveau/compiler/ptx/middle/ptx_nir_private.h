@@ -73,6 +73,15 @@ struct ptx_nir_reg {
 
    /* The ways into a label gave the register two spaces: it has none. */
    bool space_conflict;
+
+   /*
+    * The register may hold the address of an initialized object of the module
+    * (constant data, read through the constant buffer of the launch): a
+    * value of the register comes from such an address by a copy or by
+    * arithmetic.  Found for the whole function before it is lowered, so it
+    * does not depend on the way the code is reached.
+    */
+   bool maybe_const;
 };
 
 /* One object of the module: a shared or a local array. */

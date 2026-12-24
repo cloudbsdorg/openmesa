@@ -901,6 +901,60 @@ def described(schema, path="$"):
 check(described(dry_schema) is None, "every property of the dry schema says what it is",
       described(dry_schema))
 
+# The address of an initialized object that the builder can no longer follow.
+# A table is constant data, read through the constant buffer of the launch; an
+# access through an address that may be the address of a table, made where the
+# builder does not know which one, would read global memory at an offset and run
+# with a wrong value.  It is refused, with the register named.  The accesses the
+# builder follows (a mov and an add of an offset, a loop, ld.const) still build.
+TABLES = (HEADER + ".const .align 4 .b32 ta[4] = {1, 2, 3, 4};\n"
+          ".const .align 4 .b32 tb[4] = {5, 6, 7, 8};\n")
+
+
+def table_kernel(body):
+    return (TABLES + ".visible .entry k(.param .u64 p, .param .u32 c)\n{\n"
+            "\t.reg .b64 %rd<8>;\n\t.reg .b32 %r<4>;\n\t.reg .pred %p<3>;\n"
+            "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd1, %rd1;\n"
+            "\tld.param.u32 %r1, [c];\n\tsetp.ne.u32 %p1, %r1, 0;\n" + body +
+            "\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n")
+
+
+SELECT = ("\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n"
+          "\tselp.u64 %rd4, %rd2, %rd3, %p1;\n")
+CONST_REFUSAL = "may be the address of an initialized object"
+for what, body in (
+        ("a select of two tables, read with ld.global",
+         SELECT + "\tld.global.u32 %r2, [%rd4+4];\n"),
+        ("a select of two tables, read through the generic address",
+         SELECT + "\tld.u32 %r2, [%rd4+4];\n"),
+        ("a select of two tables, moved and read with ld.global",
+         SELECT + "\tmov.u64 %rd5, %rd4;\n\tld.global.u32 %r2, [%rd5];\n"),
+        ("a select of two tables, indexed and read with ld.global",
+         SELECT + "\tcvt.u64.u32 %rd6, %r1;\n\tshl.b64 %rd6, %rd6, 2;\n"
+         "\tadd.u64 %rd5, %rd4, %rd6;\n\tld.global.u32 %r2, [%rd5];\n")):
+    rc, out, err = run(["--sm", "120"], table_kernel(body))
+    # A generic access is refused before, for it names no space at all.
+    want = ("does not name the state space" if "generic" in what else CONST_REFUSAL)
+    check(rc == 1 and want in err, "refusal: " + what, (rc, err[:200]))
+
+rc, out, err = run(["--sm", "120"], table_kernel(
+    "\tmov.u32 %r2, 0;\n" + SELECT + "\tst.global.u64 [%rd1+8], %rd4;\n"))
+check(rc == 1 and "may hold the address of an initialized object" in err,
+      "refusal: the address of a table is stored to global memory", (rc, err[:200]))
+
+for what, body in (
+        ("a table read at an offset the builder follows",
+         "\tmov.u64 %rd2, ta;\n\tadd.u64 %rd2, %rd2, 8;\n"
+         "\tld.global.u32 %r2, [%rd2];\n"),
+        ("a table read in a loop",
+         "\tmov.u64 %rd4, ta;\n\tmov.u32 %r3, 0;\n\tmov.u32 %r2, 0;\n"
+         "LOOP:\n\tld.global.u32 %r2, [%rd4];\n\tadd.u64 %rd4, %rd4, 4;\n"
+         "\tadd.u32 %r3, %r3, 1;\n\tsetp.lt.u32 %p2, %r3, 3;\n\t@%p2 bra LOOP;\n"),
+        ("a select of two tables read with ld.const",
+         SELECT + "\tld.const.u32 %r2, [%rd4+4];\n")):
+    rc, out, err = run(["--sm", "120"], table_kernel(body))
+    check(rc == 0, "a build: " + what, (rc, err[:200]))
+
 # The fences survive to the final code.  The test reads the code NAK emits
 # (NAK_DEBUG=print lists the final instructions, each with its delay): a fence
 # that builds with status 0 and leaves no MEMBAR in it is a fence lost without
@@ -1046,6 +1100,94 @@ for name in corpus:
                 check(re.search(dst, final) is not None,
                       "SM %d: %s of %s is in the final code" % (sm, what, name),
                       "no line of the final code matches %s (%d lines)" % (dst, len(lines)))
+
+# The other ways the address of a table could get away from the builder, each
+# refused or followed to the end: passed to a function, returned by one, stored
+# to shared, global or local memory and loaded again, put in the initializer of
+# a table, taken apart into halves, masked.
+ID_FUNC = (".func (.param .b64 func_retval0) idf(.param .b64 a)\n{\n"
+           "\t.reg .b64 %rd<3>;\n\tld.param.b64 %rd1, [a];\n"
+           "\tst.param.b64 [func_retval0+0], %rd1;\n\tret;\n}\n")
+TAB_FUNC = (".func (.param .b64 func_retval0) gettab()\n{\n\t.reg .b64 %rd<3>;\n"
+            "\tmov.u64 %rd1, ta;\n\tst.param.b64 [func_retval0+0], %rd1;\n\tret;\n}\n")
+CALL_ID = ("\tmov.u64 %rd2, ta;\n\t{\n\t.param .b64 param0;\n\t.param .b64 retval0;\n"
+           "\tst.param.b64 [param0+0], %rd2;\n\tcall.uni (retval0), idf, (param0);\n"
+           "\tld.param.b64 %rd4, [retval0+0];\n\t}\n\tld.global.u32 %r2, [%rd4];\n")
+CALL_GET = ("\t{\n\t.param .b64 retval0;\n\tcall.uni (retval0), gettab, ();\n"
+            "\tld.param.b64 %rd4, [retval0+0];\n\t}\n\tld.global.u32 %r2, [%rd4];\n")
+
+
+def kernel_with(funcs, body, decls=""):
+    return (TABLES + funcs + ".visible .entry k(.param .u64 p, .param .u32 c)\n{\n"
+            "\t.reg .b64 %rd<8>;\n\t.reg .b32 %r<8>;\n\t.reg .pred %p<3>;\n" + decls +
+            "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd1, %rd1;\n"
+            "\tld.param.u32 %r1, [c];\n\tsetp.ne.u32 %p1, %r1, 0;\n" + body +
+            "\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n")
+
+
+for what, funcs, body, decls, want in (
+        ("the address of a table passed to a function", ID_FUNC, CALL_ID, "",
+         "passed to a function"),
+        ("the address of a table returned by a function", TAB_FUNC, CALL_GET, "",
+         "passed to a function"),
+        ("the address of a table stored to shared memory", "",
+         "\tmov.u64 %rd2, ta;\n\tst.shared.u64 [sh], %rd2;\n\tld.shared.u64 %rd4, [sh];\n"
+         "\tld.global.u32 %r2, [%rd4];\n", "\t.shared .align 8 .b8 sh[8];\n",
+         "may hold the address"),
+        ("the address of a table stored to global memory by an atomic", "",
+         "\tmov.u64 %rd2, ta;\n\tatom.global.exch.b64 %rd5, [%rd1+16], %rd2;\n"
+         "\tmov.u32 %r2, 0;\n", "", "may hold the address"),
+        ("the address of a table stored as a vector", "",
+         "\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n"
+         "\tst.global.v2.u64 [%rd1+16], {%rd2, %rd3};\n\tmov.u32 %r2, 0;\n", "",
+         "may hold the address"),
+        ("the address of a table taken apart and put together", "",
+         "\tmov.u64 %rd2, ta;\n\tmov.b64 {%r4, %r5}, %rd2;\n\tmov.b64 %rd6, {%r4, %r5};\n"
+         "\tld.global.u32 %r2, [%rd6];\n", "", CONST_REFUSAL),
+        ("the address of a table cut to 32 bits and widened", "",
+         "\tmov.u64 %rd2, ta;\n\tcvt.u32.u64 %r4, %rd2;\n\tcvt.u64.u32 %rd6, %r4;\n"
+         "\tld.global.u32 %r2, [%rd6];\n", "", CONST_REFUSAL),
+        ("the address of a table masked", "",
+         "\tmov.u64 %rd2, ta;\n\tand.b64 %rd6, %rd2, 0xffffffff;\n"
+         "\tld.global.u32 %r2, [%rd6];\n", "", CONST_REFUSAL)):
+    rc, out, err = run(["--sm", "120"], kernel_with(funcs, body, decls))
+    check(rc == 1 and want in err, "refusal: " + what, (rc, err[:240]))
+
+# The initializer of a table holds the address of another: not represented, and
+# refused with the object named, never zero filled.
+rc, out, err = run(["--sm", "120"], TABLES + ".const .align 8 .u64 ptrs[2] = {ta, tb};\n"
+                   ".visible .entry k()\n{\n\tret;\n}\n")
+check(rc == 1 and "ptrs" in err, "refusal: a table of pointers to tables names the "
+      "object", (rc, err[:240]))
+
+# Through local memory the builder follows the address: it either reads the table
+# with a constant load or refuses; it never builds a global load of the offset.
+rc, lines = final_code(120, kernel_with(
+    "", "\tmov.u64 %rd2, ta;\n\tst.local.u64 [sp], %rd2;\n\tld.local.u64 %rd4, [sp];\n"
+        "\tld.global.u32 %r2, [%rd4];\n", "\t.local .align 8 .b8 sp[8];\n"))
+check(rc == 1 or (rc == 0 and any("ldc" in ln for ln in lines) and
+                  not any("ld.global" in ln for ln in lines)),
+      "the address of a table stored to local memory and loaded is followed (a "
+      "constant load) or refused", "rc=%d lines=%d" % (rc, len(lines)))
+
+# An initialized .global object is a table as well; red stores a value as an
+# atom does; a compare of two table addresses is a truth value, not an address.
+GTAB = (HEADER + ".global .align 4 .b32 ga[4] = {1, 2, 3, 4};\n"
+        ".global .align 4 .b32 gb[4] = {5, 6, 7, 8};\n")
+rc, out, err = run(["--sm", "120"], kernel_with("", "\tmov.u64 %rd2, ga;\n\tmov.u64 %rd3, gb;\n"
+                   "\tselp.u64 %rd4, %rd2, %rd3, %p1;\n\tld.global.u32 %r2, [%rd4];\n"
+                   ).replace(TABLES, GTAB))
+check(rc == 1 and CONST_REFUSAL in err,
+      "refusal: a select of two initialized .global objects, read with ld.global",
+      (rc, err[:200]))
+rc, out, err = run(["--sm", "120"], kernel_with("", "\tmov.u64 %rd2, ta;\n"
+                   "\tred.global.add.u64 [%rd1+16], %rd2;\n\tmov.u32 %r2, 0;\n"))
+check(rc == 1 and "may hold the address" in err,
+      "refusal: the address of a table is the value of a red", (rc, err[:200]))
+rc, out, err = run(["--sm", "120"], kernel_with("", SELECT +
+                   "\tsetp.eq.u64 %p2, %rd4, %rd2;\n\tselp.u32 %r2, 1, 0, %p2;\n"))
+check(rc == 0, "a build: a compare of two table addresses is stored as a truth value",
+      (rc, err[:200]))
 
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

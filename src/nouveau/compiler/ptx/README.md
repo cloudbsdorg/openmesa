@@ -62,6 +62,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
+| `middle/constaddr.c` | the refusal of an access through an address that may be the address of an initialized object |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |

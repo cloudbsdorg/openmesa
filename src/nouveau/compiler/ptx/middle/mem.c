@@ -331,6 +331,10 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (!value)
       return false;
 
+   if (!ptx_nir_check_constdata_store(ctx, insn, &insn->operands[1],
+                                      insn->operands[0].base, space))
+      return false;
+
    if (space == PTX_NIR_PARAM) {
       ptx_nir_fail(ctx, insn->line, "a store to the parameter space is not supported "
                             "yet");
