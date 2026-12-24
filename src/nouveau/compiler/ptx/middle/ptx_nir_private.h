@@ -82,6 +82,9 @@ struct ptx_nir_reg {
     * does not depend on the way the code is reached.
     */
    bool maybe_const;
+
+   /* The same for the address of a parameter of the kernel (constmark.c). */
+   bool maybe_param;
 };
 
 /* One object of the module: a shared or a local array. */

@@ -955,6 +955,52 @@ for what, body in (
     rc, out, err = run(["--sm", "120"], table_kernel(body))
     check(rc == 0, "a build: " + what, (rc, err[:200]))
 
+# The address of a parameter of the kernel (mov of its name, cvta.param) is an
+# offset into constant buffer 0, which no global access reads.  clang takes the
+# address of a by-value parameter and selects between it and a global pointer:
+# an access through it that the builder cannot follow is refused, never built as
+# a global load at the offset.
+PARAM_KERNEL = (HEADER + ".visible .entry k(.param .u64 g, .param .align 8 .b8 s[16], "
+                ".param .u32 c, .param .u64 out)\n{\n\t.reg .pred %p<4>;\n"
+                "\t.reg .b32 %r<9>;\n\t.reg .b64 %rd<20>;\n"
+                "\tld.param.u64 %rd1, [g];\n\tmov.b64 %rd2, s;\n"
+                "\tadd.s64 %rd3, %rd2, 8;\n\tcvta.param.u64 %rd4, %rd3;\n"
+                "\tld.param.u32 %r1, [c];\n\tsetp.eq.u32 %p1, %r1, 0;\n")
+PARAM_END = "\tld.param.u64 %rd7, [out];\n\tst.global.b64 [%rd7], %rd6;\n\tret;\n}\n"
+for what, body in (
+        ("a select of a global pointer and the address of a parameter",
+         "\tselp.b64 %rd5, %rd1, %rd4, %p1;\n\tld.global.b64 %rd6, [%rd5];\n"),
+        ("the address of a parameter read as a global address",
+         "\tld.global.b64 %rd6, [%rd4];\n"),
+        ("the address of a parameter moved and read as a global address",
+         "\tmov.b64 %rd5, %rd4;\n\tld.global.b64 %rd6, [%rd5];\n")):
+    rc, out, err = run(["--sm", "80"], PARAM_KERNEL + body + PARAM_END)
+    check(rc == 1 and ("parameter" in err), "refusal: " + what, (rc, err[:240]))
+for what, body in (
+        ("the address of a parameter turned into a global address by cvta",
+         "\tcvta.to.global.u64 %rd5, %rd4;\n\tld.global.b64 %rd6, [%rd5];\n"),
+        ("the address of a parameter turned into a global address, selected",
+         "\tcvta.to.global.u64 %rd5, %rd4;\n\tselp.b64 %rd5, %rd5, %rd1, %p1;\n"
+         "\tld.global.b64 %rd6, [%rd5];\n"),
+        ("the address of a parameter read as a shared address",
+         "\tld.shared.b64 %rd6, [%rd4];\n"),
+        ("the address of a parameter read as a local address",
+         "\tld.local.b64 %rd6, [%rd4];\n")):
+    rc, out, err = run(["--sm", "80"], PARAM_KERNEL + body + PARAM_END)
+    check(rc == 1 and "parameter" in err, "refusal: " + what, (rc, err[:240]))
+rc, out, err = run(["--sm", "80"], PARAM_KERNEL + "\tld.param.b64 %rd6, [s+8];\n" + PARAM_END)
+check(rc == 0, "a build: a by-value parameter read with ld.param", (rc, err[:200]))
+# clang reads the fields of a by-value parameter through its address with
+# ld.param: that is the parameter space read through the address of a
+# parameter, which is right, and it still builds.
+rc, out, err = run(["--sm", "80"], PARAM_KERNEL + "\tselp.b64 %rd5, %rd2, %rd2, %p1;\n"
+                   "\tld.param.b64 %rd6, [%rd5+8];\n" + PARAM_END)
+check(rc == 0, "a build: ld.param through the address of a parameter, selected",
+      (rc, err[:200]))
+rc, out, err = run(["--sm", "80"], PARAM_KERNEL + "\tld.param.b64 %rd6, [%rd2+8];\n" + PARAM_END)
+check(rc == 0, "a build: ld.param through the address of a parameter (mov of its name)",
+      (rc, err[:200]))
+
 # The fences survive to the final code.  The test reads the code NAK emits
 # (NAK_DEBUG=print lists the final instructions, each with its delay): a fence
 # that builds with status 0 and leaves no MEMBAR in it is a fence lost without

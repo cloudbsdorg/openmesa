@@ -45,6 +45,7 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->space = PTX_NIR_NSPACES;
       reg->space_conflict = false;
       reg->maybe_const = false;
+      reg->maybe_param = false;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -147,138 +148,6 @@ flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
    }
 
    return true;
-}
-
-/*
- * CloudBSD fork: the registers that may hold the address of an initialized
- * object.  The data of such an object is in the constant buffer of the launch
- * and its address is an offset into it, which no global access can read; the
- * builder follows the address while it can (mem.c, arith.c) and refuses an
- * access through a register it can no longer follow.  This pass finds the
- * registers that need the refusal: a register that is written from the
- * address of an object, or from a register that is, by anything but a load.
- * It looks at the whole function, not at the order the code is reached in, so
- * a loop, a select and a join cannot hide an address from it.
- */
-static bool
-operand_may_be_constdata(struct ptx_nir_ctx *ctx, const struct ptx_operand *op)
-{
-   const struct ptx_nir_symbol *sym;
-   struct ptx_nir_reg *reg;
-   unsigned i;
-
-   switch (op->kind) {
-   case PTX_OPERAND_REG:
-      reg = ptx_nir_find_reg(ctx, op->name);
-      return reg && reg->maybe_const;
-   case PTX_OPERAND_SYMBOL:
-      sym = ptx_nir_find_symbol(ctx, op->name);
-      return sym && sym->space == PTX_NIR_CONST;
-   case PTX_OPERAND_VECTOR:
-      for (i = 0; i < op->nelems; i++) {
-         if (operand_may_be_constdata(ctx, &op->elems[i]))
-            return true;
-      }
-      return false;
-   default:
-      return false;
-   }
-}
-
-/* Mark the register or the registers of a destination operand; true if one is new. */
-static bool
-mark_constdata_dest(struct ptx_nir_ctx *ctx, const struct ptx_operand *op)
-{
-   struct ptx_nir_reg *reg;
-   bool changed = false;
-   unsigned i;
-
-   if (op->kind == PTX_OPERAND_VECTOR) {
-      for (i = 0; i < op->nelems; i++)
-         changed |= mark_constdata_dest(ctx, &op->elems[i]);
-      return changed;
-   }
-
-   if (op->kind != PTX_OPERAND_REG)
-      return false;
-
-   reg = ptx_nir_find_reg(ctx, op->name);
-   /* A predicate is a truth value, never an address (and a compare of two addresses is not one). */
-   if (!reg || reg->maybe_const || reg->type == PTX_TYPE_PRED)
-      return false;
-
-   reg->maybe_const = true;
-   return true;
-}
-
-/* The instructions whose result is what memory holds, not a copy of an operand. */
-static bool
-result_is_loaded_data(const struct ptx_insn *insn)
-{
-   static const char *const loads[] = { "ld", "ldu", "atom", "ldmatrix" };
-   unsigned i;
-
-   for (i = 0; i < ARRAY_SIZE(loads); i++) {
-      if (!strcmp(insn->opcode, loads[i]))
-         return true;
-   }
-
-   return false;
-}
-
-/* Does the access name a space that is not local memory (a spill)? */
-static bool
-names_other_space(const struct ptx_insn *insn)
-{
-   return ptx_nir_insn_names_space(insn, PTX_NIR_GLOBAL) ||
-          ptx_nir_insn_names_space(insn, PTX_NIR_SHARED) ||
-          ptx_nir_insn_names_space(insn, PTX_NIR_CONST);
-}
-
-static void
-mark_constdata_regs(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
-{
-   const struct ptx_nir_scope *scope = ctx->scope;
-   bool changed = true, local_holds = false;
-   unsigned i, j;
-
-   while (changed) {
-      changed = false;
-
-      for (i = 0; i < flat->nstmts; i++) {
-         const struct ptx_insn *insn;
-         bool from_source = false;
-
-         if (flat->stmts[i]->kind != PTX_STMT_INSN)
-            continue;
-
-         insn = &flat->stmts[i]->u.insn;
-         ctx->scope = flat->scopes[i];
-         if (insn->noperands < 2)
-            continue;
-
-         /* A store of such an address to local memory: what is loaded from there may be one. */
-         if (!strcmp(insn->opcode, "st")) {
-            if (!local_holds && !names_other_space(insn) &&
-                operand_may_be_constdata(ctx, &insn->operands[1])) {
-               local_holds = changed = true;
-            }
-            continue;
-         }
-
-         if (!strcmp(insn->opcode, "ld"))
-            from_source = local_holds && !names_other_space(insn);
-         else if (!result_is_loaded_data(insn)) {
-            for (j = 1; j < insn->noperands && !from_source; j++)
-               from_source = operand_may_be_constdata(ctx, &insn->operands[j]);
-         }
-
-         if (from_source && mark_constdata_dest(ctx, &insn->operands[0]))
-            changed = true;
-      }
-   }
-
-   ctx->scope = scope;
 }
 
 /* The labels of a body get a block each. */
@@ -396,7 +265,7 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    if (ctx->failed)
       return false;
 
-   mark_constdata_regs(ctx, &flat);
+   ptx_nir_mark_constdata_regs(ctx, flat.stmts, flat.scopes, flat.nstmts);
 
    return make_labels(ctx, &flat) && lower_body(ctx, &flat);
 }

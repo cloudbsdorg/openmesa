@@ -77,6 +77,8 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
             if (ptx_nir_space_of_modifier(insn->modifiers[i], &space))
                break;
          }
+         if (!ptx_nir_check_cvta_of_param(ctx, insn, space))
+            return false;
          /*
           * CloudBSD fork: an initialized .global object is constant data, and
           * the address of it stays the address of the constant data.

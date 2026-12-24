@@ -159,8 +159,18 @@ ptx_nir_reg_ty(struct ptx_nir_ctx *ctx, const char *name, struct ptx_nir_ty *ty,
  * initialized object (constaddr.c): false, and a diagnostic, when an access
  * through the base register, or a store of the value register, is refused.
  */
+void
+ptx_nir_mark_constdata_regs(struct ptx_nir_ctx *ctx,
+                            const struct ptx_stmt *const *stmts,
+                            const struct ptx_nir_scope *const *scopes,
+                            unsigned nstmts);
+
 bool
 ptx_nir_insn_names_space(const struct ptx_insn *insn, enum ptx_nir_space want);
+
+bool
+ptx_nir_check_cvta_of_param(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                            enum ptx_nir_space to);
 
 bool
 ptx_nir_check_constdata_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
