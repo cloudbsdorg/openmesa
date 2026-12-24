@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 REVYTECH, Inc.
+"""The kinds of the addresses of tables and of parameters (middle/constmark.c).
+
+The address of an initialized object (a table: constant buffer 1) and the
+address of a parameter of the kernel (constant buffer 0) are offsets into a
+constant buffer, and no global access reads them.  Each case is a kernel and
+the outcome the compiler must give: it builds and reads the buffer (a constant
+load and no global load), or it is refused with the text of one reason.  The
+cases are those of the reviews of 1e698d5 and 0ee483a97ed (a and b): clang's
+output and hand written forms.
+
+usage: nvptx_kinds_test.py NVPTX_COMPILE DATA_DIR
+"""
+import os
+import subprocess
+import sys
+
+helper = sys.argv[1]
+data = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+ok = bad = 0
+
+HEADER = ".version 9.0\n.target sm_80\n.address_size 64\n"
+TABLES = (".const .align 4 .b32 ta[8] = {1, 2, 3, 4, 5, 6, 7, 8};\n"
+          ".const .align 4 .b32 tb[8] = {9, 10, 11, 12, 13, 14, 15, 16};\n"
+          ".global .align 4 .b32 ga[4] = {1, 2, 3, 4};\n"
+          ".global .align 4 .b32 gb[4] = {5, 6, 7, 8};\n"
+          ".global .align 4 .u32 cnt = 0;\n")
+
+# The texts of the reasons (constaddr.c, constdata.c).
+MIXED = "an address that comes from a table or from a parameter"
+SPACE = "names a state space"
+WRITES = "cannot be changed"
+STORED = "which may hold the address of a table or of a parameter"
+LEAK = "keeps the address of a table or of a parameter of the kernel in a local slot"
+UNDEF = "whose value no instruction gives before it is read"
+
+
+def compile_text(text):
+    env = dict(os.environ, NAK_DEBUG="print")
+    p = subprocess.run([helper, "--sm", "80"], input=text.encode(),
+                       capture_output=True, env=env, timeout=120)
+    err = p.stderr.decode(errors="replace")
+    lines = [ln.strip() for ln in err.splitlines() if "// delay=" in ln]
+    return p.returncode, err, lines
+
+
+def kernel(body, decls="", funcs="", params="", extra_regs=""):
+    return (HEADER + TABLES + funcs +
+            ".visible .entry k(.param .u64 out, .param .u64 gp, .param .u64 li, "
+            ".param .u32 c%s)\n{\n\t.reg .pred %%p<4>;\n\t.reg .b32 %%r<12>;\n"
+            "\t.reg .b64 %%rd<24>;\n%s%s"
+            "\tld.param.u64 %%rd1, [out];\n\tld.param.u64 %%rd8, [gp];\n"
+            "\tld.param.u64 %%rd9, [li];\n\tld.param.u32 %%r1, [c];\n"
+            "\tsetp.ne.u32 %%p1, %%r1, 0;\n" % (params, decls, extra_regs) +
+            body + "\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n")
+
+
+def check(cond, name, why=""):
+    global ok, bad
+    if cond:
+        ok += 1
+        print("ok - " + name)
+    else:
+        bad += 1
+        print("not ok - %s: %s" % (name, why))
+
+
+def builds(name, text, reads_constant=True, global_load=False):
+    """The module builds, and it reads the constant buffer: a constant load, no global load.
+    With global_load the read is of ordinary memory: a global load."""
+    rc, err, lines = compile_text(text)
+    final = "\n".join(lines)
+    good = rc == 0 and (not reads_constant or
+                        ("ld.global" not in final and "ldc" in final and
+                         "c[0x1]" in final))
+    if global_load:
+        good = good and "ld.global" in final
+    check(good, "builds: " + name, "rc=%d %s" % (rc, err.splitlines()[:1]))
+
+
+def refused(name, text, reason):
+    rc, err, _ = compile_text(text)
+    check(rc == 1 and reason in err, "refused: " + name, "rc=%d %s" % (rc, err.splitlines()[:1]))
+
+
+SEL = "\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n\tselp.u64 %rd4, %rd2, %rd3, %p1;\n"
+LD = "\tld.global.u32 %r2, [%rd4];\n"
+
+# --- tables that are right ----------------------------------------------------
+builds("a select of two tables, read with ld.global", kernel(SEL + LD))
+builds("a select of two tables, read through the generic address", kernel(SEL + "\tld.u32 %r2, [%rd4+4];\n"))
+builds("a select of two tables, moved and read", kernel(SEL + "\tmov.u64 %rd5, %rd4;\n" + LD.replace("rd4", "rd5")))
+builds("min of two table addresses", kernel("\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n\tmin.u64 %rd4, %rd2, %rd3;\n" + LD))
+builds("max of two table addresses", kernel("\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n\tmax.u64 %rd4, %rd2, %rd3;\n" + LD))
+builds("a select of two tables, read with ld.const", kernel(SEL + "\tld.const.u32 %r2, [%rd4];\n"))
+builds("a select of two tables, indexed by a 64-bit parameter (clang's t[i])",
+       kernel(SEL + "\tadd.s64 %rd5, %rd4, %rd9;\n\tld.global.u32 %r2, [%rd5];\n"))
+builds("the same after cvta.global", kernel(SEL + "\tcvta.global.u64 %rd5, %rd4;\n\tadd.s64 %rd6, %rd5, %rd9;\n"
+                                           "\tld.global.u32 %r2, [%rd6];\n"))
+builds("the table's address plus a 64-bit parameter", kernel("\tmov.u64 %rd2, ta;\n\tadd.s64 %rd5, %rd2, %rd9;\n"
+                                                           "\tld.global.u32 %r2, [%rd5];\n"))
+builds("a table read at a constant offset", kernel("\tmov.u64 %rd2, ta;\n\tld.global.u32 %r2, [%rd2+8];\n"))
+builds("a table read by name", kernel("\tld.global.u32 %r2, [ta+4];\n"))
+builds("an initialized .global object, read", kernel("\tmov.u64 %rd2, ga;\n\tld.global.u32 %r2, [%rd2+4];\n"))
+builds("a select of two initialized .global objects",
+       kernel("\tmov.u64 %rd2, ga;\n\tmov.u64 %rd3, gb;\n\tselp.u64 %rd4, %rd2, %rd3, %p1;\n" + LD))
+builds("a pointer walked over a table in a loop",
+       kernel("\tmov.u64 %rd4, ta;\n\tmov.u32 %r3, 0;\nLOOP:\n" + LD +
+              "\tadd.u64 %rd4, %rd4, 4;\n\tadd.u32 %r3, %r3, 1;\n\tsetp.lt.u32 %p2, %r3, 3;\n\t@%p2 bra LOOP;\n"))
+builds("an unguarded definition and a guarded one of the same kind",
+       kernel("\tmov.u64 %rd4, ta;\n\t@%p1 mov.u64 %rd4, tb;\n" + LD))
+builds("a chain of copies defined in reverse order in a loop (the fixed point)",
+       kernel("\tmov.u32 %r3, 0;\nLOOP:\n\tld.global.u32 %r2, [%rd7];\n\tmov.u64 %rd7, %rd6;\n\tmov.u64 %rd6, %rd5;\n"
+              "\tmov.u64 %rd5, ta;\n\tadd.u32 %r3, %r3, 1;\n\tsetp.lt.u32 %p2, %r3, 4;\n\t@%p2 bra LOOP;\n"))
+builds("the difference of two addresses of one table is data",
+       kernel("\tmov.u64 %rd2, ta;\n\tadd.u64 %rd3, %rd2, 16;\n\tsub.u64 %rd5, %rd3, %rd2;\n"
+              "\tadd.u64 %rd6, %rd8, %rd5;\n\tld.global.u32 %r2, [%rd6];\n"), reads_constant=False,
+       global_load=True)
+builds("a compare of two table addresses is a truth value",
+       kernel("\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n\tsetp.eq.u64 %p2, %rd2, %rd3;\n"
+              "\tselp.u32 %r2, 1, 0, %p2;\n"), reads_constant=False)
+# -O0: the address through a local slot named directly (the frame), and a lookup whose
+# loaded value is data and is stored in a slot as well
+FRAME = ".local .align 8 .b8 dep[32];\n"
+SPILL = ("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n"
+         "\tmov.u64 %rd2, ta;\n\tst.local.u64 [%rd11+8], %rd2;\n\tld.local.u64 %rd4, [%rd11+8];\n")
+builds("the address through a local slot (the -O0 spill), ld.global", kernel(SPILL + LD, decls="\t" + FRAME))
+builds("the address through a local slot, the generic load", kernel(SPILL + "\tld.u32 %r2, [%rd4];\n", decls="\t" + FRAME))
+builds("a value read from a table is data (the -O0 lookup)",
+       kernel(SPILL + LD + "\tst.local.u32 [%rd11+16], %r2;\n\tld.local.u32 %r5, [%rd11+16];\n"
+              "\tcvt.u64.u32 %rd6, %r5;\n\tadd.u64 %rd7, %rd8, %rd6;\n\tld.global.u32 %r2, [%rd7];\n",
+              decls="\t" + FRAME), reads_constant=False)
+
+# --- tables that are refused ----------------------------------------------------
+refused("a table and a global pointer selected, read with ld.global",
+        kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, %rd8, %p1;\n" + LD), MIXED)
+refused("a table and a global pointer selected, read through the generic address",
+        kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, %rd8, %p1;\n\tld.u32 %r2, [%rd4];\n"), MIXED)
+refused("a table's address read as a shared address (cvta.shared)",
+        kernel(SEL + "\tcvta.shared.u64 %rd5, %rd4;\n\tld.shared.u32 %r2, [%rd5];\n"), MIXED)
+refused("min of a table address and a global pointer", kernel("\tmov.u64 %rd2, ta;\n\tmin.u64 %rd4, %rd2, %rd8;\n" + LD), MIXED)
+refused("max of a table address and a global pointer", kernel("\tmov.u64 %rd2, ta;\n\tmax.u64 %rd4, %rd2, %rd8;\n" + LD), MIXED)
+refused("a table read with a shared modifier", kernel(SEL + "\tld.shared.u32 %r2, [%rd4];\n"), SPACE)
+refused("a table read with a local modifier", kernel(SEL + "\tld.local.u32 %r2, [%rd4];\n"), SPACE)
+refused("the halves put together",
+        kernel(SEL + "\tmov.b64 {%r4, %r5}, %rd4;\n\tmov.b64 %rd6, {%r4, %r5};\n" + LD.replace("rd4", "rd6")), MIXED)
+refused("the address cut to 32 bits and widened",
+        kernel(SEL + "\tcvt.u32.u64 %r4, %rd4;\n\tcvt.u64.u32 %rd6, %r4;\n" + LD.replace("rd4", "rd6")), MIXED)
+refused("the address masked", kernel(SEL + "\tand.b64 %rd6, %rd4, 0xffffffff;\n" + LD.replace("rd4", "rd6")), MIXED)
+refused("the address shifted", kernel(SEL + "\tshr.u64 %rd6, %rd4, 1;\n" + LD.replace("rd4", "rd6")), MIXED)
+refused("a bit field of the address", kernel(SEL + "\tcvt.u32.u64 %r6, %rd4;\n\tbfe.u32 %r4, %r6, 0, 8;\n"
+                                             "\tcvt.u64.u32 %rd6, %r4;\n\tadd.u64 %rd7, %rd8, %rd6;\n"
+                                             + LD.replace("rd4", "rd7")), MIXED)
+refused("a shuffle of the halves", kernel(SEL + "\tmov.b64 {%r4, %r5}, %rd4;\n\tshfl.sync.idx.b32 %r6, %r4, 0, 0x1f, 0xffffffff;\n"
+                                          "\tmov.b64 %rd6, {%r6, %r5};\n" + LD.replace("rd4", "rd6")), MIXED)
+refused("the address stored to global memory",
+        kernel(SEL + "\tst.global.u64 [%rd8+16], %rd4;\n"), STORED)
+refused("the address stored to shared memory",
+        kernel(SEL + "\tst.shared.u64 [sh], %rd4;\n", decls="\t.shared .align 8 .b8 sh[8];\n"), STORED)
+refused("a table's name stored", kernel("\tmov.u64 %rd2, ta;\n\tst.shared.u64 [sh], %rd2;\n", decls="\t.shared .align 8 .b8 sh[8];\n"), STORED)
+refused("the address stored by a vector store",
+        kernel(SEL + "\tst.global.v2.u64 [%rd8+16], {%rd2, %rd3};\n"), STORED)
+refused("the address stored by an atomic exchange",
+        kernel(SEL + "\tatom.global.exch.b64 %rd6, [%rd8+16], %rd4;\n"), STORED)
+refused("the address as the value of a red", kernel(SEL + "\tred.global.add.u64 [%rd8+16], %rd4;\n"), STORED)
+refused("the address stored through a pointer",
+        kernel(SEL + "\tst.u64 [%rd9], %rd4;\n"), STORED)
+ID_FUNC = (".func (.param .b64 func_retval0) idf(.param .b64 a)\n{\n\t.reg .b64 %rd<3>;\n"
+           "\tld.param.b64 %rd1, [a];\n\tst.param.b64 [func_retval0+0], %rd1;\n\tret;\n}\n")
+CALL = ("\tmov.u64 %rd2, ta;\n\t{\n\t.param .b64 param0;\n\t.param .b64 retval0;\n"
+        "\tst.param.b64 [param0+0], %rd2;\n\tcall.uni (retval0), idf, (param0);\n"
+        "\tld.param.b64 %rd4, [retval0+0];\n\t}\n" + LD)
+refused("the address passed to a function", kernel(CALL, funcs=ID_FUNC), STORED)
+TAB_FUNC = (".func (.param .b64 func_retval0) gettab()\n{\n\t.reg .b64 %rd<3>;\n\tmov.u64 %rd1, ta;\n"
+            "\tst.param.b64 [func_retval0+0], %rd1;\n\tret;\n}\n")
+refused("the address returned by a function",
+        kernel("\t{\n\t.param .b64 retval0;\n\tcall.uni (retval0), gettab, ();\n\tld.param.b64 %rd4, [retval0+0];\n\t}\n" + LD,
+               funcs=TAB_FUNC), STORED)
+PICK = (".func pick(.param .b64 pp)\n{\n\t.reg .b64 %rd<4>;\n\tld.param.b64 %rd1, [pp];\n"
+        "\tmov.u64 %rd2, tb;\n\tst.u64 [%rd1], %rd2;\n\tret;\n}\n")
+refused("a function stores the address through the pointer of the caller's slot (pick(&t, c))",
+        kernel("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n\t{\n\t.param .b64 param0;\n"
+               "\tst.param.b64 [param0+0], %rd11;\n\tcall.uni pick, (param0);\n\t}\n"
+               "\tld.local.u64 %rd4, [%rd11];\n" + LD, decls="\t" + FRAME, funcs=PICK), STORED)
+refused("a load through a pointer when the frame's address is stored (it escapes) and a slot holds a table address",
+        kernel(SPILL + "\tst.u64 [%rd9], %rd11;\n\tld.u64 %rd5, [%rd9];\n\tld.u64 %rd6, [%rd5+8];\n"
+               + LD.replace("rd4", "rd6"), decls="\t" + FRAME), LEAK)
+refused("a load through a pointer when an address inside the frame is made (it escapes)",
+        kernel(SPILL + "\tadd.u64 %rd12, %rd11, 8;\n\tld.u64 %rd5, [%rd9];\n\tld.u64 %rd6, [%rd5];\n"
+               + LD.replace("rd4", "rd6"), decls="\t" + FRAME), LEAK)
+builds("a load through a pointer when the frame's address never escapes (the -O0 `in[i]`)",
+       kernel(SPILL + "\tld.u32 %r5, [%rd9];\n\tcvt.u64.u32 %rd6, %r5;\n\tand.b64 %rd7, %rd6, 7;\n"
+              "\tshl.b64 %rd13, %rd7, 2;\n\tadd.u64 %rd14, %rd4, %rd13;\n\tld.global.u32 %r2, [%rd14];\n",
+              decls="\t" + FRAME), reads_constant=False)
+refused("a store through a pointer may have overwritten a slot that holds a table address (the frame escapes)",
+        kernel(SPILL + "\tadd.u64 %rd12, %rd11, 8;\n\tst.u64 [%rd9+16], %rd8;\n\tld.local.u64 %rd6, [%rd11+8];\n"
+               + LD.replace("rd4", "rd6"), decls="\t" + FRAME), LEAK)
+builds("a store through a pointer when the frame never escapes leaves the slot as it was",
+       kernel(SPILL + "\tst.u64 [%rd9+16], %rd8;\n\tld.local.u64 %rd6, [%rd11+8];\n"
+              + LD.replace("rd4", "rd6"), decls="\t" + FRAME))
+LOC = "\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n"
+READ_FUNC = (".func rd(.param .b64 pp)\n{\n\t.reg .b64 %rd<4>;\n\t.reg .b32 %r<2>;\n"
+             "\tld.param.b64 %rd1, [pp];\n\tld.u64 %rd2, [%rd1];\n\tld.global.u32 %r1, [%rd2];\n\tret;\n}\n")
+refused("a pointer into the slot that holds a table address passed to a function that reads it back",
+        kernel(SPILL + "\tadd.u64 %rd12, %rd11, 8;\n\t{\n\t.param .b64 param0;\n\tst.param.b64 [param0+0], %rd12;\n"
+               "\tcall.uni rd, (param0);\n\t}\n\tmov.u32 %r2, 0;\n", decls="\t" + FRAME, funcs=READ_FUNC), LEAK)
+refused("the frame's address passed to a function when a slot holds a table address",
+        kernel(SPILL + "\t{\n\t.param .b64 param0;\n\tst.param.b64 [param0+0], %rd11;\n"
+               "\tcall.uni rd, (param0);\n\t}\n\tmov.u32 %r2, 0;\n", decls="\t" + FRAME, funcs=READ_FUNC), LEAK)
+builds("the frame's address passed to a function when no slot holds a table address",
+       kernel(LOC + "\t{\n\t.param .b64 param0;\n\tst.param.b64 [param0+0], %rd11;\n"
+              "\tcall.uni rd, (param0);\n\t}\n\tmov.u32 %r2, 0;\n", decls="\t" + FRAME, funcs=READ_FUNC),
+       reads_constant=False)
+refused("a vector load of two slots, one of which holds a table address",
+        kernel(LOC + "\tmov.u64 %rd2, ta;\n\tst.local.u64 [%rd11], %rd8;\n\tst.local.u64 [%rd11+8], %rd2;\n"
+               "\tld.local.v2.u64 {%rd4, %rd5}, [%rd11];\n" + LD.replace("rd4", "rd5"), decls="\t" + FRAME), MIXED)
+builds("a vector load of two slots that hold data",
+       kernel(LOC + "\tst.local.u64 [%rd11], %rd8;\n\tst.local.u64 [%rd11+8], %rd9;\n"
+              "\tld.local.v2.u64 {%rd4, %rd5}, [%rd11];\n" + LD.replace("rd4", "rd5"), decls="\t" + FRAME),
+       reads_constant=False)
+builds("a ballot (a predicate source) is data: an index added to a table address",
+       kernel("\tvote.sync.ballot.b32 %r6, %p1, 0xffffffff;\n\tand.b32 %r6, %r6, 3;\n\tcvt.u64.u32 %rd6, %r6;\n"
+              "\tshl.b64 %rd6, %rd6, 2;\n\tmov.u64 %rd2, ta;\n\tadd.u64 %rd4, %rd2, %rd6;\n" + LD))
+builds("the difference of an address inside the frame and its start is data",
+       kernel(LOC + "\tadd.u64 %rd12, %rd11, 8;\n\tsub.u64 %rd13, %rd12, %rd11;\n\tadd.u64 %rd14, %rd8, %rd13;\n"
+              "\tld.global.u32 %r2, [%rd14];\n", decls="\t" + FRAME), reads_constant=False)
+refused("a select of a table and a register no instruction defines",
+        kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, %rd5, %p1;\n" + LD), UNDEF)
+refused("a guarded copy of a table address, copied again",
+        kernel("\tmov.u64 %rd2, ta;\n\t@%p1 mov.u64 %rd4, %rd2;\n\tmov.u64 %rd5, %rd4;\n" + LD.replace("rd4", "rd5")), MIXED)
+refused("a pointer to the frame split into halves and put together, stored, when a slot holds a table address",
+        kernel(SPILL + "\tmov.b64 {%r4, %r5}, %rd11;\n\tmov.b64 %rd12, {%r4, %r5};\n\t{\n\t.param .b64 param0;\n"
+               "\tst.param.b64 [param0+0], %rd12;\n\tcall.uni rd, (param0);\n\t}\n\tmov.u32 %r2, 0;\n",
+               decls="\t" + FRAME, funcs=READ_FUNC), LEAK)
+refused("a pointer to the frame stored in a slot, read back and passed, when a slot holds a table address",
+        kernel(SPILL + "\tst.local.u64 [%rd11+16], %rd11;\n\tld.local.u64 %rd12, [%rd11+16];\n\t{\n\t.param .b64 param0;\n"
+               "\tst.param.b64 [param0+0], %rd12;\n\tcall.uni rd, (param0);\n\t}\n\tmov.u32 %r2, 0;\n",
+               decls="\t" + FRAME, funcs=READ_FUNC), LEAK)
+refused("a pointer to the frame masked, passed, when a slot holds a table address",
+        kernel(SPILL + "\tand.b64 %rd12, %rd11, -1;\n\t{\n\t.param .b64 param0;\n"
+               "\tst.param.b64 [param0+0], %rd12;\n\tcall.uni rd, (param0);\n\t}\n\tmov.u32 %r2, 0;\n",
+               decls="\t" + FRAME, funcs=READ_FUNC), LEAK)
+refused("a table address read back through a copy of the frame's address and written through",
+        kernel(SPILL + "\tmov.u64 %rd12, %rd11;\n\tld.local.u64 %rd5, [%rd12+8];\n\tst.global.u32 [%rd5], %r1;\n",
+               decls="\t" + FRAME), WRITES)
+refused("a table address half overwritten by a store of another width, read back whole",
+        kernel(SPILL + "\tst.local.u32 [%rd11+8], %r1;\n\tld.local.u64 %rd5, [%rd11+8];\n" + LD.replace("rd4", "rd5"),
+               decls="\t" + FRAME), MIXED)
+builds("a register that held the frame's address is overwritten, then a slot is read (no escape)",
+       kernel(SPILL + "\tmov.u64 %rd12, %rd11;\n\tmov.u64 %rd12, 0;\n\tld.local.u64 %rd6, [%rd11+8];\n"
+              + LD.replace("rd4", "rd6"), decls="\t" + FRAME))
+builds("an address inside the frame minus the frame's start is an offset into a table",
+       kernel(LOC + "\tadd.u64 %rd12, %rd11, 8;\n\tsub.u64 %rd13, %rd12, %rd11;\n\tmov.u64 %rd2, ta;\n"
+              "\tadd.u64 %rd4, %rd2, %rd13;\n" + LD, decls="\t" + FRAME))
+refused("a table address stored with st.global through the frame's address",
+        kernel(SPILL + "\tst.global.u64 [%rd11+16], %rd2;\n\tmov.u32 %r2, 0;\n", decls="\t" + FRAME), STORED)
+FRAME2 = FRAME + "\t.local .align 8 .b8 dep2[32];\n"
+TWO = ("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n\tmov.u64 %rd14, dep2;\n\tcvta.local.u64 %rd13, %rd14;\n"
+       "\t@%p1 bra LA;\n\tmov.u64 %rd4, %rd11;\n\tbra LB;\nLA:\n\tmov.u64 %rd4, %rd13;\nLB:\n"
+       "\tld.u64 %rd5, [%rd4];\n" + LD.replace("rd4", "rd5"))
+refused("the address of one of two frames, by the ways of a branch, when a slot holds a table address",
+        kernel("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n\tmov.u64 %rd2, ta;\n\tst.local.u64 [%rd11], %rd2;\n"
+               "\tmov.u64 %rd14, dep2;\n\tcvta.local.u64 %rd13, %rd14;\n\t@%p1 bra LA;\n\tmov.u64 %rd4, %rd11;\n"
+               "\tbra LB;\nLA:\n\tmov.u64 %rd4, %rd13;\nLB:\n\tld.u64 %rd5, [%rd4];\n" + LD.replace("rd4", "rd5"),
+               decls="\t" + FRAME2), LEAK)
+builds("the address of one of two frames, by the ways of a branch, when no slot holds a table address",
+       kernel(TWO, decls="\t" + FRAME2), reads_constant=False)
+refused("the frame's address stored by a vector store, when a slot holds a table address",
+        kernel(SPILL + "\tmov.u64 %rd12, %rd11;\n\tst.local.v2.u64 [%rd11+16], {%rd11, %rd12};\n\tmov.u32 %r2, 0;\n",
+               decls="\t" + FRAME), LEAK)
+# every position of an operand: the address of a frame used there, when a slot holds a table address
+def frame_use(use):
+    return kernel(SPILL + use + "\tmov.u32 %r2, 0;\n", decls="\t" + FRAME)
+refused("the frame's address as the address of a red (operand 0)", frame_use("\tred.add.u32 [%rd11+24], 1;\n"), LEAK)
+refused("the frame's address as the address of an atom (operand 1)", frame_use("\tatom.add.u32 %r5, [%rd11+24], 1;\n"), LEAK)
+refused("the frame's address as a select operand (operand 1)", frame_use("\tselp.u64 %rd12, %rd11, %rd8, %p1;\n"), LEAK)
+refused("the frame's address as the second operand of an add (operand 2)", frame_use("\tadd.u64 %rd12, %rd8, %rd11;\n"), LEAK)
+refused("the frame's address compared (operand 2 of a setp)", frame_use("\tsetp.eq.u64 %p2, %rd8, %rd11;\n"), LEAK)
+refused("the frame's address as the third operand of a mad (operand 3)", frame_use("\tmad.lo.u64 %rd12, %rd8, 2, %rd11;\n"), LEAK)
+builds("the frame's address as the base of a ld and of a st, and copied by mov and cvta",
+       frame_use("\tmov.u64 %rd12, %rd11;\n\tst.local.u32 [%rd12+24], %r1;\n\tld.local.u32 %r3, [%rd11+24];\n"),
+       reads_constant=False)
+refused("a load of the halves of a stored address",
+        kernel(SPILL + "\tld.local.u32 %r4, [%rd11+8];\n\tld.local.u32 %r5, [%rd11+12];\n"
+               "\tmov.b64 %rd6, {%r4, %r5};\n" + LD.replace("rd4", "rd6"), decls="\t" + FRAME), MIXED)
+refused("a register that no instruction defines", kernel(LD.replace("rd4", "rd5") + "\tmov.u64 %rd2, ta;\n"), UNDEF)
+refused("a register defined by a guarded move only", kernel("\t@%p1 mov.u64 %rd4, ta;\n" + LD), MIXED)
+refused("a table and zero selected", kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, 0, %p1;\n" + LD), MIXED)
+refused("the address in a loop that also takes a global pointer",
+        kernel("\tmov.u64 %rd4, ta;\n\tmov.u32 %r3, 0;\nLOOP:\n" + LD +
+               "\tmov.u64 %rd4, %rd8;\n\tadd.u32 %r3, %r3, 1;\n\tsetp.lt.u32 %p2, %r3, 3;\n\t@%p2 bra LOOP;\n"), MIXED)
+# an address of a local object and a pointer of another kind (the guess of the space of a pointer, #2965)
+LOCAL_SEL = ("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n")
+refused("an address of a local object and a global pointer selected, read with a generic load",
+        kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd8, %p1;\n\tld.u32 %r2, [%rd4];\n", decls="\t" + FRAME), MIXED)
+refused("an address of a local object and a global pointer, selected, then offset by a 64-bit parameter",
+        kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd8, %p1;\n\tadd.s64 %rd5, %rd4, %rd9;\n\tld.u32 %r2, [%rd5];\n",
+               decls="\t" + FRAME), MIXED)
+refused("an address of a local object and a global pointer in the two ways of a branch",
+        kernel(LOCAL_SEL + "\t@%p1 bra LA;\n\tmov.u64 %rd4, %rd8;\n\tbra LB;\nLA:\n\tmov.u64 %rd4, %rd11;\nLB:\n"
+               "\tld.u32 %r2, [%rd4];\n", decls="\t" + FRAME), MIXED)
+refused("a pointer chase through the same register (a local address, then what it holds)",
+        kernel(LOCAL_SEL + "\tst.u64 [%rd11], %rd8;\n\tld.u64 %rd11, [%rd11];\n\tst.u32 [%rd11], %r1;\n"
+               "\tmov.u32 %r2, 0;\n", decls="\t" + FRAME), MIXED)
+builds("the addresses of two local objects selected, written with .local",
+       kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd11, %p1;\n\tst.local.u32 [%rd4], %r1;\n\tld.local.u32 %r2, [%rd4];\n",
+              decls="\t" + FRAME), reads_constant=False)
+# atomics on an initialized object: by name and through its address
+refused("atom.add on an initialized object", kernel("\tatom.global.add.u32 %r2, [cnt], 1;\n"), WRITES)
+refused("red.add on an initialized object", kernel("\tred.global.add.u32 [cnt], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
+refused("atom.cas on an initialized object", kernel("\tatom.global.cas.b32 %r2, [cnt], 0, 1;\n"), WRITES)
+refused("atom.exch on an initialized object", kernel("\tatom.global.exch.b32 %r2, [cnt+4], 1;\n"), WRITES)
+refused("atom.add.u64 on an initialized object", kernel("\tatom.global.add.u64 %rd5, [cnt], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
+refused("atom.add through the address of an initialized object",
+        kernel("\tmov.u64 %rd6, cnt;\n\tatom.global.add.u32 %r2, [%rd6], 1;\n"), WRITES)
+refused("red.add through the address of an initialized object",
+        kernel("\tmov.u64 %rd6, cnt;\n\tred.global.add.u32 [%rd6+4], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
+refused("a store to an initialized object", kernel("\tmov.u64 %rd6, cnt;\n\tst.global.u32 [%rd6], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
+# a table holding the address of another table
+refused("a table of pointers to tables",
+        HEADER + TABLES + ".const .align 8 .u64 ptrs[2] = {ta, tb};\n.visible .entry k()\n{\n\tret;\n}\n",
+        "the address of")
+
+# --- parameters -----------------------------------------------------------------
+PARAM_K = (HEADER + ".visible .entry k(.param .u64 g, .param .align 8 .b8 s[16], .param .u32 c, "
+           ".param .u64 out, .param .u64 idx)\n{\n\t.reg .pred %p<4>;\n\t.reg .b32 %r<9>;\n\t.reg .b64 %rd<20>;\n"
+           "\tld.param.u64 %rd1, [g];\n\tmov.b64 %rd2, s;\n\tadd.s64 %rd3, %rd2, 8;\n\tcvta.param.u64 %rd4, %rd3;\n"
+           "\tld.param.u32 %r1, [c];\n\tsetp.eq.u32 %p1, %r1, 0;\n\tld.param.u64 %rd10, [idx];\n")
+PARAM_END = "\tld.param.u64 %rd7, [out];\n\tst.global.b64 [%rd7], %rd6;\n\tret;\n}\n"
+
+
+def param_kernel(body):
+    return PARAM_K + body + PARAM_END
+
+
+builds("a parameter read with ld.param", param_kernel("\tld.param.b64 %rd6, [s+8];\n"), reads_constant=False)
+builds("ld.param through the address of a parameter (mov of its name)", param_kernel("\tld.param.b64 %rd6, [%rd2+8];\n"), reads_constant=False)
+builds("ld.param through the address of a parameter, selected with itself",
+       param_kernel("\tselp.b64 %rd5, %rd2, %rd2, %p1;\n\tld.param.b64 %rd6, [%rd5+8];\n"), reads_constant=False)
+builds("the address of a parameter read through the generic address (cvta.param)", param_kernel("\tld.b64 %rd6, [%rd4];\n"),
+       reads_constant=False)
+builds("the address of a parameter plus a parameter, read with ld.param",
+       param_kernel("\tadd.s64 %rd5, %rd4, %rd10;\n\tld.param.b64 %rd6, [%rd5];\n"), reads_constant=False)
+refused("the address of a parameter selected with a global pointer, read with ld.global (cublas geam)",
+        param_kernel("\tselp.b64 %rd5, %rd1, %rd4, %p1;\n\tld.global.b64 %rd6, [%rd5];\n"), MIXED)
+refused("the address of a parameter read with ld.global", param_kernel("\tld.global.b64 %rd6, [%rd4];\n"), SPACE)
+refused("the address of a parameter moved and read with ld.global",
+        param_kernel("\tmov.b64 %rd5, %rd4;\n\tld.global.b64 %rd6, [%rd5];\n"), SPACE)
+refused("the address of a parameter plus a 64-bit parameter, read with ld.global",
+        param_kernel("\tadd.s64 %rd5, %rd4, %rd10;\n\tld.global.b64 %rd6, [%rd5];\n"), SPACE)
+refused("a parameter's own name as an address with ld.global", param_kernel("\tld.global.b64 %rd6, [s];\n"), SPACE)
+refused("the address of a parameter turned into a global address by cvta",
+        param_kernel("\tcvta.to.global.u64 %rd5, %rd4;\n\tld.global.b64 %rd6, [%rd5];\n"), MIXED)
+refused("the address of a parameter read as a shared address", param_kernel("\tld.shared.b64 %rd6, [%rd4];\n"), SPACE)
+refused("the address of a parameter read as a local address", param_kernel("\tld.local.b64 %rd6, [%rd4];\n"), SPACE)
+refused("the address of a parameter stored to global memory", param_kernel("\tst.global.b64 [%rd1+16], %rd4;\n\tmov.b64 %rd6, 0;\n"), STORED)
+refused("the address of a parameter halved", param_kernel("\tmov.b64 {%r4, %r5}, %rd4;\n\tmov.b64 %rd5, {%r4, %r5};\n"
+                                                         "\tld.global.b64 %rd6, [%rd5];\n"), MIXED)
+refused("the address of a parameter written through", param_kernel("\tst.param.b64 [%rd4], %rd10;\n\tmov.b64 %rd6, 0;\n"), WRITES)
+
+# --- real modules: clang 19 and 23, -O0 and -O2, one module for each kernel of
+# data/kinds/kinds.c (made with: clang --target=nvptx64-nvidia-cuda -march=sm_80
+# -O2 -S): the kernels of the reviews of 1e698d5 and 0ee483a97ed.  The outcome
+# of each is in data/kinds/expected.txt: builds-const (it reads the table with a
+# constant load and no global load), builds, or refused with one reason.  The
+# refusals "spaces" and "b16" are of other parts of the builder (the guess of
+# the space of a pointer, #2965; a 16-bit register of the cvt), listed so that
+# a change of them is seen.  The modules local_* are kernels with local objects
+# (arrays and structs on the stack, pointers to them passed and selected): the
+# ones that select an address of a local object and a pointer of another kind
+# are MIXED and refused, the rest build as before.
+REASONS = {"leak": LEAK, "stored": STORED, "mixed": MIXED, "spaces": "state space",
+           "b16": "is a b16"}
+with open(os.path.join(data, "kinds", "expected.txt")) as f:
+    for line in f:
+        name, outcome = line.strip().split(" ", 1)
+        with open(os.path.join(data, "kinds", name)) as m:
+            rc, err, lines = compile_text(m.read())
+        final = "\n".join(lines)
+        if outcome == "builds-const":
+            check(rc == 0 and "ld.global" not in final and "c[0x1]" in final, "real module %s reads the table with a constant load" % name,
+                  "rc=%d %s" % (rc, err.splitlines()[:1]))
+        elif outcome == "builds":
+            check(rc == 0, "real module %s builds" % name, "rc=%d %s" % (rc, err.splitlines()[:1]))
+        else:
+            reason = REASONS[outcome.split(": ")[1]]
+            check(rc == 1 and reason in err, "real module %s is refused (%s)" % (name, outcome.split(": ")[1]),
+                  "rc=%d %s" % (rc, err.splitlines()[:1]))
+
+print("%d checks passed, %d failed" % (ok, bad))
+sys.exit(0 if bad == 0 else 1)

@@ -149,9 +149,6 @@ ptx_nir_lower_store_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    }
 
    for (i = 0; i < n; i++) {
-      if (!ptx_nir_check_constdata_store(ctx, insn, &vec->elems[i],
-                                         insn->operands[0].base, space))
-         return false;
       elems[i] = ptx_nir_store_value(ctx, insn, &vec->elems[i], ty);
       if (!elems[i])
          return false;

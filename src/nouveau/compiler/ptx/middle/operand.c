@@ -217,9 +217,6 @@ ptx_nir_address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
    struct ptx_nir_ty ty = { 64, false, false, PTX_TYPE_B64 };
    nir_def *base;
 
-   if (!ptx_nir_check_constdata_address(ctx, op->base, insn))
-      return NULL;
-
    base = ptx_nir_operand_value(ctx, op->base, &ty, insn);
    if (!base)
       return NULL;

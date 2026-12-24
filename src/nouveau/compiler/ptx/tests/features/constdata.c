@@ -198,7 +198,7 @@ test_refused(void)
            ".visible .entry k()\n{\n\t.reg .b64 %rd<3>;\n\t.reg .b32 %r<2>;\n"
            "\tmov.b64 %rd1, t;\n\tcvta.const.u64 %rd2, %rd1;\n"
            "\tmov.b32 %r1, 3;\n\tst.b32 [%rd2], %r1;\n\tret;\n}\n", "k",
-           "store to the constant data");
+           "cannot be changed");
 }
 
 void

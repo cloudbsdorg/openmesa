@@ -42,6 +42,7 @@ libnvptx_nir = static_library(
     'middle/constaddr.c',
     'middle/constdata.c',
     'middle/constmark.c',
+    'middle/constslot.c',
     'middle/callgraph.c',
     'middle/div.c',
     'middle/dot.c',
@@ -248,6 +249,18 @@ test(
   ],
   # About 800 builds of small modules, which take half a minute and more on a
   # loaded host: more than the 30 seconds meson allows a test by default.
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_kinds',
+  prog_python,
+  args : [
+    files('tests/nvptx_kinds_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
   timeout : 300,
   suite : ['nvptx'],
 )

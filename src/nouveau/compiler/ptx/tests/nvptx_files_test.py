@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 REVYTECH, Inc.
-"""The layout of the sources of libnvptx: a source (.c or .h) of frontend/ or
-middle/ has at most MAX_LINES lines, and every middle/*.c is built into
+"""The layout of the sources of libnvptx: a source of frontend/ or middle/ has at
+most MAX_LINES lines (a .c) or MAX_HEADER_LINES lines (a .h), and every middle/*.c is built into
 libnvptx_nir by meson.build and has a row in the README.
 
 usage: nvptx_files_test.py PTX_SOURCE_DIR
@@ -14,6 +14,7 @@ import tempfile
 
 # The limit of the fork's rule for the size of a source file.
 MAX_LINES = 500
+MAX_HEADER_LINES = 400
 SOURCE_DIRS = ("frontend", "middle")
 BUILT_DIR = "middle"
 LIBRARY = "libnvptx_nir = static_library("
@@ -66,9 +67,10 @@ def check_tree(root):
     for rel in found:
         with open(os.path.join(root, rel)) as f:
             lines = sum(1 for _ in f)
-        if lines > MAX_LINES:
+        limit = MAX_HEADER_LINES if rel.endswith(".h") else MAX_LINES
+        if lines > limit:
             errors.append("%s has %d lines, over the limit of %d: move part of it "
-                          "to a new file of %s/" % (rel, lines, MAX_LINES,
+                          "to a new file of %s/" % (rel, lines, limit,
                                                     os.path.dirname(rel)))
         if rel.endswith(".c") and rel.startswith(BUILT_DIR + "/"):
             if rel not in built:
@@ -102,6 +104,7 @@ def selftest():
     row = "| `middle/x.c` | x |\n"
     good = LIBRARY + "\n  'nvptx_nir',\n  files(\n    'middle/x.c',\n  ),\n)\n"
     big = "\n" * (MAX_LINES + 1)
+    big_h = "\n" * (MAX_HEADER_LINES + 1)
     cases = (
         ("an entry only in a comment", LIBRARY + " # 'middle/x.c',\n)\n", row,
          {"middle/x.c": "\n"}, "is not in meson.build"),
@@ -109,8 +112,10 @@ def selftest():
          row, {"middle/x.c": "\n"}, "is not in meson.build"),
         ("no README row", good, "", {"middle/x.c": "\n"}, "has no row in README.md"),
         ("a .c over the limit", good, row, {"middle/x.c": big}, "over the limit"),
-        ("a .h over the limit", good, row,
-         {"middle/x.c": "\n", "middle/x.h": big}, "over the limit"),
+        ("a .h over the limit of headers", good, row,
+         {"middle/x.c": "\n", "middle/x.h": big_h}, "over the limit"),
+        ("a .h at the limit of headers is right", good, row,
+         {"middle/x.c": "\n", "middle/x.h": "\n" * MAX_HEADER_LINES}, None),
         ("no source found", "", "", {"frontend/y.c": "\n"}, "no source of middle/"),
         ("a paren in a comment of the call",
          LIBRARY + "\n  files(\n    'middle/a.c', # note )\n    'middle/x.c',\n  ),\n)\n",

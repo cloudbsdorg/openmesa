@@ -155,33 +155,40 @@ ptx_nir_reg_ty(struct ptx_nir_ctx *ctx, const char *name, struct ptx_nir_ty *ty,
                unsigned line);
 
 /*
- * CloudBSD fork: the checks of an address that may be the address of an
- * initialized object (constaddr.c): false, and a diagnostic, when an access
- * through the base register, or a store of the value register, is refused.
+ * CloudBSD fork: the kinds of the registers (ptx_nir_kinds.h): found for a
+ * function (false when it uses no table and no parameter as an address),
+ * checked (false and a diagnostic when an instruction is refused), the kind of
+ * an operand, whether an address names a local object directly, and the space
+ * an access through a TABLE or PARAM register reads.
  */
-void
-ptx_nir_mark_constdata_regs(struct ptx_nir_ctx *ctx,
-                            const struct ptx_stmt *const *stmts,
-                            const struct ptx_nir_scope *const *scopes,
-                            unsigned nstmts);
+bool
+ptx_nir_find_kinds(struct ptx_nir_ctx *ctx, const struct ptx_stmt *const *stmts,
+                   const struct ptx_nir_scope *const *scopes, unsigned nstmts);
+
+bool
+ptx_nir_check_kinds(struct ptx_nir_ctx *ctx, const struct ptx_stmt *const *stmts,
+                    const struct ptx_nir_scope *const *scopes, unsigned nstmts);
+
+struct ptx_nir_kval
+ptx_nir_operand_kval(struct ptx_nir_ctx *ctx, const struct ptx_operand *op);
+
+bool
+ptx_nir_kind_is_constdata(enum ptx_nir_kind kind);
+
+bool
+ptx_nir_direct_slot(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr,
+                    int64_t *offset, const struct ptx_nir_symbol **obj);
 
 bool
 ptx_nir_insn_names_space(const struct ptx_insn *insn, enum ptx_nir_space want);
 
-bool
-ptx_nir_check_cvta_of_param(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                            enum ptx_nir_space to);
+/* The state space the last space modifier of the instruction names, or PTX_NIR_NSPACES. */
+enum ptx_nir_space
+ptx_nir_named_space(const struct ptx_insn *insn);
 
 bool
-ptx_nir_check_constdata_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                              const struct ptx_operand *value,
-                              const struct ptx_operand *addr_base,
-                              enum ptx_nir_space space);
-
-bool
-ptx_nir_check_constdata_address(struct ptx_nir_ctx *ctx,
-                                const struct ptx_operand *base,
-                                const struct ptx_insn *insn);
+ptx_nir_kind_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *base,
+                   enum ptx_nir_space *space);
 
 /*
  * CloudBSD fork: the state space of an operand, when the builder knows it: a
@@ -194,38 +201,6 @@ ptx_nir_operand_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *op);
 void
 ptx_nir_set_reg_space(struct ptx_nir_ctx *ctx, const char *name,
                       enum ptx_nir_space space);
-
-/*
- * The map of the spaces of spilled values at the joins of the control flow
- * (joins.c): a copy of it, the join of a copy with the map now, and the map
- * set to a copy.  A slot on which two ways disagree holds a conflict.
- */
-void
-ptx_nir_spills_save(struct ptx_nir_ctx *ctx, struct ptx_nir_spill_set *out);
-
-void
-ptx_nir_spills_join(struct ptx_nir_ctx *ctx, struct ptx_nir_spill_set *into);
-
-void
-ptx_nir_spills_free(struct ptx_nir_spill_set *set);
-
-void
-ptx_nir_spills_restore(struct ptx_nir_ctx *ctx,
-                       const struct ptx_nir_spill_set *from);
-
-/* A store of a value whose space two ways gave differently: the slot holds a conflict. */
-void
-ptx_nir_spill_record_conflict(struct ptx_nir_ctx *ctx, const void *base,
-                              uint64_t offset, unsigned bytes);
-
-/* Does a slot hold a value whose space two ways gave differently? */
-bool
-ptx_nir_spill_conflicts(struct ptx_nir_ctx *ctx, const void *base,
-                        uint64_t offset, unsigned bytes);
-
-/* Forget the pointers spilled through the address based on a variable. */
-void
-ptx_nir_spill_forget(struct ptx_nir_ctx *ctx, const void *base);
 
 bool
 ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,

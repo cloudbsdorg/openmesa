@@ -4,145 +4,212 @@
  */
 
 /*
- * middle/constaddr.c: the NIR builder of libnvptx (CloudBSD fork): the
- * check of an address that may be the address of an initialized object.
+ * middle/constaddr.c: the NIR builder of libnvptx (CloudBSD fork): what the
+ * kind of an address allows (ptx_nir_kinds.h, constmark.c).
  *
- * The data of an initialized object (.const, or .global with an initializer)
- * is in the constant buffer of the launch, and the address of the object is
- * an offset into it.  The builder follows that address while it can (a mov,
- * a cvta and an add keep it, mem.c and arith.c) and reads the data from the
- * constant buffer.  When it can no longer follow it (the address went through
- * a select, a join, an operation that does not keep it), an access through it
- * is refused here: the access would read global memory at an offset, the
- * wrong memory, and the kernel would run with a wrong value.
+ * An address of kind TABLE is an offset into constant buffer 1 and one of
+ * kind PARAM an offset into constant buffer 0: an access through it reads that
+ * buffer, whatever space the instruction names or leaves out (the builder
+ * does not ask what space it guesses for such a register).  The instruction
+ * may name no space, .global or .const for a TABLE and no space or .param for
+ * a PARAM; it may only read.  MIXED, and a register no definition reaches, is
+ * refused as an address, and a TABLE, PARAM or MIXED value is refused as a
+ * stored value unless the store is to a local slot named directly.  One text
+ * for each reason, and each names the instruction, the register and the line.
  */
 
 #include "ptx_nir_private.h"
 
-/* Does a modifier of the instruction name the state space? */
-bool
-ptx_nir_insn_names_space(const struct ptx_insn *insn, enum ptx_nir_space want)
+static bool
+reads_memory(const struct ptx_insn *insn)
 {
-   enum ptx_nir_space space;
-   unsigned i;
-
-   for (i = 0; i < insn->nmodifiers; i++) {
-      if (ptx_nir_space_of_modifier(insn->modifiers[i], &space) && space == want)
-         return true;
-   }
-
-   return false;
+   return !strcmp(insn->opcode, "ld") || !strcmp(insn->opcode, "ldu") ||
+          !strcmp(insn->opcode, "ldmatrix");
 }
 
-/*
- * May the base register hold the address of an initialized object without
- * the builder knowing it at this point?  (ctx->regs: maybe_const is found for
- * the whole function before it is lowered, body.c.)  False, and a diagnostic,
- * when an access through it must be refused.
- */
-bool
-ptx_nir_check_constdata_address(struct ptx_nir_ctx *ctx,
-                                const struct ptx_operand *base,
-                                const struct ptx_insn *insn)
+static bool
+writes_memory(const struct ptx_insn *insn)
 {
-   const struct ptx_nir_reg *reg;
+   return !strcmp(insn->opcode, "st") || !strcmp(insn->opcode, "red") ||
+          !strcmp(insn->opcode, "atom");
+}
 
-   if (!base || base->kind != PTX_OPERAND_REG || ptx_nir_insn_names_space(insn, PTX_NIR_CONST))
+/* The name of the base of an address operand, for a message. */
+static const char *
+base_name(const struct ptx_operand *addr)
+{
+   return addr->base && addr->base->name ? addr->base->name : "the address";
+}
+
+/* An access through an address: the refusals of the kind of its base. */
+static bool
+check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+              const struct ptx_operand *addr)
+{
+   struct ptx_nir_kval b;
+   enum ptx_nir_space named = ptx_nir_named_space(insn);
+   bool table;
+
+   if (!addr->base)
       return true;
+   b = ptx_nir_operand_kval(ctx, addr->base);
 
-   reg = ptx_nir_find_reg(ctx, base->name);
-   if (reg && reg->space == PTX_NIR_PARAM &&
-       (ptx_nir_insn_names_space(insn, PTX_NIR_GLOBAL) ||
-        ptx_nir_insn_names_space(insn, PTX_NIR_SHARED) ||
-        ptx_nir_insn_names_space(insn, PTX_NIR_LOCAL))) {
-      /* The address of a parameter, read as a global address: the wrong memory. */
-      ptx_nir_fail(ctx, insn->line, "the address %s is the address of a parameter "
-                            "of the kernel (cvta.param), which is constant data "
-                            "and not global memory: read it with ld.param, or "
-                            "leave the space out", base->name);
+   if (b.kind == PTX_KIND_UNSET && addr->base->kind == PTX_OPERAND_REG) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
+                   "through %s, whose value no instruction gives before "
+                   "it is read (it is written only from itself, or not at "
+                   "all): write it first", insn->opcode,
+                   base_name(addr));
       return false;
    }
-   if (!reg || reg->space != PTX_NIR_NSPACES)
-      return true;
-   /*
-    * The address of a parameter read with .param is right (ld.param
-    * [%rd+8]); any other access through it, and every access through the
-    * address of a table that the builder lost, reads the wrong memory.
-    */
-   if (!reg->maybe_const &&
-       (!reg->maybe_param || ptx_nir_insn_names_space(insn, PTX_NIR_PARAM)))
+   if (b.kind == PTX_KIND_MIXED) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
+                   "through %s, an address that comes from a table or from a "
+                   "parameter of the kernel (or of a local object) that was "
+                   "changed on the way (a mask, a shift, a cvta to another "
+                   "space) or that two paths give differently, so it cannot "
+                   "be read as ordinary memory: read the table with ld, the "
+                   "parameter with ld.param, keep the address in one register "
+                   "and compute the offset separately, or pass the data "
+                   "instead of its address",
+                   insn->opcode, base_name(addr));
+      return false;
+   }
+   if (b.kind != PTX_KIND_TABLE && b.kind != PTX_KIND_PARAM)
       return true;
 
-   ptx_nir_fail(ctx, insn->line, "the address %s may be the address of an "
-                         "initialized object or of a parameter of the kernel, "
-                         "which are constant data, and the builder does not "
-                         "know here which one: an access through it would read "
-                         "the wrong memory.  Use the address the object gives "
-                         "(mov, cvta and add of an offset keep it), or read "
-                         "the table with ld.const; a parameter is read with "
-                         "ld.param",
-                base->name);
+   table = b.kind == PTX_KIND_TABLE;
+   if (!reads_memory(insn)) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s writes through %s, "
+                   "the address of %s, whose data is in a constant buffer of "
+                   "the launch and cannot be changed: use an object without "
+                   "an initializer, or copy the value into a writable buffer "
+                   "first", insn->opcode, base_name(addr),
+                   table ? "an initialized object" : "a parameter of the kernel");
+      return false;
+   }
+   if (named == PTX_NIR_NSPACES || (table && (named == PTX_NIR_GLOBAL ||
+                                              named == PTX_NIR_CONST)) ||
+       (!table && named == PTX_NIR_PARAM))
+      return true;
+
+   ptx_nir_fail(ctx, insn->line, "the instruction %s names a state space "
+                "that %s does not point into: it is the address of %s, which "
+                "is read with %s", insn->opcode, base_name(addr),
+                table ? "a table" : "a parameter of the kernel",
+                table ? "no space, .global or .const" : "no space or .param");
    return false;
 }
 
-/*
- * A value that may be the address of an initialized object, stored where the
- * builder cannot follow it: to memory other than local memory, or to a
- * parameter of a call or of a return (the function that is called is built at
- * the call, and it reads the parameter back as memory).  Local memory is
- * followed (the spill map of joins.c) and what is loaded from it is marked by
- * the pass of body.c.  False, and a diagnostic, when the store is refused.
- */
-bool
-ptx_nir_check_constdata_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                              const struct ptx_operand *value,
-                              const struct ptx_operand *addr_base,
-                              enum ptx_nir_space space)
+/* A value stored: a TABLE, PARAM or MIXED one only to a local slot named directly. */
+static bool
+check_stored(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+             const struct ptx_operand *value, bool slot)
 {
-   const struct ptx_nir_reg *reg;
+   struct ptx_nir_kval k = ptx_nir_operand_kval(ctx, value);
+   unsigned i;
 
-   if (!value || value->kind != PTX_OPERAND_REG)
+   if (value->kind == PTX_OPERAND_VECTOR) {
+      for (i = 0; i < value->nelems; i++) {
+         if (!check_stored(ctx, insn, &value->elems[i], slot))
+            return false;
+      }
       return true;
-   if (space == PTX_NIR_LOCAL && !ptx_nir_param_object(ctx, addr_base))
+   }
+   if (!ptx_nir_kind_is_constdata(k.kind) || slot)
       return true;
 
-   reg = ptx_nir_find_reg(ctx, value->name);
-   if (!reg || (!reg->maybe_const && !reg->maybe_param))
-      return true;
-
-   ptx_nir_fail(ctx, insn->line, "the register %s may hold the address of an "
-                         "initialized object or of a parameter, which is constant data: it cannot "
-                         "be stored to memory other than local memory, nor "
-                         "passed to a function or returned from one, where the "
-                         "builder does not follow it",
-                value->name);
+   ptx_nir_fail(ctx, insn->line, "the instruction %s stores %s, which may "
+                "hold the address of a table or of a parameter of the "
+                "kernel: it is followed only into a local slot named "
+                "directly, and not into global, shared or call memory, not "
+                "as a parameter or a return value of a function, and not "
+                "through a pointer", insn->opcode,
+                value->name ? value->name : "the value");
    return false;
 }
 
+/* The checks of one instruction. */
+static bool
+check_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const struct ptx_nir_symbol *obj;
+   int64_t off;
+   unsigned i;
+   bool slot = false;
+
+   for (i = 0; i < insn->noperands; i++) {
+      const struct ptx_operand *op = &insn->operands[i];
+
+      if (op->kind != PTX_OPERAND_ADDRESS)
+         continue;
+      if (!check_address(ctx, insn, op))
+         return false;
+      /* only a plain store (not atom or red) goes to a slot of a local object */
+      if (i == 0 && !strcmp(insn->opcode, "st"))
+         slot = ptx_nir_direct_slot(ctx, op, &off, &obj) && !obj->is_param &&
+                (ptx_nir_named_space(insn) == PTX_NIR_NSPACES ||
+                 ptx_nir_named_space(insn) == PTX_NIR_LOCAL);
+   }
+
+   if (writes_memory(insn)) {
+      for (i = 1; i < insn->noperands; i++) {
+         if (!check_stored(ctx, insn, &insn->operands[i], slot))
+            return false;
+      }
+   }
+   return true;
+}
+
+/* Refuse every instruction of the function that the kinds do not allow. */
+bool
+ptx_nir_check_kinds(struct ptx_nir_ctx *ctx, const struct ptx_stmt *const *stmts,
+                    const struct ptx_nir_scope *const *scopes, unsigned nstmts)
+{
+   const struct ptx_nir_scope *scope = ctx->scope;
+   unsigned i;
+   bool ok = true;
+
+   if (ctx->kinded_slot && ctx->escape_line) {
+      ptx_nir_fail(ctx, ctx->escape_line, "the address of a local object is "
+                   "used here as a value, not only as the base of an access, "
+                   "in a function that keeps the address of a table or of a "
+                   "parameter of the kernel in a local slot: a pointer made "
+                   "from it could read or write that slot and is not followed; "
+                   "read the table with ld, or use the object only as the "
+                   "base of its accesses");
+      return false;
+   }
+
+   for (i = 0; ok && i < nstmts; i++) {
+      if (stmts[i]->kind != PTX_STMT_INSN)
+         continue;
+      ctx->scope = scopes[i];
+      ok = check_insn(ctx, &stmts[i]->u.insn);
+   }
+
+   ctx->scope = scope;
+   return ok;
+}
+
 /*
- * cvta of the address of a parameter to another space (cvta.to.global of the
- * result of cvta.param, say) would give the offset in the parameter buffer the
- * state space it was asked for, and a read through it the wrong memory: the
- * conversion is refused.  False, and a diagnostic, when it is.
+ * The lowering of an access: when the base is a register of kind TABLE or
+ * PARAM the access reads that buffer, whatever space the front end tracked.
  */
 bool
-ptx_nir_check_cvta_of_param(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                            enum ptx_nir_space to)
+ptx_nir_kind_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *base,
+                   enum ptx_nir_space *space)
 {
-   const struct ptx_nir_reg *reg;
+   struct ptx_nir_kval k;
 
-   if (insn->noperands < 2 || insn->operands[1].kind != PTX_OPERAND_REG ||
-       to == PTX_NIR_PARAM || to == PTX_NIR_NSPACES)
-      return true;
-
-   reg = ptx_nir_find_reg(ctx, insn->operands[1].name);
-   if (!reg || (!reg->maybe_param && reg->space != PTX_NIR_PARAM))
-      return true;
-
-   ptx_nir_fail(ctx, insn->line, "the register %s holds the address of a "
-                         "parameter of the kernel, and cvta cannot turn it "
-                         "into an address of another space: read the "
-                         "parameter with ld.param, or pass the value in a "
-                         "parameter of its own", insn->operands[1].name);
-   return false;
+   if (!base || base->kind != PTX_OPERAND_REG)
+      return false;
+   k = ptx_nir_operand_kval(ctx, base);
+   if (k.kind == PTX_KIND_TABLE)
+      *space = PTX_NIR_CONST;
+   else if (k.kind == PTX_KIND_PARAM)
+      *space = PTX_NIR_PARAM;
+   else
+      return false;
+   return true;
 }

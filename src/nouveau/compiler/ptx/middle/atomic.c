@@ -121,22 +121,6 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return !ctx->failed;
 }
 
-/* The values an atomic stores are not the address of an initialized object (constaddr.c). */
-static bool
-check_atom_not_constdata(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                         unsigned first, unsigned nsrc, enum ptx_nir_space space)
-{
-   unsigned i;
-
-   for (i = 1; i <= nsrc; i++) {
-      if (!ptx_nir_check_constdata_store(ctx, insn, &insn->operands[first + i],
-                                         insn->operands[first].base, space))
-         return false;
-   }
-
-   return true;
-}
-
 /* The operands of the atomic: the destination, the address and the values. */
 static bool
 check_atom_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -156,7 +140,7 @@ check_atom_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    insn->opcode);
    }
 
-   return !ctx->failed && check_atom_not_constdata(ctx, insn, first, nsrc, a->space);
+   return !ctx->failed;
 }
 
 /*

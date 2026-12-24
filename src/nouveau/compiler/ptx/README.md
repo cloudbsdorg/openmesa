@@ -62,8 +62,9 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
-| `middle/constmark.c` | the registers that may hold the address of a table or of a parameter of the kernel |
-| `middle/constaddr.c` | the refusal of an access through an address that may be the address of an initialized object |
+| `middle/constmark.c` | the kind of each register (the address of a table, of a parameter, of a local object, or none): the common kind of its definitions |
+| `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
+| `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through a table or parameter address reads |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
@@ -591,6 +592,35 @@ and the legalization all have it, so nothing is missing for 120.  The code
 has not run on a device yet.  A block whose size is set at launch is compiled
 for `.maxntid`, or 1024 threads, so the register limit lets every legal launch
 run.
+
+## The address of a table or of a parameter
+
+The data of an initialized object (`.const`, or `.global` with an initializer, a
+table) is constant buffer 1 of the launch and the address of the object is an
+offset into it; the address of a by-value parameter of the kernel (`mov` of its
+name, `cvta.param`) is an offset into constant buffer 0.  An ordinary global access cannot
+read either buffer, so the builder translates an access through such an address
+into a read of the buffer, whatever space the instruction names.  The builder gives each register a KIND for the whole function, from
+all its definitions (`middle/constmark.c`): the address of a table, of a
+parameter, of a local object, none of these (data, or a pointer it does not
+follow), or MIXED (the definitions disagree).  A kind is carried only by
+`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max` and by `ld` from a local slot
+named directly; every other instruction that takes such an address gives MIXED
+(halves, shifts, masks, bit fields, shuffles).  An access through an address of
+a table or of a parameter reads that buffer, whatever space it names (it may
+name none, `.global` or `.const` for a table, none or `.param` for a parameter);
+a store, an atomic or a `red` through it is refused, MIXED and a register no
+instruction defines are refused as addresses, and such a value may be stored only
+to a local slot named directly (the `-O0` spill), not to global, shared or call
+memory, not as a parameter or a return value, not through a pointer.  A function
+that keeps such a value in a local slot is refused when the address of a local
+object is used as a value other than the base of an access (a copy, arithmetic, a
+select, a store, a call argument): nothing follows a pointer made from it.  A table
+that holds the address of another is refused where it is declared.  Every
+refusal names the instruction, the register and the line.  The kinds go away
+when the tables are in global memory and the address of constant buffer 0 is
+known; `tests/nvptx_kinds_test.py` holds the
+cases, with the real modules of clang 19 and 23 in `tests/data/kinds/`.
 
 ## The API
 

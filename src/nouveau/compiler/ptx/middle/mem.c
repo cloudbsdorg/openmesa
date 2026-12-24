@@ -220,6 +220,10 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    struct ptx_nir_reg *base_reg;
 
+   /* CloudBSD fork: a table or a parameter address reads its constant buffer. */
+   if (ptx_nir_kind_space(ctx, addr_op->base, space))
+      return true;
+
    *space = modifier_space(insn);
 
    /* CloudBSD fork: an initialized .global object is constant data. */
@@ -329,10 +333,6 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    value = ptx_nir_store_value(ctx, insn, &insn->operands[1], ty);
    if (!value)
-      return false;
-
-   if (!ptx_nir_check_constdata_store(ctx, insn, &insn->operands[1],
-                                      insn->operands[0].base, space))
       return false;
 
    if (space == PTX_NIR_PARAM) {

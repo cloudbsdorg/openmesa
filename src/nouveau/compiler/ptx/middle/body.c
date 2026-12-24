@@ -44,8 +44,9 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->type = decl->type;
       reg->space = PTX_NIR_NSPACES;
       reg->space_conflict = false;
-      reg->maybe_const = false;
-      reg->maybe_param = false;
+      reg->kval.kind = PTX_KIND_UNSET;
+      reg->kval.obj = NULL;
+      reg->unguarded_def = false;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -265,7 +266,9 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    if (ctx->failed)
       return false;
 
-   ptx_nir_mark_constdata_regs(ctx, flat.stmts, flat.scopes, flat.nstmts);
+   if (ptx_nir_find_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts) &&
+       !ptx_nir_check_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts))
+      return false;
 
    return make_labels(ctx, &flat) && lower_body(ctx, &flat);
 }

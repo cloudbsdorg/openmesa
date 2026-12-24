@@ -12,6 +12,7 @@
 #define PTX_NIR_PRIVATE_H
 
 #include "ptx_nir.h"
+#include "ptx_nir_kinds.h"
 
 #include "nir_builder.h"
 #include "util/hash_table.h"
@@ -75,16 +76,12 @@ struct ptx_nir_reg {
    bool space_conflict;
 
    /*
-    * The register may hold the address of an initialized object of the module
-    * (constant data, read through the constant buffer of the launch): a
-    * value of the register comes from such an address by a copy or by
-    * arithmetic.  Found for the whole function before it is lowered, so it
-    * does not depend on the way the code is reached.
+    * The kind of the register for the whole function (ptx_nir_kinds.h,
+    * constmark.c): from all its definitions, and whether one of them is not
+    * under a guard.
     */
-   bool maybe_const;
-
-   /* The same for the address of a parameter of the kernel (constmark.c). */
-   bool maybe_param;
+   struct ptx_nir_kval kval;
+   bool unguarded_def;
 };
 
 /* One object of the module: a shared or a local array. */
@@ -152,6 +149,9 @@ struct ptx_nir_ctx {
    const char *only_entry;
    struct ptx_diag diag;
    bool failed;
+   /* A slot of a local object of the function holds the address of constant data (constmark.c). */
+   bool kinded_slot;
+   unsigned escape_line; /* the line of the first use of a local object's address as a value, or 0 */
 
    /* The arenas, one per state space. */
    struct ptx_nir_arena arenas[PTX_NIR_NSPACES];
@@ -317,5 +317,6 @@ bool
 ptx_nir_find_lowering(const char *opcode, struct ptx_nir_lowering *out);
 
 #include "ptx_nir_helpers.h"
+#include "ptx_nir_joins.h"
 
 #endif

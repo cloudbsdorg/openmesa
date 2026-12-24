@@ -177,23 +177,25 @@ test_spill_across_bases(void)
 }
 
 /*
- * A load through its own destination keeps the space the destination was
- * stored with: the builder reads the space before the destination is written.
+ * A load keeps the space the pointer was stored with.  (The same register as
+ * the address and the destination, a chase of a pointer through the stack, is
+ * an address of a local object on one way and a pointer on another for the kind
+ * of the register, MIXED and refused: nvptx_kinds_test.py.)
  */
 static void
 test_pointer_chase(void)
 {
    void *ctx = ralloc_context(NULL);
 
-   check_space(ctx, "a load through its own destination keeps the space it "
+   check_space(ctx, "a load through a pointer spilled to the stack keeps the space it "
                "was stored with",
                HEAD
                "\t.local .align 8 .b8 depot[8];\n"
                "\tmov.b64 %rd2, depot;\n"
                "\tcvta.local.u64 %rd3, %rd2;\n"
                "\tst.b64 [%rd3], %rd1;\n"
-               "\tld.b64 %rd3, [%rd3];\n"
-               "\tst.b32 [%rd3], %r1;\n"
+               "\tld.b64 %rd5, [%rd3];\n"
+               "\tst.b32 [%rd5], %r1;\n"
                "\tret;\n}\n",
                nir_intrinsic_load_scratch, 1,
                nir_intrinsic_store_scratch, 1);
