@@ -2337,6 +2337,9 @@ impl SM20Op for OpLd {
         assert_eq!(self.stride, OffsetStride::X1);
         assert!(self.pred.is_true());
         match self.access.space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(addr_type) => {
                 e.set_opcode(SM20Unit::Mem, 0x20);
                 e.set_field(26..58, self.offset);
@@ -2417,6 +2420,9 @@ impl SM20Op for OpSt {
     fn encode(&self, e: &mut SM20Encoder<'_>) {
         assert_eq!(self.stride, OffsetStride::X1);
         match self.access.space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(addr_type) => {
                 e.set_opcode(SM20Unit::Mem, 0x24);
                 e.set_field(26..58, self.offset);
@@ -2679,6 +2685,9 @@ impl SM20Op for OpCCtl {
 
     fn encode(&self, e: &mut SM20Encoder<'_>) {
         let op = match self.mem_space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(MemAddrType::A32) => 0x26,
             MemSpace::Global(MemAddrType::A64) => 0x27,
             MemSpace::Local => panic!("cctl does not support local"),

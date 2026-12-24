@@ -788,6 +788,28 @@ fn op_gpr(op: &impl DstsAsSlice) -> RegFile {
     }
 }
 
+/// CloudBSD fork: legalize the address of a generic access.  LD, ST and ATOM
+/// of the generic address have no uniform register in their address and no
+/// predicate (the emitter of Mesa for these chips sets neither), so the
+/// address is a plain register.
+fn legalize_generic_address(
+    b: &mut LegalizeBuilder,
+    addr: &mut Src,
+    uniform_addr: &Src,
+) {
+    assert!(uniform_addr.is_zero());
+    b.copy_src_if_uniform(addr);
+}
+
+/// CloudBSD fork: what a generic access may ask of the hardware.  The
+/// emitter of Mesa writes the order fixed (strong, at the scope of the GPU for
+/// ld and st) and no eviction priority, so the order is that and the eviction
+/// priority is the default.
+fn assert_generic_access(access: &MemAccess) {
+    assert!(access.order == MemOrder::Strong(MemScope::GPU));
+    assert!(access.eviction_priority == MemEvictionPriority::Normal);
+}
+
 fn legalize_load_store_address(
     b: &mut LegalizeBuilder,
     addr: &mut Src,
@@ -3427,12 +3449,16 @@ impl SM70Op for OpSuAtom {
 
 impl SM70Op for OpLd {
     fn legalize(&mut self, b: &mut LegalizeBuilder) {
-        legalize_load_store_address(
-            b,
-            &mut self.addr,
-            &mut self.uniform_addr,
-            Some(&mut self.stride),
-        );
+        if self.access.space == MemSpace::Generic {
+            legalize_generic_address(b, &mut self.addr, &self.uniform_addr);
+        } else {
+            legalize_load_store_address(
+                b,
+                &mut self.addr,
+                &mut self.uniform_addr,
+                Some(&mut self.stride),
+            );
+        }
         b.copy_src_if_uniform(&mut self.pred);
     }
 
@@ -3454,6 +3480,23 @@ impl SM70Op for OpLd {
 
                 e.set_pred_dst(81..84, &Dst::None);
                 e.set_mem_access(&self.access);
+            }
+            MemSpace::Generic => {
+                // CloudBSD fork: LD of the generic address, the layout of
+                // the emitter of Mesa for these chips (the offset is 32
+                // bits at bit 32; no predicate, no uniform register).
+                assert!(self.pred.is_true());
+                assert!(self.uniform_addr.is_zero());
+                assert_eq!(self.stride, OffsetStride::X1);
+                assert_generic_access(&self.access);
+                e.set_opcode(0x980);
+                e.set_reg_src(24..32, &self.addr);
+                e.set_field(32..64, self.offset);
+                e.set_bit(72, true);
+                e.set_mem_type(73..76, self.access.mem_type);
+                e.set_mem_order(&self.access.order);
+                e.set_dst(&self.dst);
+                return;
             }
             MemSpace::Local => {
                 assert!(self.pred.is_true());
@@ -3625,12 +3668,16 @@ impl SM70Op for OpLdcg {
 impl SM70Op for OpSt {
     fn legalize(&mut self, b: &mut LegalizeBuilder) {
         b.copy_src_if_uniform(&mut self.data);
-        legalize_load_store_address(
-            b,
-            &mut self.addr,
-            &mut self.uniform_addr,
-            Some(&mut self.stride),
-        );
+        if self.access.space == MemSpace::Generic {
+            legalize_generic_address(b, &mut self.addr, &self.uniform_addr);
+        } else {
+            legalize_load_store_address(
+                b,
+                &mut self.addr,
+                &mut self.uniform_addr,
+                Some(&mut self.stride),
+            );
+        }
     }
 
     fn encode(&self, e: &mut SM70Encoder<'_>) {
@@ -3647,6 +3694,22 @@ impl SM70Op for OpSt {
                     e.set_reg_addr(24..32, &self.addr, 72);
                 }
                 e.set_mem_access(&self.access);
+            }
+            MemSpace::Generic => {
+                // CloudBSD fork: ST of the generic address, the layout of the
+                // emitter of Mesa (nv50_ir_emit_gv100.cpp, emitST): the data
+                // is at bit 64 and the offset is 32 bits at bit 32.
+                assert!(self.uniform_addr.is_zero());
+                assert_eq!(self.stride, OffsetStride::X1);
+                assert_generic_access(&self.access);
+                e.set_opcode(0x385);
+                e.set_reg_src(24..32, &self.addr);
+                e.set_field(32..64, self.offset);
+                e.set_reg_src(64..72, &self.data);
+                e.set_bit(72, true);
+                e.set_mem_type(73..76, self.access.mem_type);
+                e.set_mem_order(&self.access.order);
+                return;
             }
             MemSpace::Local => {
                 assert_eq!(self.stride, OffsetStride::X1);
@@ -3774,11 +3837,98 @@ impl SM70Encoder<'_> {
     }
 }
 
+impl OpAtom {
+    /// The encoding of the atomics of the shared memory.
+    fn encode_shared(&self, e: &mut SM70Encoder<'_>, has_ugpr: bool) {
+        if let AtomOp::CmpExch(cmp_src) = self.atom_op {
+            e.set_opcode(0x38d);
+
+            assert!(cmp_src == AtomCmpSrc::Separate);
+            assert!(self.uniform_address.is_zero());
+            e.set_reg_src(32..40, &self.cmpr);
+            e.set_reg_src(64..72, &self.data);
+        } else {
+            if has_ugpr {
+                e.set_opcode(0x98c);
+                e.set_ureg_src(64, &self.uniform_address);
+                e.set_bit(91, true);
+            } else {
+                e.set_opcode(0x38c);
+            }
+
+            e.set_reg_src(32..40, &self.data);
+            assert!(
+                self.atom_type != AtomType::U64 || self.atom_op == AtomOp::Exch,
+                "64-bit Shared atomics only support CmpExch or Exch"
+            );
+            assert!(
+                !self.atom_type.is_float() || self.atom_op == AtomOp::Add,
+                "Shared float atomics only supports add"
+            );
+            e.set_atom_op(87..91, self.atom_op);
+        }
+
+        e.set_reg_src(24..32, &self.addr);
+        e.set_field(40..64, self.addr_offset);
+        assert!(e.sm >= 75 || self.addr_stride == OffsetStride::X1);
+        e.set_field(78..80, self.addr_stride.encode_sm75());
+
+        assert!(self.mem_order == MemOrder::Strong(MemScope::CTA));
+        assert!(self.mem_eviction_priority == MemEvictionPriority::Normal);
+    }
+
+    /// CloudBSD fork: the encoding of the generic address.
+    fn encode_generic(&self, e: &mut SM70Encoder<'_>) {
+        // CloudBSD fork: ATOM, the compare-exchange and RED of the
+        // generic address (nv50_ir_emit_gv100.cpp, emitATOM and
+        // emitRED).  The address takes the layout the global atomic
+        // has before UGPRs: the register at bit 24, the 64-bit flag
+        // at bit 72 and a 24-bit offset at bit 40.
+        assert!(self.uniform_address.is_zero());
+        assert_eq!(self.addr_stride, OffsetStride::X1);
+        assert!(
+            !(e.sm >= 90 && self.atom_type.is_float()),
+            "no generic float atomic is known for SM 90 and later"
+        );
+        e.set_reg_addr(24..32, &self.addr, 72);
+        e.set_field(40..64, self.addr_offset);
+        e.set_mem_order(&self.mem_order);
+        // The emitter writes an eviction priority for RED only.
+        assert!(
+            self.dst.is_none()
+                || self.mem_eviction_priority == MemEvictionPriority::Normal
+        );
+        if self.dst.is_none() {
+            e.set_opcode(0x98e);
+            e.set_atom_op(87..90, self.atom_op);
+            e.set_reg_src(32..40, &self.data);
+            e.set_eviction_priority(&self.mem_eviction_priority);
+        } else if let AtomOp::CmpExch(cmp_src) = self.atom_op {
+            assert!(cmp_src == AtomCmpSrc::Separate);
+            e.set_opcode(0x38b);
+            e.set_reg_src(32..40, &self.cmpr);
+            e.set_reg_src(64..72, &self.data);
+            e.set_pred_dst(81..84, &Dst::None);
+        } else {
+            e.set_opcode(0x38a);
+            e.set_atom_op(87..91, self.atom_op);
+            e.set_reg_src(32..40, &self.data);
+            e.set_pred_dst(81..84, &Dst::None);
+        }
+        e.set_dst(&self.dst);
+        e.set_atom_type(self.atom_type, false);
+    }
+}
+
 impl SM70Op for OpAtom {
     fn legalize(&mut self, b: &mut LegalizeBuilder) {
         b.copy_src_if_uniform(&mut self.data);
 
-        if matches!(self.atom_op, AtomOp::CmpExch(_)) {
+        if self.mem_space == MemSpace::Generic {
+            b.copy_src_if_uniform(&mut self.addr);
+            b.copy_src_if_uniform(&mut self.cmpr);
+            assert!(self.uniform_address.is_zero());
+        } else if matches!(self.atom_op, AtomOp::CmpExch(_)) {
             b.copy_src_if_uniform(&mut self.addr);
             b.copy_src_if_uniform(&mut self.cmpr);
         } else {
@@ -3792,6 +3942,11 @@ impl SM70Op for OpAtom {
     }
 
     fn encode(&self, e: &mut SM70Encoder<'_>) {
+        if self.mem_space == MemSpace::Generic {
+            self.encode_generic(e);
+            return;
+        }
+
         let has_ugpr = e.sm >= 73;
         match self.mem_space {
             MemSpace::Global(_) => {
@@ -3863,48 +4018,9 @@ impl SM70Op for OpAtom {
                 e.set_eviction_priority(&self.mem_eviction_priority);
                 assert_eq!(self.addr_stride, OffsetStride::X1);
             }
+            MemSpace::Generic => unreachable!("encoded above"),
             MemSpace::Local => panic!("Atomics do not support local"),
-            MemSpace::Shared => {
-                if let AtomOp::CmpExch(cmp_src) = self.atom_op {
-                    e.set_opcode(0x38d);
-
-                    assert!(cmp_src == AtomCmpSrc::Separate);
-                    assert!(self.uniform_address.is_zero());
-                    e.set_reg_src(32..40, &self.cmpr);
-                    e.set_reg_src(64..72, &self.data);
-                } else {
-                    if has_ugpr {
-                        e.set_opcode(0x98c);
-                        e.set_ureg_src(64, &self.uniform_address);
-                        e.set_bit(91, true);
-                    } else {
-                        e.set_opcode(0x38c);
-                    }
-
-                    e.set_reg_src(32..40, &self.data);
-                    assert!(
-                        self.atom_type != AtomType::U64
-                            || self.atom_op == AtomOp::Exch,
-                        "64-bit Shared atomics only support CmpExch or Exch"
-                    );
-                    assert!(
-                        !self.atom_type.is_float()
-                            || self.atom_op == AtomOp::Add,
-                        "Shared float atomics only supports add"
-                    );
-                    e.set_atom_op(87..91, self.atom_op);
-                }
-
-                e.set_reg_src(24..32, &self.addr);
-                e.set_field(40..64, self.addr_offset);
-                assert!(e.sm >= 75 || self.addr_stride == OffsetStride::X1);
-                e.set_field(78..80, self.addr_stride.encode_sm75());
-
-                assert!(self.mem_order == MemOrder::Strong(MemScope::CTA));
-                assert!(
-                    self.mem_eviction_priority == MemEvictionPriority::Normal
-                );
-            }
+            MemSpace::Shared => self.encode_shared(e, has_ugpr),
         }
 
         e.set_dst(&self.dst);

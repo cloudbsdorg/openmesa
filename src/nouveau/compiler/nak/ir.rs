@@ -2394,6 +2394,11 @@ pub enum MemSpace {
     Global(MemAddrType),
     Local,
     Shared,
+    /// CloudBSD fork: a generic address, 64 bits wide.  The hardware sends it
+    /// to the shared or the local memory when it falls in the window of one
+    /// of them and to the global memory when it does not (the instructions
+    /// LD, ST and ATOM, where Global is LDG, STG and ATOMG).
+    Generic,
 }
 
 impl MemSpace {
@@ -2402,6 +2407,7 @@ impl MemSpace {
             MemSpace::Global(t) => *t,
             MemSpace::Local => MemAddrType::A32,
             MemSpace::Shared => MemAddrType::A32,
+            MemSpace::Generic => MemAddrType::A64,
         }
     }
 }
@@ -2412,6 +2418,7 @@ impl fmt::Display for MemSpace {
             MemSpace::Global(t) => write!(f, ".global{t}"),
             MemSpace::Local => write!(f, ".local"),
             MemSpace::Shared => write!(f, ".shared"),
+            MemSpace::Generic => write!(f, ".generic"),
         }
     }
 }
@@ -2494,7 +2501,7 @@ impl LdCacheOp {
         _eviction_priority: MemEvictionPriority,
     ) -> Self {
         match space {
-            MemSpace::Global(_) => match order {
+            MemSpace::Global(_) | MemSpace::Generic => match order {
                 MemOrder::Constant => {
                     if sm.sm() >= 50 {
                         // This is undocumented in the CUDA docs but NVIDIA uses
@@ -2571,7 +2578,7 @@ impl StCacheOp {
         _eviction_priority: MemEvictionPriority,
     ) -> Self {
         match space {
-            MemSpace::Global(_) => match order {
+            MemSpace::Global(_) | MemSpace::Generic => match order {
                 MemOrder::Constant => panic!("Cannot store to constant"),
                 MemOrder::Strong(MemScope::System) => StCacheOp::WriteThrough,
                 _ => {
@@ -8947,8 +8954,12 @@ impl Instr {
 
     pub fn writes_global_mem(&self) -> bool {
         match &self.op {
-            Op::Atom(op) => matches!(op.mem_space, MemSpace::Global(_)),
-            Op::St(op) => matches!(op.access.space, MemSpace::Global(_)),
+            Op::Atom(op) => {
+                matches!(op.mem_space, MemSpace::Global(_) | MemSpace::Generic)
+            }
+            Op::St(op) => {
+                matches!(op.access.space, MemSpace::Global(_) | MemSpace::Generic)
+            }
             Op::SuAtom(_) | Op::SuSt(_) | Op::SuStGa(_) => true,
             _ => false,
         }

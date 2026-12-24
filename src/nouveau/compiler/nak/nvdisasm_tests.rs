@@ -365,6 +365,7 @@ pub fn test_ld_st_atom() {
                         MemSpace::Global(_) => MemEvictionPriority::First,
                         MemSpace::Shared => MemEvictionPriority::Normal,
                         MemSpace::Local => MemEvictionPriority::Normal,
+                        MemSpace::Generic => unreachable!(),
                     };
                     if (space != MemSpace::Shared || sm < 75)
                         && addr_stride != OffsetStride::X1
@@ -394,6 +395,7 @@ pub fn test_ld_st_atom() {
                         stride: addr_stride,
                     };
                     let expected = match space {
+                        MemSpace::Generic => unreachable!(),
                         MemSpace::Global(_) if sm >= 73 => {
                             format!(
                                 "ldg.e.ef.strong.{cta} r0, [{r4_64_str}{uniform_addr}+{addr_offset_str}], p4;"
@@ -431,6 +433,7 @@ pub fn test_ld_st_atom() {
                         stride: addr_stride,
                     };
                     let expected = match space {
+                        MemSpace::Generic => unreachable!(),
                         MemSpace::Global(_) if sm >= 70 => {
                             format!(
                                 "stg.e.ef.strong.{cta} [{r4_64_str}{uniform_addr}+{addr_offset_str}], r2;"
@@ -502,6 +505,7 @@ pub fn test_ld_st_atom() {
                                 };
 
                                 let expected = match space {
+                        MemSpace::Generic => unreachable!(),
                                     MemSpace::Global(_) => {
                                         let op = if use_dst && sm >= 70 {
                                             "atomg"
