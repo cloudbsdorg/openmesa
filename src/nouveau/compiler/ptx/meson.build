@@ -59,6 +59,7 @@ libnvptx_nir = static_library(
     'middle/memvec.c',
     'middle/operand.c',
     'middle/nanosleep.c',
+    'middle/selpbfe.c',
     'middle/sync.c',
     'middle/vecmov.c',
     'middle/video.c',
@@ -242,6 +243,16 @@ test(
     files('tests/nvptx_compile_test.py'),
     nvptx_compile,
     meson.current_source_dir() / 'tests' / 'data',
+  ],
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_files',
+  prog_python,
+  args : [
+    files('tests/nvptx_files_test.py'),
+    meson.current_source_dir(),
   ],
   suite : ['nvptx'],
 )

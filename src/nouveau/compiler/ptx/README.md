@@ -63,6 +63,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
+| `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
 | `middle/mem.c` | ld and st |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |

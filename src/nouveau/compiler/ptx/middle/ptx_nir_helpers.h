@@ -220,6 +220,18 @@ ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 bool
 ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/*
+ * The modifiers of an instruction are its type, the ones it lists in
+ * allowed (nallowed of them) and, when comparisons is true, a comparison of
+ * setp; any other is refused with a diagnostic, never ignored.  An
+ * instruction that takes no modifier but its type passes NULL, 0, false.
+ */
+bool
+ptx_nir_refuse_foreign_modifiers(struct ptx_nir_ctx *ctx,
+                                 const struct ptx_insn *insn,
+                                 const char *const *allowed, unsigned nallowed,
+                                 bool comparisons);
+
 bool
 ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 

@@ -174,10 +174,11 @@ setp_comparison(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
  * The modifiers of an instruction are its type, the ones it lists and, for
  * setp, a comparison; any other is refused, never ignored.
  */
-static bool
-refuse_foreign_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                         const char *const *allowed, unsigned nallowed,
-                         bool comparisons)
+bool
+ptx_nir_refuse_foreign_modifiers(struct ptx_nir_ctx *ctx,
+                                 const struct ptx_insn *insn,
+                                 const char *const *allowed, unsigned nallowed,
+                                 bool comparisons)
 {
    unsigned i, j;
 
@@ -213,8 +214,10 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    op = setp_comparison(ctx, insn);
-   if (!op || !refuse_foreign_modifiers(ctx, insn, (const char *const[]){ "ftz" },
-                                        1, true))
+   if (!op ||
+       !ptx_nir_refuse_foreign_modifiers(ctx, insn,
+                                         (const char *const[]){ "ftz" }, 1,
+                                         true))
       return false;
 
    /* No type but f32 and f16 has the .ftz of setp. */
@@ -436,93 +439,6 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    if (ftz && ptx_nir_has_ftz_form(&dst))
       r = ptx_nir_flush_denormal(ctx, r, &dst);
-
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
-}
-
-/*
- * selp: the value a when the predicate holds and b when it does not.  A
- * predicate is a .pred register, which the builder keeps as a 32-bit value of
- * 0 or 1: the guard of an instruction reads it the same way.  The operand may
- * carry a '!' (the ISA's negated predicate), which selects the other way.
- */
-bool
-ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
-{
-   struct ptx_nir_ty ty;
-   nir_def *a, *b, *p, *r;
-
-   if (!ptx_nir_check_form(ctx, insn, 4, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
-       !refuse_foreign_modifiers(ctx, insn, NULL, 0, false))
-      return false;
-
-   /* The predicate operand is a .pred register, with the ISA's '!'. */
-   p = ptx_nir_predicate_value(ctx, &insn->operands[3], insn);
-   if (!p)
-      return false;
-
-   a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
-   b = ptx_nir_operand_value(ctx, &insn->operands[2], &ty, insn);
-   if (!a || !b)
-      return false;
-
-   r = nir_build_alu3(&ctx->b, nir_op_bcsel, p, a, b);
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
-}
-
-/*
- * bfe: the bit field of a, at a position and of a length.  The ISA lets the
- * field run past the width of the register; NIR's field takes only the ones
- * that fit, so the builder lowers the form whose position and length are
- * constants inside the width and refuses the others, rather than build a
- * value the ISA does not give.
- */
-bool
-ptx_nir_lower_bfe(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
-{
-   struct ptx_nir_ty ty;
-   int64_t pos, len;
-   nir_def *base, *r;
-
-   if (!ptx_nir_check_form(ctx, insn, 4, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
-       !refuse_foreign_modifiers(ctx, insn, NULL, 0, false))
-      return false;
-
-   if (ty.is_float || ty.bits != 32) {
-      ptx_nir_fail(ctx, insn->line, "the instruction bfe takes a 32-bit integer: "
-                            "the type %s is not supported yet", ptx_type_name(ty.type));
-      return false;
-   }
-
-   if (insn->operands[2].kind != PTX_OPERAND_IMM_INT ||
-       insn->operands[3].kind != PTX_OPERAND_IMM_INT) {
-      ptx_nir_fail(ctx, insn->line, "the bit field of bfe is not constant");
-      return false;
-   }
-
-   pos = insn->operands[2].imm;
-   len = insn->operands[3].imm;
-   /* Compare without adding: pos + len overflows for a hostile position. */
-   if (pos < 0 || len < 0 || pos > (int64_t)ty.bits ||
-       len > (int64_t)ty.bits - pos) {
-      ptx_nir_fail(ctx, insn->line, "the bit field of bfe is not supported yet: "
-                            "its position %lld and length %lld run past the %u "
-                            "bits of the register", (long long)pos,
-                   (long long)len, ty.bits);
-      return false;
-   }
-
-   base = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
-   if (!base)
-      return false;
-
-   r = nir_build_alu3(&ctx->b,
-                      ty.is_signed ? nir_op_ibitfield_extract
-                                   : nir_op_ubitfield_extract,
-                      base, nir_imm_int(&ctx->b, (int32_t)pos),
-                      nir_imm_int(&ctx->b, (int32_t)len));
 
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }

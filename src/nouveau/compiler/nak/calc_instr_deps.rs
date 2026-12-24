@@ -1052,9 +1052,9 @@ fn calc_delays(f: &mut Function, sm: &ShaderModelInfo) -> u64 {
             // of 2 after every instruction which has an exec latency.  Perhaps
             // it has something to do with .yld?  In any case, the extra 2
             // cycles aren't worth the chance of weird bugs.  The trap is the
-            // exception: its tail is the branch to itself, and the assembler
-            // puts the branch right after the BPT, so a Nop between them
-            // would put another instruction between the trap and its branch.
+            // exception: its tail is the branch to itself, which sits right
+            // after the BPT, so a Nop between them would put another
+            // instruction between the trap and its branch.
             let mut nop = Instr::new(OpNop { label: None });
             nop.deps.set_delay(2);
             [instr, nop].into()
