@@ -244,6 +244,9 @@ test(
     nvptx_compile,
     meson.current_source_dir() / 'tests' / 'data',
   ],
+  # About 800 builds of small modules, which take half a minute and more on a
+  # loaded host: more than the 30 seconds meson allows a test by default.
+  timeout : 300,
   suite : ['nvptx'],
 )
 

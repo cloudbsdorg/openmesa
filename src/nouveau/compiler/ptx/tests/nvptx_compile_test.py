@@ -12,6 +12,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -899,6 +900,152 @@ def described(schema, path="$"):
 
 check(described(dry_schema) is None, "every property of the dry schema says what it is",
       described(dry_schema))
+
+# The fences survive to the final code.  The test reads the code NAK emits
+# (NAK_DEBUG=print lists the final instructions, each with its delay): a fence
+# that builds with status 0 and leaves no MEMBAR in it is a fence lost without
+# a word.  Nothing but the fence stands between the two accesses.
+ALL_SMS = [50, 52, 53, 60, 61, 62, 70, 72, 75, 80, 86, 87, 89, 90, 100, 101,
+           103, 110, 120, 121]
+SCOPE_WIDTH = {"cta": 0, "gpu": 1, "sys": 2}
+MEMBAR_RE = re.compile(r"\bmembar\.\S*?\.(cta|gpu|sys)\b")
+STORE_RE = re.compile(r"\bst\.global\b")
+ATOM_RE = re.compile(r"\batom\.")
+
+
+def final_code(sm, text):
+    """The status and the final instructions of a module at one SM."""
+    rc, lines, _ = final_code_err(sm, text)
+    return rc, lines
+
+
+def final_code_err(sm, text):
+    """final_code, and the diagnostic the compiler printed (-1 on a timeout)."""
+    env = dict(os.environ, NAK_DEBUG="print")
+    try:
+        p = subprocess.run([helper, "--sm", str(sm)], input=text.encode(),
+                           capture_output=True, env=env, timeout=120)
+    except subprocess.TimeoutExpired:
+        return -1, [], "timed out"
+    err = p.stderr.decode(errors="replace")
+    return (p.returncode, [ln.strip() for ln in err.splitlines() if "// delay=" in ln],
+            err)
+
+
+def positions(lines, regex):
+    """The index of each line of the final code that the pattern matches."""
+    return [i for i, ln in enumerate(lines) if regex.search(ln)]
+
+
+def membars(lines):
+    """(index, scope) of each MEMBAR of the final code."""
+    found = []
+    for i, ln in enumerate(lines):
+        m = MEMBAR_RE.search(ln)
+        if m:
+            found.append((i, m.group(1)))
+    return found
+
+
+def fence_between(lines, first, second, asked):
+    """Is there a MEMBAR of the asked scope or wider between the two indexes?"""
+    return any(first < i < second and SCOPE_WIDTH[s] >= SCOPE_WIDTH[asked]
+               for i, s in membars(lines))
+
+
+def fence_pre(sm):
+    return (".version 9.0\n.target sm_%d\n.address_size 64\n" % sm + ENTRY +
+            "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd1, %rd1;\n"
+            "\tst.global.u32 [%rd1], 1;\n")
+
+
+FENCE_POST = "\tst.global.u32 [%rd1+4], 2;\n\tret;\n}\n"
+FENCE_FORMS = [(op, scope) for op in ("membar.%s", "fence.sc.%s", "fence.acq_rel.%s",
+                                      "fence.acquire.%s", "fence.release.%s")
+               for scope in ("cta", "gpu", "sys")]
+for sm in ALL_SMS:
+    for op, scope in FENCE_FORMS:
+        text = op % ("gl" if (op.startswith("membar") and scope == "gpu") else scope)
+        rc, lines = final_code(sm, fence_pre(sm) + "\t" + text + ";\n" + FENCE_POST)
+        stores = positions(lines, STORE_RE)
+        check(rc == 0 and len(stores) == 2 and
+              fence_between(lines, stores[0], stores[1], scope),
+              "SM %d: %s stands between the two stores, of its scope or wider" %
+              (sm, text), "rc=%d stores=%s membars=%s" % (rc, stores, membars(lines)))
+
+# Two fences with a store between them: both survive.
+for sm in ALL_SMS:
+    rc, lines = final_code(sm, fence_pre(sm) + "\tmembar.gl;\n"
+                           "\tst.global.u32 [%rd1+8], 3;\n\tmembar.sys;\n" + FENCE_POST)
+    check(rc == 0 and len(membars(lines)) >= 2,
+          "SM %d: two fences with a store between them leave two MEMBAR" % sm,
+          "rc=%d membars=%s" % (rc, membars(lines)))
+
+# The fences of an atomic: a release one before it, an acquire one after it, of
+# the scope the atomic names or wider.
+ATOM_FORMS = [("release", True, False), ("acquire", False, True),
+              ("acq_rel", True, True)]
+for sm in ALL_SMS:
+    for sem, before, after in ATOM_FORMS:
+        for scope in ("gpu", "sys"):
+            text = fence_pre(sm) + ("\tatom.%s.%s.global.add.u32 %%r1, [%%rd1+4], 1;\n"
+                                    "%s\tret;\n}\n" %
+                                    (sem, scope,
+                                     "\tst.global.u32 [%rd1+8], 2;\n" if after else ""))
+            rc, lines = final_code(sm, text)
+            first = positions(lines, STORE_RE)[0:1]
+            atom = positions(lines, ATOM_RE)
+            last = positions(lines, STORE_RE)[-1:] if after else []
+            ok_before = (not before) or (first and atom and
+                                         fence_between(lines, first[0], atom[0], scope))
+            ok_after = (not after) or (last and atom and
+                                       fence_between(lines, atom[-1], last[0], scope))
+            check(rc == 0 and atom and ok_before and ok_after,
+                  "SM %d: atom.%s.%s keeps its fence%s of the scope or wider" %
+                  (sm, sem, scope, "s" if before and after else ""),
+                  "rc=%d atom=%s membars=%s" % (rc, atom, membars(lines)))
+
+# Nothing with an effect vanishes.  Every module of the corpus (tests/data/*.ptx)
+# is built at SM 120 and at the SM it targets; for each kind of instruction with
+# an effect that the PTX has, the final code has one of that kind.  A module the
+# compiler refuses on purpose is named here and must stay refused.
+REFUSED_ON_PURPOSE = {"spill_join_clang_o0.ptx": "names one state space on one way"}
+EFFECTS = (
+    ("a store to global or shared memory",
+     r"^\s*(@\S+\s+)?st(\.\w+)*\.(global|shared)\b", r"\bst\.(global|shared)\b"),
+    ("an atom or a red", r"^\s*(@\S+\s+)?(atom|red)\b", r"\b(atom|red)\."),
+    ("a fence", r"^\s*(@\S+\s+)?(membar|fence)\b", r"\bmembar\."),
+    ("a barrier", r"^\s*(@\S+\s+)?(bar|barrier)\.sync\b", r"\bbar\.sync\b"),
+    ("a trap", r"^\s*(@\S+\s+)?trap\b", r"\bbpt\.trap\b"),
+    ("a nanosleep", r"^\s*(@\S+\s+)?nanosleep\b", r"\bnanosleep\b"),
+)
+
+
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+corpus = sorted(n for n in os.listdir(data) if n.endswith(".ptx"))
+check(len(corpus) >= 10, "the corpus of tests/data has its modules", str(corpus))
+for name in corpus:
+    text = read(name).decode()
+    code = strip_comments(text)
+    target = re.search(r"^\.target\s+sm_(\d+)", code, re.M)
+    for sm in sorted({120, int(target.group(1)) if target else 120}):
+        rc, lines, err = final_code_err(sm, text)
+        if name in REFUSED_ON_PURPOSE:
+            check(rc == 1 and REFUSED_ON_PURPOSE[name] in err,
+                  "SM %d: %s stays refused, with its diagnostic" % (sm, name),
+                  "rc=%d %s" % (rc, err.splitlines()[:1]))
+            continue
+        check(rc == 0, "SM %d: %s builds" % (sm, name), "rc=%d" % rc)
+        final = "\n".join(lines)
+        for what, src, dst in EFFECTS:
+            if re.search(src, code, re.M):
+                check(re.search(dst, final) is not None,
+                      "SM %d: %s of %s is in the final code" % (sm, what, name),
+                      "no line of the final code matches %s (%d lines)" % (dst, len(lines)))
 
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

@@ -369,6 +369,82 @@ lower_bit_size_cb(const nir_instr *instr, void *data)
    }
 }
 
+/* Does the intrinsic reach memory through an address, not through a deref? */
+static bool
+nak_nir_is_address_access(nir_intrinsic_op op)
+{
+   switch (op) {
+   case nir_intrinsic_load_global:
+   case nir_intrinsic_load_global_constant:
+   case nir_intrinsic_store_global:
+   case nir_intrinsic_global_atomic:
+   case nir_intrinsic_global_atomic_swap:
+   case nir_intrinsic_load_shared:
+   case nir_intrinsic_store_shared:
+   case nir_intrinsic_shared_atomic:
+   case nir_intrinsic_shared_atomic_swap:
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_store_ssbo:
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap:
+   case nir_intrinsic_image_load:
+   case nir_intrinsic_image_store:
+   case nir_intrinsic_image_atomic:
+   case nir_intrinsic_image_atomic_swap:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool
+nak_nir_is_memory_deref(nir_instr *instr)
+{
+   const unsigned memory_modes = nir_var_image | nir_var_mem_ssbo |
+                                 nir_var_mem_shared | nir_var_mem_global;
+   nir_deref_instr *deref;
+
+   if (instr->type != nir_instr_type_deref)
+      return false;
+
+   deref = nir_instr_as_deref(instr);
+   return nir_deref_mode_may_be(deref, memory_modes) ||
+          glsl_contains_atomic(deref->type);
+}
+
+/*
+ * CloudBSD fork: can nir_opt_barrier_modes judge the barriers of this shader?
+ * The pass keeps a mode of a barrier only when it sees a deref of that
+ * memory (and it must run before nir_lower_explicit_io).  A shader without a
+ * deref of memory, as the PTX front end builds them (every access is an
+ * intrinsic with an address), gives it nothing to judge by, and a shader that
+ * has both derefs and intrinsics with an address would lose the modes of the
+ * memory it reaches by intrinsics: the pass clears every mode of every fence,
+ * and a membar.gl then builds with status 0 and leaves no MEMBAR in the code.
+ * So the pass runs only on a shader that has derefs of memory and no
+ * intrinsic with an address.  The modes of a deref, and the intrinsics, are the
+ * ones this tree has (the pass looks at the same modes).
+ */
+static bool
+nak_nir_can_judge_barrier_modes(nir_shader *nir)
+{
+   bool has_deref = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (nak_nir_is_memory_deref(instr))
+               has_deref = true;
+            else if (instr->type == nir_instr_type_intrinsic &&
+                     nak_nir_is_address_access(nir_instr_as_intrinsic(instr)->intrinsic))
+               return false;
+         }
+      }
+   }
+
+   return has_deref;
+}
+
 void
 nak_preprocess_nir(nir_shader *nir, const struct nak_compiler *nak)
 {
@@ -405,7 +481,9 @@ nak_preprocess_nir(nir_shader *nir, const struct nak_compiler *nak)
 
    nak_optimize_nir(nir, nak);
 
-   OPT(nir, nir_opt_barrier_modes);
+   /* CloudBSD fork: the pass cannot judge every shader. */
+   if (nak_nir_can_judge_barrier_modes(nir))
+      OPT(nir, nir_opt_barrier_modes);
    OPT(nir, nir_opt_acquire_release_barriers, SCOPE_QUEUE_FAMILY);
 
    OPT(nir, nir_lower_var_copies);
