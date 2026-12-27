@@ -138,6 +138,8 @@ static const struct {
 } ptx_nir_insns[] = {
    { { "mov", "cvta" }, ptx_nir_lower_mov },
    { { "and", "or", "xor", "not", "shl", "shr" }, ptx_nir_lower_bitwise },
+   { { "clz", "popc", "bfind" }, ptx_nir_lower_count },
+   { { "prmt" }, ptx_nir_lower_prmt },
    { { "setp" }, ptx_nir_lower_setp },
    { { "cvt" }, ptx_nir_lower_cvt },
    { { "ld", "st" }, ptx_nir_lower_mem },

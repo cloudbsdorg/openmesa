@@ -29,6 +29,7 @@ main(void)
    run_select_neg();
    run_dot();
    run_bitfield();
+   run_counts();
    run_rcp();
    run_mem();
    run_constdata();

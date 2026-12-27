@@ -21,33 +21,13 @@
 static bool
 reg_holds_ty(const struct ptx_nir_reg *reg, const struct ptx_nir_ty *ty)
 {
-   if (reg->ty.bits != ty->bits)
-      return false;
-
    /*
     * An instruction of an untyped bit type (mov.b32, and.b32) moves the bits
     * of a register of any type of that width: mov.b32 %r1, %f1 is the way
-    * PTX reads the bits of a float.
+    * PTX reads the bits of a float.  The rule of the kinds of the values is
+    * the one of the results (ptx_nir_reg_takes_result, in ptx_nir_insns.h).
     */
-   switch (ty->type) {
-   case PTX_TYPE_B8:
-   case PTX_TYPE_B16:
-   case PTX_TYPE_B32:
-   case PTX_TYPE_B64:
-      return true;
-   default:
-      break;
-   }
-
-   switch (reg->type) {
-   case PTX_TYPE_B8:
-   case PTX_TYPE_B16:
-   case PTX_TYPE_B32:
-   case PTX_TYPE_B64:
-      return true;
-   default:
-      return reg->ty.is_float == ty->is_float;
-   }
+   return reg->ty.bits == ty->bits && ptx_nir_reg_takes_result(reg, ty);
 }
 
 /* The destination register of an instruction, or NULL with a diagnostic. */

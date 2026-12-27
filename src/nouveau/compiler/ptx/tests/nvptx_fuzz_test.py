@@ -45,20 +45,48 @@ class Empty:
 
 
 def model_test():
-    """The memory of the model is one byte per address: a load is built from the bytes.
+    """The byte model of the interpreter: its own load, not the raw helper.
 
-    Four stores of four bytes and a load of eight bytes read the two first
-    stores; a store of one byte over a value of eight bytes changes that byte
-    only."""
+    The load of 1, 2, 4 and 8 bytes reads the bytes that were written; a store
+    of one byte over a value of eight bytes changes that byte only; a load of a
+    range that was written only in part reads the bytes that were written and
+    zero for the others; a load of nothing is the default of the register."""
     m = G.Machine(Empty(), 0, 0, 0, {})
-    m.put(0x1000, 0x11111111, 4)
-    m.put(0x1004, 0x22222222, 4)
-    m.put(0x1008, 0x33333333, 4)
-    m.put(0x100c, 0x44444444, 4)
-    ok = m.value(0x1000, 8) == 0x2222222211111111
-    m.put(0x1001, 0x99, 1)
-    ok = ok and m.value(0x1000, 8) == 0x2222222211119911
-    print(("ok" if ok else "not ok") + " - the memory of the model is one byte per address")
+    base = G.BASE[G.GLOBAL] + 0x1000
+    ok = True
+
+    def load(bits, addr, d):
+        m.load("ld.global.b%d" % bits, d, (("[]", str(addr), 0),))
+        return m.v[d]
+
+    m.put(base, 0x11111111, 4)
+    m.put(base + 4, 0x22222222, 4)
+    m.put(base + 8, 0x33333333, 4)
+    m.put(base + 12, 0x44444444, 4)
+    ok = ok and load(64, base, "%rd1") == 0x2222222211111111
+    ok = ok and load(32, base, "%r1") == 0x11111111
+    ok = ok and load(16, base, "%r1") == 0x1111
+    ok = ok and load(8, base, "%r1") == 0x11
+    ok = ok and load(64, base + 8, "%rd1") == 0x4444444433333333
+    ok = ok and load(32, base + 8, "%r1") == 0x33333333
+    # a store of one byte over a value of eight bytes changes that byte only
+    m.put(base + 1, 0x99, 1)
+    ok = ok and load(64, base, "%rd1") == 0x2222222211119911
+    ok = ok and load(8, base + 1, "%r1") == 0x99
+    ok = ok and load(16, base, "%r1") == 0x9911
+    # a range written only in part: the bytes that were written, zero for the others
+    m.put(base + 16, 0x5566, 2)
+    ok = ok and load(64, base + 16, "%rd1") == 0x5566
+    ok = ok and load(32, base + 16, "%r1") == 0x5566
+    ok = ok and load(8, base + 16, "%r1") == 0x66
+    # a load of nothing is the default of the register
+    ok = ok and load(32, base + 32, "%r1") == 7
+    try:
+        load(64, base + 32, "%rd1")
+        ok = False
+    except G.Bad:
+        pass
+    print(("ok" if ok else "not ok") + " - the byte model of the interpreter is one byte per address")
     return ok
 
 

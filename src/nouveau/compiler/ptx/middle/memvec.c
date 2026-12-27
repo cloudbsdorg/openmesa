@@ -79,13 +79,6 @@ ptx_nir_lower_load_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    unsigned dst_bits[4] = { 0 };
    nir_def *value;
 
-   if (space == PTX_NIR_PARAM) {
-      ptx_nir_fail(ctx, insn->line, "a vector access to the parameter space "
-                            "is not supported: load each element with its "
-                            "own ld.param");
-      return false;
-   }
-
    for (i = 0; i < n; i++) {
       struct ptx_nir_ty dst_ty;
 
@@ -107,8 +100,18 @@ ptx_nir_lower_load_vec(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                       vec->elems[i].name, dst_ty.bits, insn->opcode, ty->bits);
          return false;
       }
-      if (space == PTX_NIR_LOCAL)
+      /* CloudBSD fork: each element of the vector is a read of its own, with
+       * the space a single read of the parameter space gives: a 64-bit value
+       * loaded from the parameters of an entry kernel is a global address (the
+       * launch passes global pointers).  A value spilled to the local memory
+       * keeps the space it was stored with, and the elements are at their own
+       * offsets. */
+      if (space == PTX_NIR_PARAM) {
+         if (ty->bits == 64)
+            prov[i] = PTX_NIR_GLOBAL;
+      } else if (space == PTX_NIR_LOCAL) {
          prov[i] = ptx_nir_spill_lookup(ctx, base, offset + i * bytes, bytes);
+      }
    }
 
    value = nir_load_deref(&ctx->b,

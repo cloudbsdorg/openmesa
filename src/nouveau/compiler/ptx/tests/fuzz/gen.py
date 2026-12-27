@@ -35,6 +35,16 @@ def width(op):
     return int(last[1:]) // 8 if last.startswith('b') else 8
 
 
+def access_width(op):
+    """The number of bytes an access moves: the width of one element times the
+    number of the elements of a vector access."""
+    n = 1
+    for m in op.split('.'):
+        if m.startswith('v') and m[1:].isdigit():
+            n = int(m[1:])
+    return width(op) * n
+
+
 
 class Bad(Exception):
     pass
@@ -131,11 +141,42 @@ class Gen:
         return (d, sp)
 
     # ---- what is done with them
+    def counts(self):
+        """clz, popc and bfind of a register."""
+        d = self.new('r')
+        x = self.r.choice(('%r1', '%r2'))
+
+        self.e(self.r.choice(('clz.b32', 'popc.b32', 'bfind.u32', 'bfind.s32')), d, x)
+        self.use(d)
+
+    def perm(self):
+        """prmt of three registers."""
+        d = self.new('r')
+        mode = self.r.choice(('', '.f4e', '.b4e', '.rc8', '.ecl', '.ecr', '.rc16'))
+        a = self.r.choice(('%r1', '%r2'))
+        b = self.r.choice(('%r1', '%r2'))
+        c = self.r.choice(('%r1', '%r2'))
+
+        self.e('prmt.b32' + mode, d, a, b, c)
+        self.use(d)
+
+    def parvec(self):
+        """A vector load of the parameter space: the parameter k_s."""
+        # the whole access is at most 128 bits (the ISA)
+        n, bits = self.r.choice(((2, 64), (4, 32)))
+        regs = [self.new('r' if bits == 32 else 'rd') for _ in range(n)]
+
+        vec = '{%s}' % ', '.join(regs)
+
+        self.e('ld.param.v%d.b%d' % (n, bits), vec, ('[]', 'k_s', 0))
+        for r in regs:
+            self.use(r)
+
     def step(self):
         r = self.r
         ops = [self.source, self.offset, self.offset, self.select, self.branch, self.load, self.load, self.load,
                self.guarded, self.spill, self.spill2, self.gmem, self.call, self.diff, self.cross, self.cross, self.minmax, self.index,
-               self.copy]
+               self.copy, self.counts, self.perm, self.parvec]
         if r.random() < .15:
             ops += [self.halves, self.mask, self.store]
         if self.depth == 0:
@@ -492,6 +533,8 @@ class Machine:
         self.mem = {}                    # one byte per address
         self.put(PTRS, G1 + 0x2000, 8)
         self.put(PTRS + 8, G2 + 0x3000, 8)
+        self.put(BASE[PARAM] + SYM['k_s'], 0x0f1e2d3c4b5a6978, 8)
+        self.put(BASE[PARAM] + SYM['k_s'] + 8, 0x8796a5b4c3d2e1f0, 8)
         self.lab = {s[1]: n for n, s in enumerate(g.lines) if s[0] == 'l'}
         self.kinds = {f: x for f, k, x in g.funcs}
         self.pc = 0
@@ -511,6 +554,8 @@ class Machine:
             full = BASE[SHARED] + full
         elif '.local' in op:
             full = BASE[LOCAL] + full
+        elif '.param' in op:
+            full = BASE[PARAM] + full
         s = where(full)
         if '.global' in op and s not in (GLOBAL, TABLE):
             raise Bad('%s reaches %s' % (op, s))
@@ -545,8 +590,18 @@ class Machine:
 
     def load(self, op, d, src):
         x = self.access(op, self.val(src[0][1]), src[0][2])
+        n = access_width(op)
+        regs = re.findall(r'%rd\d+|%r\d+', d) if d.startswith('{') else []
+        if regs:
+            # a vector load: each element has its own offset and width
+            eb = n // len(regs)
+            if not any(x + i in self.mem for i in range(n)):
+                raise Bad('load of nothing')
+            v = self.value(x, n)
+            for i, r in enumerate(regs):
+                self.v[r] = (v >> (8 * i * eb)) & ((1 << (8 * eb)) - 1)
+            return
         default = 7 if d.startswith('%r') and not d.startswith('%rd') else None
-        n = width(op)
         v = self.value(x, n) if any(x + i in self.mem for i in range(n)) else default
         self.v[d] = v
         if self.v[d] is None:
@@ -576,6 +631,56 @@ class Machine:
             raise Bad(op)
         self.v[d] = ops[o]()
 
+    def count(self, o, op, d, src):
+        """clz, popc and bfind: the counts of the ISA."""
+        bits = 64 if '64' in op else 32
+        x = self.val(src[0]) & ((1 << bits) - 1)
+        if o == 'clz':
+            v = bits - x.bit_length()
+        elif o == 'popc':
+            v = bin(x).count('1')
+        else:
+            msb = bits - 1
+            if '.s' in op and (x & (1 << msb)):
+                x = ~x & ((1 << bits) - 1)
+            v = msb
+            while v >= 0 and not (x & (1 << v)):
+                v -= 1
+            if v < 0:
+                v = 0xffffffff
+            elif 'shiftamt' in op:
+                v = msb - v
+        self.v[d] = v
+
+    def permute(self, op, d, src):
+        """prmt: the permutation of the bytes of two registers."""
+        a, b, c = self.val(src[0]), self.val(src[1]), self.val(src[2])
+        # Formulas and not the table of the manual (9.7.10.7), which the compiler
+        # holds: a slip in a copied row would be the same on both sides.  n is
+        # the two low bits of the control, k the byte of the result from the low end.
+        picks = {
+            '.f4e': lambda n, k: n + k,                  # the bytes from n on
+            '.b4e': lambda n, k: (n - k) % 8,            # from n down, through 0 to 7
+            '.rc8': lambda n, k: n,                      # one byte four times
+            '.ecl': max,                                 # the low bytes are held at n
+            '.ecr': min,                                 # the high bytes are held at n
+            '.rc16': lambda n, k: 2 * (n & 1) + (k & 1),  # one half twice
+        }
+        pick = next((f for m, f in picks.items() if m in op), None)
+        src_bytes = [(a >> (8 * i)) & 0xff for i in range(4)]
+        src_bytes += [(b >> (8 * i)) & 0xff for i in range(4)]
+        r = 0
+        for k in range(4):
+            if pick:
+                byte = src_bytes[pick(c & 3, k)]
+            else:
+                sel = (c >> (4 * k)) & 0xf
+                byte = src_bytes[sel & 7]
+                if sel & 8:
+                    byte = 0xff if byte & 0x80 else 0
+            r |= byte << (8 * k)
+        self.v[d] = r
+
     def insn(self, s):
         _, gd, op, d, src = s
         if gd and not self.val(gd):
@@ -590,6 +695,10 @@ class Machine:
             self.put(x, self.val(src[1]), width(op))
         elif o in ('mov', 'cvt', 'cvta'):
             self.move(o, op, d, src)
+        elif o in ('clz', 'popc', 'bfind'):
+            self.count(o, op, d, src)
+        elif o == 'prmt':
+            self.permute(op, d, src)
         else:
             self.alu(o, op, d, src)
 

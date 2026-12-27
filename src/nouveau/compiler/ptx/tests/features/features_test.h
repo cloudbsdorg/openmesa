@@ -134,6 +134,9 @@ void
 run_bitfield(void);
 
 void
+run_counts(void);
+
+void
 run_rcp(void);
 
 void

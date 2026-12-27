@@ -65,6 +65,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constmark.c` | the kind of a register or an operand, the join of two kinds, the frame object of a direct slot |
 | `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
 | `middle/constbytes.c` | the bytes of a frame: what an access of another width, or at another offset, may have done to a slot that holds an address, and what a load of them may read |
+| `middle/count.c` | the counts of the bits of a value: clz, popc and bfind |
+| `middle/prmt.c` | prmt, the permutation of the bytes of two registers |
 | `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
 | `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
 | `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
@@ -238,8 +240,8 @@ The builder turns the tree of a module into NIR.  The model:
   `nir_var_function_temp`.  They hold the value of the register until the
   next instruction writes to it;
 - the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`,
-  `min`, `max`, `setp`,
-  `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
+  `min`, `max`, `setp`, `clz`, `popc`, `bfind`, `prmt`,
+  `cvt`, `cvta`, `ld`, `st`, `bra` and `ret.  A widening operation
   (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
   The result of an operation has the width of the register it goes into.
   `mul.hi` keeps the high half of the product and `mad.hi` adds `c` to that
@@ -249,6 +251,20 @@ The builder turns the tree of a module into NIR.  The model:
   form is lowered by NIR's 64-bit integer pass); the plain forms return the
   non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
   `.relu` forms are refused, as are the 16-bit integer forms;
+- `clz`, `popc` and `bfind` count the bits of a value: the number of its
+  leading zeros, the number of its one bits and the position of its most
+  significant non-sign bit (`0xffffffff` when there is none, and the
+  `.shiftamt` form gives the shift that moves the bit to the top).  The
+  source has the type of the instruction, of 32 or 64 bits, and the
+  destination is a register of an integer type that holds the 32-bit count,
+  zero-extended when it is wider.  The `.shiftamt` modifier is a form of
+  `bfind` alone;
+- `prmt` permutes the bytes of two registers: the default mode takes four
+  selectors of four bits (the high bit of a selector replicates the sign of
+  the byte) and the modes `.f4e`, `.b4e`, `.rc8`, `.ecl`, `.ecr` and `.rc16`
+  take the two low bits of the control.  Its type is `.b32` (or `.u32`) and
+  the result has that type: it goes into a register of any type of that
+  width for `.b32`, and into one of an integer type for `.u32`;
 - `abs` of `s16`, `s32`, `s64`, `f32` and `f64`, and of the half types (`f16`,
   `bf16` and the packed `f16x2` and `bf16x2`, whose sign bits it clears).
   The absolute value of the most negative integer is itself, a float keeps the
@@ -303,7 +319,10 @@ The builder turns the tree of a module into NIR.  The model:
 - `ld` and `st` with `.v2` and `.v4` read and write a vector of 2 or 4
   elements (at most 128 bits) in one access, aligned as the whole vector:
   `ld.global.v2.f32 {%f1, %f2}, [%rd1]`.  The sink `_` may stand in the
-  vector of a load.  A vector access to the parameter space is not supported;
+  vector of a load.  A vector load of the parameter space is built: each
+  element is a read of its own, at its own offset and of its own width, with
+  the space a single read of the parameter space gives; a vector store to the
+  parameter space is refused;
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;

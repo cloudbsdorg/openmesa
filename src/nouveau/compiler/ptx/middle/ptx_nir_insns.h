@@ -13,6 +13,64 @@
 
 #include "ptx_nir_private.h"
 
+/*
+ * May the register hold the result of an instruction?  The rule is the one
+ * the operands follow (middle/operand.c): a register of an untyped bit type
+ * (.b8, .b16, .b32, .b64) holds a value of any kind of that width, a
+ * register of a float type holds a float and nothing else, and a register of
+ * an integer type holds an integer.  The result of an instruction of an
+ * untyped type (prmt, whose type is .b32) may go into a register of any
+ * type of that width; the result of an instruction of an integer type (clz,
+ * popc and bfind, whose count is .u32) needs a register of an integer type.
+ * The width of the register is not checked here: the result takes the width
+ * of the register it goes into.
+ */
+static inline bool
+ptx_nir_reg_takes_result(const struct ptx_nir_reg *reg,
+                         const struct ptx_nir_ty *result)
+{
+   switch (result->type) {
+   case PTX_TYPE_B8:
+   case PTX_TYPE_B16:
+   case PTX_TYPE_B32:
+   case PTX_TYPE_B64:
+      return true;
+   default:
+      break;
+   }
+
+   switch (reg->type) {
+   case PTX_TYPE_B8:
+   case PTX_TYPE_B16:
+   case PTX_TYPE_B32:
+   case PTX_TYPE_B64:
+      return true;
+   default:
+      return reg->ty.is_float == result->is_float;
+   }
+}
+
+/*
+ * The same rule for the destination of an instruction, with the diagnostic
+ * the refusal needs: the destination and its type, the instruction, and the
+ * type of the result it writes.
+ */
+static inline bool
+ptx_nir_dest_takes_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                          const struct ptx_nir_reg *reg,
+                          const struct ptx_nir_ty *result)
+{
+   if (ptx_nir_reg_takes_result(reg, result))
+      return true;
+
+   ptx_nir_fail(ctx, insn->line, "the destination %s is a %s: the instruction %s "
+                 "writes a %s: declare it an integer register",
+                 insn->operands[0].name, ptx_type_name(reg->type),
+                 insn->opcode, ptx_type_name(result->type));
+   return false;
+}
+
+
 /* The mov with a vector on one side: pack and unpack, with the sink "_". */
 bool
 ptx_nir_lower_mov_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);

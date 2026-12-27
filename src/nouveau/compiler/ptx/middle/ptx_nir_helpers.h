@@ -270,6 +270,11 @@ bool
 ptx_nir_lower_bitwise(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool
+ptx_nir_lower_count(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+bool
+ptx_nir_lower_prmt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
 ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool

@@ -155,9 +155,17 @@ test_vec_refusals(void)
            "bits");
    refused_insn("ld.v2 into an undeclared register",
                 "ld.global.v2.b32 {%r1, %rs1}, [%rd1];", "not declared");
-   refused_insn("a vector load from the parameters",
-                "ld.param.v2.b32 {%r1, %r2}, [%rd1];",
-                "a vector access to the parameter space is not supported");
+   /* a vector load of the parameter space is built: each element is a read of
+    * its own, with the space a single read gives. */
+   {
+      void *ctx = ralloc_context(NULL);
+      nir_shader *s = vec_kernel(ctx, "ld.param.v2.b32 lowers",
+                                 "\tld.param.v2.b32 {%r1, %r2}, [p];\n");
+
+      check(s != NULL, "ld.param.v2 is a load of two elements of the parameters",
+            "");
+      ralloc_free(ctx);
+   }
    refused_insn("both widths named", "ld.global.v2.v4.b32 {%r1, %r2}, [%rd1];",
                 "names two vector widths");
    refused_insn("a vector store to the parameters",
