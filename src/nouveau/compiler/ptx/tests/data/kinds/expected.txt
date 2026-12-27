@@ -66,9 +66,9 @@ local_nul_clang19_O0.ptx refused: mixed
 local_nul_clang19_O2.ptx builds
 local_nul_clang23_O0.ptx refused: mixed
 local_nul_clang23_O2.ptx builds
-local_condalias_clang19_O0.ptx builds
+local_condalias_clang19_O0.ptx refused: leak
 local_condalias_clang19_O2.ptx builds
-local_condalias_clang23_O0.ptx builds
+local_condalias_clang23_O0.ptx refused: leak
 local_condalias_clang23_O2.ptx builds
 local_structref_clang19_O0.ptx refused: mixed
 local_structref_clang19_O2.ptx builds
@@ -86,9 +86,9 @@ local_swapk_clang19_O0.ptx builds
 local_swapk_clang19_O2.ptx builds
 local_swapk_clang23_O0.ptx builds
 local_swapk_clang23_O2.ptx builds
-local_alias_clang19_O0.ptx builds
+local_alias_clang19_O0.ptx refused: leak
 local_alias_clang19_O2.ptx builds
-local_alias_clang23_O0.ptx builds
+local_alias_clang23_O0.ptx refused: leak
 local_alias_clang23_O2.ptx builds
 local_arrw_clang19_O0.ptx builds
 local_arrw_clang19_O2.ptx builds
@@ -122,9 +122,9 @@ local_mcpy_clang19_O0.ptx builds
 local_mcpy_clang19_O2.ptx builds
 local_mcpy_clang23_O0.ptx builds
 local_mcpy_clang23_O2.ptx builds
-local_pick2_clang19_O0.ptx builds
+local_pick2_clang19_O0.ptx refused: mixed
 local_pick2_clang19_O2.ptx builds
-local_pick2_clang23_O0.ptx builds
+local_pick2_clang23_O0.ptx refused: mixed
 local_pick2_clang23_O2.ptx builds
 local_byvl_clang19_O0.ptx refused: mixed
 local_byvl_clang19_O2.ptx refused: mixed

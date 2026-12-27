@@ -64,6 +64,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/abs.c` | abs |
 | `middle/constmark.c` | the kind of a register or an operand, the join of two kinds, the frame object of a direct slot |
 | `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
+| `middle/constbytes.c` | the bytes of a frame: what an access of another width, or at another offset, may have done to a slot that holds an address, and what a load of them may read |
 | `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
 | `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
 | `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
@@ -628,17 +629,28 @@ a plain pointer, global, or the space the instruction names.  A table address is
 never stored except in a local slot named directly (the `-O0` spill, a call's
 parameter); the address of a parameter, a shared or a local object stored through
 any other address makes every value loaded afterwards UNKNOWN, which is refused
-as an address.  A store through an address inside a frame may be any slot of that
-frame of that width, and a load through one reads them all.  A frame whose
+as an address.  The bytes of a frame are slots: an access of another width, or
+at another offset, that may overlap a slot holding an address makes the value a
+load of it gives MIXED, because the bytes may then be a part of an address, or
+a copy of one.  An access through an address inside the frame is at an offset
+the analysis does not know: it may touch any slot of the frame, whatever its
+width, so every slot of the frame that may hold an address becomes MIXED and a
+load through one is MIXED when the frame may hold an address.  A load changes
+nothing: the slots keep what they hold.  A copy of an address made a byte at a
+time through an address inside the frame (what clang does with a struct at
+`-O0`) is such an access: the slots that hold an address are lost and the copy
+is refused.  An access through an address that is lost (MIXED or UNKNOWN) is
+believed where the instruction names `.shared` or `.local`, but what it reads is
+then UNKNOWN when a slot of the kernel holds an address, and what it writes may
+be in any slot of the kernel.  A frame whose
 address is used other than as the base of an access or by the carry list and
 that holds the address of something else in a slot is refused.  A table whose
 initializer holds the address of another is refused where it is declared.  Every
 refusal names the instruction and the line.
 
 What is outside the claim: an address rebuilt from its bits through branches,
-a 64-bit constant equal to a window address, the part of a stored address read
-with an access of another width, an offset that the host passes as a plain
-integer.  The old guess of the space of a register (the spill maps and the
+a 64-bit constant equal to a window address, an offset that the host passes as a
+plain integer.  The old guess of the space of a register (the spill maps and the
 checks at labels) still runs beside the analysis until it is removed; the
 generic access of NAK (`MemSpace::Generic`) replaces the refusals when the
 windows are set up.  `tests/nvptx_kinds_test.py` holds the cases with the real

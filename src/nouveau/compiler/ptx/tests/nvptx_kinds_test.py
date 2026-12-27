@@ -260,11 +260,11 @@ FRAME2 = FRAME + "\t.local .align 8 .b8 dep2[32];\n"
 TWO = ("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n\tmov.u64 %rd14, dep2;\n\tcvta.local.u64 %rd13, %rd14;\n"
        "\t@%p1 bra LA;\n\tmov.u64 %rd4, %rd11;\n\tbra LB;\nLA:\n\tmov.u64 %rd4, %rd13;\nLB:\n"
        "\tld.u64 %rd5, [%rd4];\n" + LD.replace("rd4", "rd5"))
-builds("the address of one of two frames, by the ways of a branch, when a slot holds a table address",
+refused("the address of one of two frames, by the ways of a branch, when a slot holds a table address",
         kernel("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n\tmov.u64 %rd2, ta;\n\tst.local.u64 [%rd11], %rd2;\n"
                "\tmov.u64 %rd14, dep2;\n\tcvta.local.u64 %rd13, %rd14;\n\t@%p1 bra LA;\n\tmov.u64 %rd4, %rd11;\n"
                "\tbra LB;\nLA:\n\tmov.u64 %rd4, %rd13;\nLB:\n\tld.u64 %rd5, [%rd4];\n" + LD.replace("rd4", "rd5"),
-               decls="\t" + FRAME2), reads_constant=False)
+               decls="\t" + FRAME2), MIXED)
 builds("the address of one of two frames, by the ways of a branch, when no slot holds a table address",
        kernel(TWO, decls="\t" + FRAME2), reads_constant=False)
 builds("the frame's address stored by a vector store, when a slot holds a table address",
@@ -292,8 +292,8 @@ refused("a shared address stored to global memory makes every pointer loaded aft
 builds("a pointer loaded from memory is plain when no address was stored there",
        kernel("\tmov.u64 %rd2, shobj;\n\tcvta.shared.u64 %rd3, %rd2;\n\tld.u32 %r5, [%rd3];\n"
               "\tld.global.u64 %rd4, [%rd8+24];\n\tld.u32 %r2, [%rd4];\n", funcs=SHARED_OBJ), reads_constant=False)
-builds("a load through an address inside the frame reads what the slots of the frame hold (a table address)",
-       kernel(SPILL + "\tadd.u64 %rd12, %rd11, 8;\n\tld.u64 %rd4, [%rd12];\n" + LD, decls="\t" + FRAME))
+refused("a load through an address inside the frame reads what the slots of the frame hold (a table address)",
+       kernel(SPILL + "\tadd.u64 %rd12, %rd11, 8;\n\tld.u64 %rd4, [%rd12];\n" + LD, decls="\t" + FRAME), MIXED)
 rc, err, lines = compile_text(kernel("\tcvta.shared.u64 %rd4, %rd8;\n\tld.u32 %r2, [%rd4];\n"))
 check(rc == 0 and any("ld.shared" in l for l in lines),
       "a kernel argument made shared by cvta.shared is read as shared memory", "rc=%d" % rc)
@@ -348,6 +348,68 @@ refused("a store to an initialized object", kernel("\tmov.u64 %rd6, cnt;\n\tst.g
 refused("a table of pointers to tables",
         HEADER + TABLES + ".const .align 8 .u64 ptrs[2] = {ta, tb};\n.visible .entry k()\n{\n\tret;\n}\n",
         "the address of")
+
+# --- an access through a lost address (the review of 9726964) -------------------
+# The access is believed where the instruction names .local: what it reads may
+# then be the address of anything, and what it writes may be in any slot of the
+# kernel.  The five cases are the ones of the review.
+LOST = """.version 8.0
+.target sm_80
+.address_size 64
+.global .align 4 .b32 ta[4] = {1,2,3,4};
+.shared .align 8 .b8 sh[64];
+.visible .entry k(.param .u64 p, .param .u32 c, .param .align 8 .b8 s[16])
+{
+.reg .pred %p<4>; .reg .b32 %r<9>; .reg .b64 %rd<20>; .local .align 8 .b8 sp[32];
+ld.param.u64 %rd1,[p]; cvta.to.global.u64 %rd1,%rd1; ld.param.u32 %r1,[c]; setp.eq.u32 %p1,%r1,0;
+mov.u64 %rd2,ta; mov.u64 %rd8,sh; cvta.shared.u64 %rd8,%rd8; mov.u64 %rd7,sp;
+@BODY@
+st.global.u32 [%rd1],%r2; ret;
+}
+"""
+
+
+def lost(body):
+    return LOST.replace("@BODY@", body)
+
+
+refused("a load through a lost address, when a slot holds a shared address",
+        lost("st.local.b64 [%rd7],%rd8; selp.b64 %rd5,%rd7,0,%p1; @%p1 ld.local.b64 %rd9,[%rd5];"
+             " mov.b64 %rd10,%rd9; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("the same, unguarded",
+        lost("st.local.b64 [%rd7],%rd8; selp.b64 %rd5,%rd7,0,%p1; ld.local.b64 %rd10,[%rd5];"
+             " ld.u32 %r2,[%rd10+512];"), UNKNOWN)
+refused("a frame that holds an unknown value and whose address escapes",
+        lost("st.global.u64 [%rd1+16], %rd8; ld.global.u64 %rd4, [%rd1+24];"
+             " st.local.u64 [%rd7], %rd4; add.u64 %rd5, %rd7, 0; st.local.u32 [%rd5], %r1;"
+             " and.b64 %rd12, %rd7, %rd1;"), LEAK)
+refused("a store through a lost address, when a slot holds a shared address",
+        lost("st.local.b64 [%rd7],%rd8; selp.b64 %rd5,%rd7,0,%p1; st.local.b64 [%rd5],%rd1;"
+             " ld.local.b64 %rd10,[%rd7]; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a store through a lost address, when a slot holds a table address",
+        lost("st.local.b64 [%rd7],%rd2; selp.b64 %rd5,%rd7,0,%p1; st.local.b64 [%rd5],%rd1;"
+             " ld.local.b64 %rd10,[%rd7]; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a load through a lost address made by a branch",
+        lost("st.local.b64 [%rd7],%rd8; mov.b64 %rd5,0; @!%p1 bra X; mov.b64 %rd5,%rd7;"
+             " X: ld.local.b64 %rd10,[%rd5]; ld.u32 %r2,[%rd10+512];"), UNKNOWN)
+refused("a store of another width through an address inside the frame, over a slot that holds an address",
+        lost("st.local.b64 [%rd7],%rd8; add.u64 %rd5,%rd7,0; st.local.b32 [%rd5],%r3;"
+             " ld.local.b64 %rd10,[%rd7]; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a load of the slot a store of another width may have written over",
+        lost("st.local.b64 [%rd7+16],%rd8; add.u64 %rd5,%rd7,0; st.local.b32 [%rd5],%r1;"
+             " ld.local.b64 %rd10,[%rd7+16]; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a load of another width of a slot a store of an address may have written",
+        lost("st.local.b64 [%rd7],%rd8; add.u64 %rd5,%rd7,0; st.u64 [%rd5],%rd8;"
+             " ld.local.u32 %r3,[%rd7+8]; cvt.u64.u32 %rd10,%r3; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a load of a slot that a store of an address through an address inside the frame may have written",
+        lost("st.local.b64 [%rd7],%rd1; add.u64 %rd5,%rd7,0; st.u64 [%rd5],%rd8;"
+             " ld.local.b64 %rd10,[%rd7]; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a load of a slot that a store of data through an address inside the frame may have written",
+        lost("st.local.b64 [%rd7+16],%rd8; add.u64 %rd5,%rd7,0; st.u64 [%rd5],%rd1;"
+             " ld.local.b64 %rd10,[%rd7+16]; ld.u32 %r2,[%rd10+512];"), MIXED)
+refused("a load through an address inside the frame reads the slots of its width only",
+       lost("st.local.u32 [%rd7],%rd2; add.u64 %rd5,%rd7,0; ld.u64 %rd10,[%rd5];"
+            " ld.u32 %r2,[%rd10+512];"), MIXED)
 
 # --- parameters -----------------------------------------------------------------
 PARAM_K = (HEADER + ".visible .entry k(.param .u64 g, .param .align 8 .b8 s[16], .param .u32 c, "

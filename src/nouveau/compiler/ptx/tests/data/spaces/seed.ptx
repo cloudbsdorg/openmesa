@@ -1,0 +1,24 @@
+.version 8.0
+.target sm_80
+.address_size 64
+.global .align 4 .b32 ta[4] = {1,2,3,4};
+.func grand(.param .b64 ta)
+{ .reg .b64 %x<2>; ld.param.b64 %x1,[ta]; ret; }
+.func (.param .b32 rv) child(.param .b64 g)
+{
+.reg .b64 %rd<9>; .reg .b32 %r<5>;
+ld.param.b64 %rd1,[g];
+{ .param .b64 q; st.param.b64 [q],%rd1; call grand,(q); }
+mov.b64 %rd2, ta;
+ld.b32 %r1,[%rd2+4];
+ld.b32 %r2,[%rd5];
+add.u32 %r1,%r1,%r2;
+st.param.b32 [rv],%r1; ret;
+}
+.visible .entry k(.param .u64 p)
+{
+.reg .b64 %rd<4>; .reg .b32 %r<4>;
+ld.param.u64 %rd1,[p];
+{ .param .b32 r0; .param .b64 p0; st.param.b64 [p0],%rd1; call (r0),child,(p0); ld.param.b32 %r1,[r0]; }
+st.global.u32 [%rd1],%r1; ret;
+}

@@ -11,9 +11,10 @@
 
 #include "ptx_nir_private.h"
 
+/* The slot of a frame at the given offset and width, created when it does not exist. */
 static struct ptx_nir_slot *
-slot_find(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t off,
-          unsigned bytes, bool create)
+ptx_nir_slot_find(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t off,
+                  unsigned bytes, bool create)
 {
    unsigned i;
 
@@ -34,94 +35,134 @@ slot_find(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t o
    return &ks->slots[ks->nslots++];
 }
 
-/* Raise a flag of the state, once. */
-void
+/* Raise a flag of the state, once; true when it was raised. */
+bool
 ptx_nir_note_flag(struct ptx_nir_kstate *ks, bool *flag)
 {
-   if (!*flag) {
-      *flag = true;
-      ks->changed = true;
-   }
+   if (*flag)
+      return false;
+   *flag = true;
+   ks->changed = true;
+   return true;
 }
 
-/*
- * The key of the slot that holds what was stored, with an access of one width,
- * through a derived address into an object (or any: NULL).  A store of another
- * width (the half of a stored address) is outside the claim.
- */
-enum { WILD_OFFSET = -1 };
-
-/* What a store through an address inside a frame (not a slot named directly) may have put in the object. */
-static struct ptx_nir_kval
-wild_value(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, unsigned bytes)
+/* Rule f: the one place that writes a slot: the value of the slot is the join of
+ * what it holds and of what is written to it; true when the slot changed. */
+bool
+ptx_nir_slot_write(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t off,
+                   unsigned bytes, struct ptx_nir_kval val)
 {
-   struct ptx_nir_slot *w = slot_find(ks, obj, WILD_OFFSET, bytes, false);
-   struct ptx_nir_slot *any = obj ? slot_find(ks, NULL, WILD_OFFSET, bytes, false) : NULL;
-   struct ptx_nir_kval r = ptx_nir_kv(PTX_KIND_UNSET, NULL);
+   struct ptx_nir_slot *s = ptx_nir_slot_find(ks, obj, off, bytes, true);
+   struct ptx_nir_kval j = ptx_nir_kjoin(s->value, val);
+   bool changed = j.kind != s->value.kind || j.obj != s->value.obj;
 
-   if (w)
-      r = ptx_nir_kjoin(r, w->value);
-   if (any)
-      r = ptx_nir_kjoin(r, any->value);
-   return r;
+   if (changed)
+      s->value = j;
+   if (ptx_nir_kind_is_constdata(j.kind))
+      ptx_nir_note_flag(ks, &ks->kinded_slot);
+   return changed;
 }
 
-/*
- * What a load through an address inside a frame gives: what any slot of the
- * object (or of any object) of the width of the access holds.  Reading part of
- * a stored address with an access of another width is outside the claim.
- */
+/* Rule c: what a load through an address inside a frame gives.  The bytes are at
+ * an offset the analysis does not know: the frame may hold an address anywhere,
+ * and the load may read a part of it: MIXED.  Else plain data. */
 static struct ptx_nir_kval
-frame_load(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, unsigned bytes)
+frame_load(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj)
 {
-   struct ptx_nir_kval r = wild_value(ks, obj, bytes);
-   unsigned i;
-
-   for (i = 0; i < ks->nslots; i++) {
-      if ((!obj || ks->slots[i].obj == obj) && ks->slots[i].offset != WILD_OFFSET &&
-          ks->slots[i].bytes == bytes)
-         r = ptx_nir_kjoin(r, ks->slots[i].value);
-   }
-   if (!obj) {
-      /* wild slots of every object */
-      for (i = 0; i < ks->nslots; i++) {
-         if (ks->slots[i].offset == WILD_OFFSET && ks->slots[i].bytes == bytes)
-            r = ptx_nir_kjoin(r, ks->slots[i].value);
-      }
-   }
-   return r.kind == PTX_KIND_UNSET ? ptx_nir_kv(PTX_KIND_NONE, NULL) : r;
-}
-
-/* What a load of [off, off + bytes) of an object gives: the slot, or MIXED when it overlaps another. */
-static struct ptx_nir_kval
-slot_load(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t off,
-          unsigned bytes)
-{
-   struct ptx_nir_kval r = ptx_nir_kv(PTX_KIND_UNSET, NULL);
-   bool partial = false;
+   bool address = false;
    unsigned i;
 
    for (i = 0; i < ks->nslots; i++) {
       const struct ptx_nir_slot *s = &ks->slots[i];
 
-      if (s->obj != obj || s->offset >= off + (int64_t)bytes ||
-          off >= s->offset + (int64_t)s->bytes)
+      if (s->offset == WILD_OFFSET) {
+         /* the second mark: an address, a MIXED or an UNKNOWN value was stored
+          * at an unknown offset of the frame, or through a lost address (it
+          * touches every frame) */
+         if ((s->obj == obj || s->obj == NULL) &&
+             ptx_nir_kind_may_hold_address(s->value.kind))
+            address = true;
          continue;
-      partial |= s->offset != off || s->bytes != bytes;
-      if (s->offset == off && s->bytes == bytes)
-         r = ptx_nir_kjoin(r, s->value);
-      else if (ptx_nir_kind_is_constdata(s->value.kind))
-         return ptx_nir_kv(PTX_KIND_MIXED, NULL);
+      }
+      if (obj && s->obj != obj)
+         continue;
+      if (ptx_nir_kind_may_hold_address(s->value.kind))
+         address = true;
    }
+   return address ? ptx_nir_kv(PTX_KIND_MIXED, NULL) : ptx_nir_kv(PTX_KIND_NONE, NULL);
+}
 
-   /* a store of another width overlaps the slot: the bytes are not that value any more */
-   if (partial && ptx_nir_kind_is_constdata(r.kind))
+/* The address of a table, a parameter, a shared or a local object (or inside one). */
+static bool
+is_address_kind(enum ptx_nir_kind kind)
+{
+   return kind == PTX_KIND_TABLE || kind == PTX_KIND_PARAM || kind == PTX_KIND_SHARED ||
+          kind == PTX_KIND_LOCAL || kind == PTX_KIND_LOCALX;
+}
+
+/* The slots that overlap a load of [off, off + bytes), and the marks of the
+ * frame: what they say about the bytes the load reads. */
+static void
+slot_touch(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t off,
+           unsigned bytes, const struct ptx_nir_slot *exact, bool *touched, bool *marked,
+           bool *address)
+{
+   unsigned i;
+
+   for (i = 0; i < ks->nslots; i++) {
+      const struct ptx_nir_slot *s = &ks->slots[i];
+
+      if (s->offset == WILD_OFFSET) {
+         /* the second mark: the mark of no frame touches every frame */
+         if ((s->obj == obj || s->obj == NULL) &&
+             ptx_nir_kind_may_hold_address(s->value.kind))
+            *marked = true;
+         continue;
+      }
+      if (s->obj != obj || s == exact)
+         continue;
+      if (s->offset >= off + (int64_t)bytes || off >= s->offset + (int64_t)s->bytes)
+         continue;
+      /* a slot at the same offset that holds the same value holds a part of
+       * it: it does not change the bytes the load reads */
+      if (exact && exact->offset == s->offset && exact->bytes >= s->bytes &&
+          exact->value.kind == s->value.kind && exact->value.obj == s->value.obj)
+         continue;
+      *touched = true;
+      if (ptx_nir_kind_may_hold_address(s->value.kind))
+         *address = true;
+   }
+}
+
+/*
+ * Rule b: what a load of [off, off + bytes) of an object gives.  The slot's
+ * value, when no other slot overlaps it and the second mark of the frame is
+ * not set.  A slot that overlaps the load and may hold an address, or the
+ * second mark: MIXED.  Else plain data.
+ */
+static struct ptx_nir_kval
+slot_load(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, int64_t off,
+          unsigned bytes)
+{
+   const struct ptx_nir_slot *exact = ptx_nir_slot_find(ks, obj, off, bytes, false);
+   bool touched = false, marked = false, address = false;
+
+   slot_touch(ks, obj, off, bytes, exact, &touched, &marked, &address);
+
+   /* the slot's value, when no other slot overlaps it and no mark is set */
+   if (exact && !touched && !marked) {
+      if (exact->bytes < ADDR_BYTES && is_address_kind(exact->value.kind))
+         return ptx_nir_kv(PTX_KIND_MIXED, NULL);
+      return exact->value;
+   }
+   /* the slot the load names may hold an address too */
+   if (address || marked || (exact && ptx_nir_kind_may_hold_address(exact->value.kind)))
       return ptx_nir_kv(PTX_KIND_MIXED, NULL);
-   r = ptx_nir_kjoin(r, wild_value(ks, obj, bytes));
    /* nothing stored (yet): the analysis waits for a store until its last pass, then it is data */
-   if (r.kind == PTX_KIND_UNSET && ks->empty_is_data)
-      return ptx_nir_kv(PTX_KIND_NONE, NULL);
-   return r;
+   if (!exact)
+      return ks->empty_is_data ? ptx_nir_kv(PTX_KIND_NONE, NULL)
+                               : ptx_nir_kv(PTX_KIND_UNSET, NULL);
+   return ptx_nir_kv(PTX_KIND_NONE, NULL);
 }
 
 /* The bytes one access moves per element; one byte when the type is unknown, which overlaps (and so refuses) every slot it touches. */
@@ -190,8 +231,14 @@ load_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
    if (b.kind == PTX_KIND_UNSET)
       return b;
    /* an address that is refused as one (MIXED, UNKNOWN) is believed only where the instruction names shared or local */
-   if (b.kind == PTX_KIND_MIXED || b.kind == PTX_KIND_UNKNOWN)
+   if (b.kind == PTX_KIND_MIXED || b.kind == PTX_KIND_UNKNOWN) {
+      /* what such an access reads may be the address of anything: UNKNOWN when
+       * a slot of the kernel holds an address */
+      if ((named == PTX_NIR_SHARED || named == PTX_NIR_LOCAL) &&
+          ptx_nir_unit_holds_address(ks))
+         return ptx_nir_kv(PTX_KIND_UNKNOWN, NULL);
       return memory_kval(ks);
+   }
    if (b.kind == PTX_KIND_TABLE || b.kind == PTX_KIND_PARAM)
       return ptx_nir_kv(PTX_KIND_NONE, NULL); /* a table and a parameter hold data */
 
@@ -205,7 +252,7 @@ load_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
 
    /* an address inside a frame: what any slot of the object holds */
    if (b.kind == PTX_KIND_LOCAL || b.kind == PTX_KIND_LOCALX)
-      return ks->mem_escape ? ptx_nir_kv(PTX_KIND_UNKNOWN, NULL) : frame_load(ks, b.obj, element_bytes(ks->ctx, insn));
+      return ks->mem_escape ? ptx_nir_kv(PTX_KIND_UNKNOWN, NULL) : frame_load(ks, b.obj);
 
    /* memory the builder does not follow: any address that was stored there (nothing, unless mem_escape) */
    return memory_kval(ks);
@@ -227,14 +274,6 @@ select_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
       r = ptx_nir_kjoin(r, k);
    }
    return r;
-}
-
-/* The address of a table, a parameter, a shared or a local object (or inside one). */
-static bool
-is_address_kind(enum ptx_nir_kind kind)
-{
-   return kind == PTX_KIND_TABLE || kind == PTX_KIND_PARAM || kind == PTX_KIND_SHARED ||
-          kind == PTX_KIND_LOCAL || kind == PTX_KIND_LOCALX;
 }
 
 static bool
@@ -397,14 +436,27 @@ ptx_nir_def_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
    return r;
 }
 
+/* Rule d: a store through an address inside a frame: the value may be in any slot
+ * of the frame.  The marks of the frame are set, and every slot of the frame
+ * that may hold an address becomes MIXED. */
+static bool
+store_in_frame(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj,
+               struct ptx_nir_kval val)
+{
+   bool changed = ptx_nir_slot_write(ks, obj, WILD_OFFSET, ADDR_BYTES, val);
+
+   changed |= ptx_nir_note_unknown_store(ks, obj);
+   return changed;
+}
+
 /* Record a store in the slot it names; true when the slot changed. */
 bool
 ptx_nir_store_slot(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
 {
    const struct ptx_operand *a = &insn->operands[0], *v = &insn->operands[1];
    const struct ptx_nir_symbol *obj;
-   struct ptx_nir_kval val, j;
-   struct ptx_nir_slot *s;
+   struct ptx_nir_kval val, base;
+   enum ptx_nir_space named;
    int64_t off;
    unsigned bytes = element_bytes(ks->ctx, insn), i, n;
    bool changed = false;
@@ -412,6 +464,7 @@ ptx_nir_store_slot(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
    if (insn->noperands < 2)
       return false;
    n = v->kind == PTX_OPERAND_VECTOR ? v->nelems : 1;
+   named = ptx_nir_named_space(insn);
 
    for (i = 0; i < n; i++) {
       val = ptx_nir_operand_kval(ks->ctx, v->kind == PTX_OPERAND_VECTOR ? &v->elems[i] : v);
@@ -422,30 +475,24 @@ ptx_nir_store_slot(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
          val = ptx_nir_kv(PTX_KIND_LOCALX, val.obj);
 
       if (!ptx_nir_direct_slot(ks->ctx, a, &off, &obj)) {
-         struct ptx_nir_kval base = a->base ? ptx_nir_operand_kval(ks->ctx, a->base)
-                                            : ptx_nir_kv(PTX_KIND_NONE, NULL);
-
+         base = a->base ? ptx_nir_operand_kval(ks->ctx, a->base)
+                         : ptx_nir_kv(PTX_KIND_NONE, NULL);
          if (base.kind == PTX_KIND_LOCAL || base.kind == PTX_KIND_LOCALX) {
             /* an address inside a frame: it may be any slot of the object, now or later */
-            s = slot_find(ks, base.obj, WILD_OFFSET, bytes, true);
-            j = ptx_nir_kjoin(s->value, val);
-            if (j.kind != s->value.kind || j.obj != s->value.obj) {
-               s->value = j;
-               changed = true;
-            }
+            changed |= store_in_frame(ks, base.obj, val);
+         } else if ((base.kind == PTX_KIND_MIXED || base.kind == PTX_KIND_UNKNOWN) &&
+                    (named == PTX_NIR_LOCAL || named == PTX_NIR_SHARED)) {
+            /* rule e: a store through a lost address: the value may be in any
+             * slot of the kernel */
+            changed |= ptx_nir_note_lost_store(ks, val);
          } else if (is_address_kind(val.kind) || val.kind == PTX_KIND_MIXED) {
-            ptx_nir_note_flag(ks, &ks->mem_escape);
+            changed |= ptx_nir_note_flag(ks, &ks->mem_escape);
          }
          continue;
       }
-      s = slot_find(ks, obj, off + (int64_t)i * bytes, bytes, true);
-      j = ptx_nir_kjoin(s->value, val);
-      if (j.kind != s->value.kind || j.obj != s->value.obj) {
-         s->value = j;
-         changed = true;
-      }
-      if (ptx_nir_kind_is_constdata(j.kind))
-         ptx_nir_note_flag(ks, &ks->kinded_slot);
+      /* a store that overlaps a slot of another width, or at another offset, is
+       * seen when the slot is loaded (rule b) */
+      changed |= ptx_nir_slot_write(ks, obj, off + (int64_t)i * bytes, bytes, val);
    }
    return changed;
 }

@@ -1,0 +1,23 @@
+// P1: a derived load of the same width as the slot that holds the address.
+// The offset of the load (frame+1) is not known to the analysis, so it may
+// read a part of the address: the value cannot be told.
+.version 8.0
+.target sm_80
+.address_size 64
+.shared .align 8 .b8 sh[64];
+.visible .entry k(.param .u64 out, .param .u32 c)
+{
+.reg .pred %p<2>; .reg .b32 %r<4>; .reg .b64 %rd<8>;
+.local .align 8 .b8 sp[32];
+ld.param.u64 %rd1, [out];
+ld.param.u32 %r1, [c];
+mov.u64 %rd2, sh;
+cvta.shared.u64 %rd2, %rd2;
+mov.u64 %rd3, sp;
+st.local.b64 [%rd3], %rd2;
+add.u64 %rd4, %rd3, 1;
+ld.b64 %rd5, [%rd4];
+ld.u32 %r2, [%rd5+512];
+st.global.u32 [%rd1], %r2;
+ret;
+}

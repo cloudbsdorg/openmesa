@@ -58,6 +58,13 @@ struct ptx_nir_slot {
    struct ptx_nir_kval value;
 };
 
+/* The width of an address: eight bytes. */
+enum { ADDR_BYTES = 8 };
+
+/* The offset of a slot that an access through an address inside the frame may
+ * have touched: the access is at any offset (constbytes.c). */
+enum { WILD_OFFSET = -1 };
+
 struct ptx_nir_kstate {
    struct ptx_nir_ctx *ctx;
    struct ptx_nir_slot *slots;
@@ -76,7 +83,7 @@ struct ptx_nir_kstate {
 struct ptx_nir_kval ptx_nir_kv(enum ptx_nir_kind kind, const struct ptx_nir_symbol *obj);
 struct ptx_nir_kval ptx_nir_kjoin(struct ptx_nir_kval a, struct ptx_nir_kval b);
 bool ptx_nir_is_op(const struct ptx_insn *insn, const char *name);
-void ptx_nir_note_flag(struct ptx_nir_kstate *ks, bool *flag);
+bool ptx_nir_note_flag(struct ptx_nir_kstate *ks, bool *flag);
 struct ptx_nir_kval ptx_nir_def_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
 struct ptx_nir_kval ptx_nir_load_elem_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn, unsigned i);
 bool ptx_nir_store_slot(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
@@ -84,5 +91,13 @@ bool ptx_nir_store_slot(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
 void ptx_nir_note_local_escape(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
 void ptx_nir_note_atomic_escape(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
 unsigned ptx_nir_frame_refusal(const struct ptx_nir_kstate *ks);
+
+/* The bytes of a frame (constbytes.c). */
+bool ptx_nir_kind_may_hold_address(enum ptx_nir_kind kind);
+bool ptx_nir_unit_holds_address(const struct ptx_nir_kstate *ks);
+bool ptx_nir_note_unknown_store(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj);
+bool ptx_nir_note_lost_store(struct ptx_nir_kstate *ks, struct ptx_nir_kval val);
+bool ptx_nir_slot_write(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj,
+                        int64_t off, unsigned bytes, struct ptx_nir_kval val);
 
 #endif

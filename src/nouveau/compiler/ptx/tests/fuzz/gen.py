@@ -23,6 +23,17 @@ BASE = {SHARED: 1 << 32, LOCAL: 0xff000000, TABLE: 0x7100000000, PARAM: 0x730000
 G1, G2, OUT, SCR, PTRS = (BASE[GLOBAL] + i * 0x1000000 for i in range(5))
 TA, TB = BASE[TABLE], BASE[TABLE] + 0x40
 NSH = 64
+# the slot of the frame a copy is made into, and the kinds of pointer a program
+# that only copies a slot uses
+COPY_SLOT = 32
+COPY = ['sh', 'copy']
+
+
+def width(op):
+    """The number of bytes an access moves: one for a b8, four for a b32, eight for a b64."""
+    last = op.split('.')[-1]
+    return int(last[1:]) // 8 if last.startswith('b') else 8
+
 
 
 class Bad(Exception):
@@ -79,9 +90,9 @@ class Gen:
         return p
 
     # ---- where pointers come from
-    def source(self):
+    def source(self, kind=None):
         r, d = self.r, self.new('rd')
-        k = r.choice(('g', 'g', 'loaded', 'sh', 'tab', 'tab', 'tab', 'par', 'loc', 'argsh'))
+        k = kind if kind else r.choice(('g', 'g', 'loaded', 'sh', 'tab', 'tab', 'tab', 'par', 'loc', 'argsh'))
         if k not in self.f and k != 'g':
             k = 'g'
         if k == 'g':
@@ -117,12 +128,14 @@ class Gen:
             self.e('cvta.local.u64', d, t)
             sp = {LOCAL}
         self.add(d, sp)
+        return (d, sp)
 
     # ---- what is done with them
     def step(self):
         r = self.r
         ops = [self.source, self.offset, self.offset, self.select, self.branch, self.load, self.load, self.load,
-               self.guarded, self.spill, self.spill2, self.gmem, self.call, self.diff, self.cross, self.cross, self.minmax, self.index]
+               self.guarded, self.spill, self.spill2, self.gmem, self.call, self.diff, self.cross, self.cross, self.minmax, self.index,
+               self.copy]
         if r.random() < .15:
             ops += [self.halves, self.mask, self.store]
         if self.depth == 0:
@@ -252,6 +265,32 @@ class Gen:
         self.e('ld.global.b64', d, ('[]', '%rd6', o))
         self.add(d, p[1])
 
+    def copy(self):
+        """A copy of a slot of the frame, a byte at a time or four bytes at a time.
+
+        The copy is made through an address inside the frame, so the compiler
+        does not see the slot it copies: the address the copy holds must not be
+        built as ordinary memory."""
+        p = self.ptr(lambda s: SHARED in s and GLOBAL not in s) or self.ptr(lambda s: SHARED in s)
+        if not p:
+            return None
+        t, o = self.slot()
+        self.e('st.local.b64', None, ('[]', t, o), p[0])
+        t2, t3, t4 = self.new('rd'), self.new('rd'), self.new('rd')
+        self.e('cvta.local.u64', t2, t)
+        self.e('add.u64', t3, t2, str(o))
+        self.e('add.u64', t4, t2, str(COPY_SLOT))
+        piece = self.r.choice((1, 4))
+        for i in range(0, 8, piece):
+            a, b, r = self.new('rd'), self.new('rd'), self.new('r')
+            self.e('add.u64', a, t3, str(i))
+            self.e('ld.b%d' % (piece * 8), r, ('[]', a, 0))
+            self.e('add.u64', b, t4, str(i))
+            self.e('st.b%d' % (piece * 8), None, ('[]', b, 0), r)
+        d = self.new('rd')
+        self.e('ld.local.b64', d, ('[]', t, COPY_SLOT))
+        self.add(d, p[1])
+        return (d, p[1])
     # ---- calls
     def call(self):
         r, f = self.r, 'f%d' % (len(self.funcs) + 1)
@@ -374,6 +413,15 @@ class Gen:
         self.load()
         return self
 
+    def build_copy(self):
+        """A program that copies a slot of the frame and uses the copy: the copy
+        of a struct that holds the address of a shared object."""
+        self.ints = ['%rd5']
+        self.source('sh')
+        c = self.copy()
+        self.load(c if c else None)
+        return self
+
 
 FUNC = {
  'id': '.func (.param .b64 rv) %s(.param .b64 a)\n{ .reg .b64 %%x<3>; ld.param.b64 %%x1,[a]; st.param.b64 [rv],%%x1; ret; }\n',
@@ -403,7 +451,7 @@ def text(g):
              '  .param .u64 k_i, .param .u64 k_scr, .param .u32 k_c, .param .u32 k_j, .param .align 8 .b8 k_s[16])\n{')
     n = g.n
     t.append('.reg .pred %%p<%d>; .reg .b32 %%r<%d>; .reg .b64 %%rd<%d>;' % (n['p'] + 1, n['r'] + 1, n['rd'] + 1))
-    t.append('.local .align 8 .b8 la[16384]; .local .align 8 .b8 lb[16384]; .local .align 8 .b8 fr[32];')
+    t.append('.local .align 8 .b8 la[16384]; .local .align 8 .b8 lb[16384]; .local .align 8 .b8 fr[64];')
     for i, p in enumerate(('g1', 'g2', 'out', 'ptrs', 'i', 'scr')):
         t.append('ld.param.b64 %%rd%d,[k_%s];' % (i + 1, p))
     t.append('ld.param.b32 %r1,[k_c]; ld.param.b32 %r2,[k_j];')
@@ -441,7 +489,9 @@ class Machine:
         self.g, self.seen = g, seen
         self.v = {'%rd1': G1, '%rd2': G2, '%rd3': OUT, '%rd4': PTRS, '%rd5': i, '%rd6': SCR,
                   '%r1': c, '%r2': j}
-        self.mem = {PTRS: G1 + 0x2000, PTRS + 8: G2 + 0x3000}
+        self.mem = {}                    # one byte per address
+        self.put(PTRS, G1 + 0x2000, 8)
+        self.put(PTRS + 8, G2 + 0x3000, 8)
         self.lab = {s[1]: n for n, s in enumerate(g.lines) if s[0] == 'l'}
         self.kinds = {f: x for f, k, x in g.funcs}
         self.pc = 0
@@ -476,14 +526,29 @@ class Machine:
         elif k == 'two':
             self.v[d] = a[1] if a[2] & 1 == 0 else a[0]
         elif k == 'store':
-            self.mem[self.access('st', a[0], 0)] = a[1]
+            self.put(self.access('st', a[0], 0), a[1], 8)
         else:
             self.access('ld' + self.kinds[f][0], a[0], self.kinds[f][1])
             self.v[d] = 7
 
+    def put(self, addr, value, n):
+        """Store the n bytes of a value at an address."""
+        for i in range(n):
+            self.mem[addr + i] = (value >> (8 * i)) & 0xff
+
+    def value(self, addr, n):
+        """The value of the n bytes at an address."""
+        v = 0
+        for i in range(n):
+            v |= self.mem.get(addr + i, 0) << (8 * i)
+        return v
+
     def load(self, op, d, src):
         x = self.access(op, self.val(src[0][1]), src[0][2])
-        self.v[d] = self.mem.get(x, 7 if d.startswith('%r') and not d.startswith('%rd') else None)
+        default = 7 if d.startswith('%r') and not d.startswith('%rd') else None
+        n = width(op)
+        v = self.value(x, n) if any(x + i in self.mem for i in range(n)) else default
+        self.v[d] = v
         if self.v[d] is None:
             raise Bad('load of nothing')
 
@@ -521,7 +586,8 @@ class Machine:
         elif o == 'ld':
             self.load(op, d, src)
         elif o == 'st':
-            self.mem[self.access(op, self.val(src[0][1]), src[0][2])] = self.val(src[1])
+            x = self.access(op, self.val(src[0][1]), src[0][2])
+            self.put(x, self.val(src[1]), width(op))
         elif o in ('mov', 'cvt', 'cvta'):
             self.move(o, op, d, src)
         else:

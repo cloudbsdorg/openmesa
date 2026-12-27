@@ -35,11 +35,36 @@ ALL = ["loaded", "sh", "tab", "par", "loc", "argsh"]
 # fewer kinds of pointer are built more often
 RUNS = ((1000, 200, 14, ALL), (5000, 150, 24, ALL), (9000, 60, 40, ALL),
         (2000, 150, 18, ["loaded", "sh"]), (3000, 150, 18, ["loaded", "tab", "par"]),
-        (4000, 150, 18, ["loaded", "loc", "argsh"]))
+        (4000, 150, 18, ["loaded", "loc", "argsh"]), (7000, 60, 0, G.COPY))
+
+
+class Empty:
+    """A program with nothing in it: the memory of the model is enough."""
+    lines = []
+    funcs = []
+
+
+def model_test():
+    """The memory of the model is one byte per address: a load is built from the bytes.
+
+    Four stores of four bytes and a load of eight bytes read the two first
+    stores; a store of one byte over a value of eight bytes changes that byte
+    only."""
+    m = G.Machine(Empty(), 0, 0, 0, {})
+    m.put(0x1000, 0x11111111, 4)
+    m.put(0x1004, 0x22222222, 4)
+    m.put(0x1008, 0x33333333, 4)
+    m.put(0x100c, 0x44444444, 4)
+    ok = m.value(0x1000, 8) == 0x2222222211111111
+    m.put(0x1001, 0x99, 1)
+    ok = ok and m.value(0x1000, 8) == 0x2222222211119911
+    print(("ok" if ok else "not ok") + " - the memory of the model is one byte per address")
+    return ok
 
 
 def one(nc, env, seed, size, flavours, tally):
-    g = G.Gen(random.Random(seed), flavours).build(size)
+    g = G.Gen(random.Random(seed), flavours)
+    g = g.build_copy() if "copy" in flavours else g.build(size)
     seen = collections.defaultdict(set)
     try:
         for c in range(8):
@@ -72,6 +97,7 @@ def main():
     env = dict(os.environ, NAK_DEBUG="print")
     tally = collections.Counter()
     bad, started, skipped = [], time.time(), 0
+    model = model_test()
     for first, count, size, flavours in RUNS:
         for seed in range(first, first + count):
             if time.time() - started > LIMIT_SECONDS:
@@ -83,7 +109,7 @@ def main():
     print("programs: %s, not run for the time limit: %d" % (dict(tally), skipped))
     for seed, size, what in bad[:10]:
         print("not ok - seed %d size %d: %s" % (seed, size, what))
-    ok = not bad and tally["built"] > 0
+    ok = model and not bad and tally["built"] > 0
     print(("ok" if ok else "not ok") + " - no access of %d built programs reads a memory it was not built for"
           % tally["built"])
     sys.exit(0 if ok else 1)

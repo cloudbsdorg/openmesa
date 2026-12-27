@@ -40,6 +40,7 @@ libnvptx_nir = static_library(
     'middle/call.c',
     'middle/cluster.c',
     'middle/constaddr.c',
+    'middle/constbytes.c',
     'middle/constdata.c',
     'middle/constmark.c',
     'middle/constslot.c',
@@ -171,6 +172,16 @@ nvptx_layout_test = executable(
   include_directories : include_directories('.', 'tests'),
 )
 
+# CloudBSD fork: the oracle of the frame memory (Track #2433).  It drives the
+# slot functions of the NIR builder directly, without the parser.
+nvptx_slot_oracle_test = executable(
+  'ptx_slot_oracle_test',
+  [files('tests/ptx_slot_oracle_test.c'), ptx_test_util_sources],
+  link_with : libnvptx_nir,
+  dependencies : [idep_nir, idep_mesautil],
+  include_directories : include_directories('.', 'tests', 'middle'),
+)
+
 test(
   'nvptx_features',
   nvptx_features_test,
@@ -182,6 +193,14 @@ test(
   'nvptx_layout',
   nvptx_layout_test,
   suite : ['nvptx'],
+)
+
+test(
+  'nvptx_slot_oracle',
+  nvptx_slot_oracle_test,
+  suite : ['nvptx'],
+  # Every small program of the frame memory: the enumeration is deep.
+  timeout : 300,
 )
 
 test(

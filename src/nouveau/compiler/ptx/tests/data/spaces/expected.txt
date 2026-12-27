@@ -18,14 +18,24 @@ E5_clang19_O0.ptx builds need:local,global no:table,shared
 E5_clang19_O2.ptx builds need:local,global no:table,shared
 E5_clang23_O0.ptx builds need:local,global no:table,shared
 E5_clang23_O2.ptx builds need:local,global no:table,shared
+bigcopy_O0.ptx refused
+bigtab_O0.ptx refused
 c1_clang19_O0.ptx refused
 c1_clang19_O2.ptx refused
 c1_clang23_O0.ptx refused
 c1_clang23_O2.ptx refused
+datacopy_O0.ptx builds need:global no:table,shared
+derived_partial_read.ptx builds need:shared no:table
+derived_same_width.ptx refused
 g_clang19_O0.ptx refused
 g_clang19_O2.ptx refused
 g_clang23_O0.ptx refused
 g_clang23_O2.ptx refused
+local_pointer_beside_data.ptx builds need:global no:table,shared
+over_clang19_O0.ptx refused
+plaincopy_clang19_O0.ptx refused
+plainloc_clang19_O0.ptx refused
+plaintab_clang19_O0.ptx refused
 r10_table_minus_table_minus_pointer.ptx builds need:global no:table,shared,local
 r1_table_difference.ptx builds need:global no:table,shared,local
 r2_param_difference.ptx builds need:global no:table,shared,local
@@ -44,3 +54,5 @@ rebasep_clang19_O0.ptx builds need:global no:table,shared
 rebasep_clang19_O2.ptx builds need:global no:table,shared,local
 rebasep_clang23_O0.ptx builds need:global no:table,shared
 rebasep_clang23_O2.ptx builds need:global no:table,shared,local
+seed.ptx refused
+swap2_O0.ptx refused
