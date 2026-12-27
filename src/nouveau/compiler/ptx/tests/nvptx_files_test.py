@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 REVYTECH, Inc.
-"""The layout of the sources of libnvptx: a source of frontend/ or middle/ has at
+"""The layout of the sources of libnvptx: a source of frontend/, middle/ or tests/ has at
 most MAX_LINES lines (a .c) or MAX_HEADER_LINES lines (a .h), and every middle/*.c is built into
 libnvptx_nir by meson.build and has a row in the README.
 
@@ -15,7 +15,7 @@ import tempfile
 # The limit of the fork's rule for the size of a source file.
 MAX_LINES = 500
 MAX_HEADER_LINES = 400
-SOURCE_DIRS = ("frontend", "middle")
+SOURCE_DIRS = ("frontend", "middle", "tests")
 BUILT_DIR = "middle"
 LIBRARY = "libnvptx_nir = static_library("
 
@@ -85,7 +85,7 @@ def check_tree(root):
 def make_tree(root, meson, readme, files):
     """A tree of the layout; frontend/ has a source, as the real one does, unless
     the case sets "frontend/y.c" to None."""
-    files = {rel: text for rel, text in dict({"frontend/y.c": "\n"}, **files).items()
+    files = {rel: text for rel, text in dict({"frontend/y.c": "\n", "tests/z.c": "\n"}, **files).items()
              if text is not None}
     for rel in files:
         os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
@@ -123,6 +123,8 @@ def selftest():
         ("an open paren in a comment of the call",
          LIBRARY + "\n # (see\n)\ntest('t', args : ['middle/x.c'])\n", row,
          {"middle/x.c": "\n"}, "is not in meson.build"),
+        ("a test source over the limit", good, row,
+         {"middle/x.c": "\n", "tests/z.c": big}, "tests/z.c has"),
         ("a directory of the rule is missing", good, row,
          {"middle/x.c": "\n", "frontend/y.c": None}, "does not exist"),
     )

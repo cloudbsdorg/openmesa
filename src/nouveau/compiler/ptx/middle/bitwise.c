@@ -350,11 +350,24 @@ cvt_types(const struct ptx_insn *insn, struct ptx_nir_ty *dst,
    return have_dst;
 }
 
+static bool
+is_bit_type(enum ptx_type type)
+{
+   return type >= PTX_TYPE_B8 && type <= PTX_TYPE_B128; /* the bit types are in a row */
+}
+
 /* The forms of cvt the builder does not lower are refused, with the way out. */
 static bool
 cvt_forms_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
              const struct ptx_nir_ty *dst, const struct ptx_nir_ty *src)
 {
+   /* The ISA has no bit types for cvt: .dtype and .atype are u, s and f types. */
+   if (is_bit_type(dst->type) || is_bit_type(src->type)) {
+      ptx_nir_fail(ctx, insn->line, "cvt has no bit types (.b8 to .b64): write "
+                            "the .u or .s type of the same width");
+      return false;
+   }
+
    if (dst->type == PTX_TYPE_F16X2 || dst->type == PTX_TYPE_BF16X2 ||
        src->type == PTX_TYPE_F16X2 || src->type == PTX_TYPE_BF16X2) {
       ptx_nir_fail(ctx, insn->line, "the packed half conversion of cvt is not "
@@ -391,7 +404,6 @@ cvt_forms_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
-/* cvt: the conversion of a value. */
 /*
  * The source of a cvt.  The ISA (9.4.1) says that an operand wider than the
  * type of the instruction is read in its low bits: a cvt of a 64-bit
@@ -414,6 +426,25 @@ cvt_source(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    }
 
    return ptx_nir_operand_value(ctx, &insn->operands[1], src, insn);
+}
+
+/*
+ * A result narrower than its register (cvt.s8 into a .b16 register) fills the
+ * register: sign-extended for a signed type, zero-extended otherwise (the ISA
+ * 9.4.1, the notes of the table of the register sizes).
+ */
+static nir_def *
+extend_to_register(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                   nir_def *r, const struct ptx_nir_ty *dst)
+{
+   struct ptx_nir_ty reg_ty;
+
+   if (dst->is_float || !ptx_nir_reg_ty(ctx, insn->operands[0].name, &reg_ty, insn->line) ||
+       reg_ty.bits <= r->bit_size)
+      return r;
+
+   return dst->is_signed ? nir_i2iN(&ctx->b, r, reg_ty.bits)
+                         : nir_u2uN(&ctx->b, r, reg_ty.bits);
 }
 
 bool
@@ -464,5 +495,6 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (ftz && ptx_nir_has_ftz_form(&dst))
       r = ptx_nir_flush_denormal(ctx, r, &dst);
 
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name,
+                               extend_to_register(ctx, insn, r, &dst), insn->line);
 }

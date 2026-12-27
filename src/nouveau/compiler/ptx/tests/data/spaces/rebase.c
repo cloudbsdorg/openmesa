@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
 typedef unsigned long uintptr_t;
 #define K __attribute__((nvptx_kernel))
 static const int A[4] = {1, 2, 3, 4};

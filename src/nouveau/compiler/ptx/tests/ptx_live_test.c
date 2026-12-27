@@ -17,6 +17,9 @@ struct stats {
    const char *name;
 };
 
+/* The line the dump prints for a function whose sets were not solved. */
+#define NOT_ANALYSED "not-analysed"
+
 /* The function of the module that has the index, or the first kernel for UINT_MAX. */
 static bool
 analyse(struct ptx_nir_ctx *ctx, const char *text, unsigned index,
@@ -156,7 +159,9 @@ dump(void)
 
    if (!ok)
       fprintf(stderr, "%s\n", ctx.diag.msg);
-   for (unsigned i = 0; ok && i < flat.nstmts; i++) {
+   if (ok && !ctx.live)
+      puts(NOT_ANALYSED); /* the sets were not solved: no label can be dead */
+   for (unsigned i = 0; ok && ctx.live && i < flat.nstmts; i++) {
       const struct ptx_stmt *s = flat.stmts[i];
       if (s->kind != PTX_STMT_LABEL)
          continue;

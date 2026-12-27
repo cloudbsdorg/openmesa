@@ -291,6 +291,22 @@ ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
       return false;
    }
 
+   /*
+    * CloudBSD fork: a value takes the width of its register here, for every
+    * instruction: a narrower one is zero-extended (an instruction that
+    * extends by sign does it before it stores), a wider one does not fit and
+    * is refused instead of stopping the builder.
+    */
+   if (value->bit_size == 1)
+      value = nir_b2iN(&ctx->b, value, reg->ty.bits);
+   if (value->bit_size > reg->ty.bits) {
+      ptx_nir_fail(ctx, line, "a result of %u bits does not fit the register "
+                            "%s of %u bits", value->bit_size, name, reg->ty.bits);
+      return false;
+   }
+   if (value->bit_size < reg->ty.bits)
+      value = nir_u2uN(&ctx->b, value, reg->ty.bits);
+
    nir_store_var(&ctx->b, reg->var, value, 1);
 
    /*

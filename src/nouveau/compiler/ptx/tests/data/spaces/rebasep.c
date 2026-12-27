@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
 typedef unsigned long uintptr_t;
 #define K __attribute__((nvptx_kernel))
 struct P { int v[4]; };

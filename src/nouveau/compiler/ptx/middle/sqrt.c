@@ -30,9 +30,14 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
        !ptx_nir_refuse_modifiers(ctx, insn, false))
       return false;
 
-   if (!ty.is_float || (ty.bits != 32 && ty.bits != 64)) {
+   if (ty.type != PTX_TYPE_F32 && ty.type != PTX_TYPE_F64) {
       ptx_nir_fail(ctx, insn->line, "the instruction sqrt is supported for f32 "
                             "and f64 only");
+      return false;
+   }
+   if (ptx_nir_has_modifier(insn, "ftz") && ty.type != PTX_TYPE_F32) {
+      ptx_nir_fail(ctx, insn->line, "sqrt.ftz exists for f32 only, not for "
+                            ".%s: drop .ftz", ptx_type_name(ty.type));
       return false;
    }
    if (ptx_nir_has_modifier(insn, "approx")) {

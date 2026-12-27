@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
 #define K __attribute__((nvptx_kernel))
 #define NI __attribute__((noinline))
 struct V { char b[16]; };

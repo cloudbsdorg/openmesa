@@ -186,7 +186,8 @@ nvptx_layout_test = executable(
 # slot functions of the NIR builder directly, without the parser.
 nvptx_slot_oracle_test = executable(
   'ptx_slot_oracle_test',
-  [files('tests/ptx_slot_oracle_test.c'), ptx_test_util_sources],
+  [files('tests/ptx_slot_oracle_test.c', 'tests/ptx_slot_ops.c', 'tests/ptx_slot_model.c'),
+   ptx_test_util_sources],
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
   include_directories : include_directories('.', 'tests', 'middle'),
@@ -344,6 +345,18 @@ test(
     meson.current_source_dir(),
   ],
   suite : ['nvptx'],
+)
+
+# CloudBSD fork: no form of a float instruction stops the compiler (#2970).
+test(
+  'nvptx_forms',
+  prog_python,
+  args : [
+    files('tests/nvptx_forms_test.py'),
+    nvptx_compile,
+  ],
+  suite : ['nvptx'],
+  timeout : 300,
 )
 
 test(

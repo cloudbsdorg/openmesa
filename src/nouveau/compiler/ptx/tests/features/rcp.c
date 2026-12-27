@@ -97,6 +97,10 @@ test_rcp(void)
            "\trcp.f32 %f1, %f2;\n\tret;\n}\n", "k",
            "rcp.f32 needs a form: .rn (the reciprocal rounded to nearest even) "
            "or .approx");
+   refused_insn("rcp.rn.ftz.bf16x2 is not an f32", "rcp.rn.ftz.bf16x2 %r1, %r2;",
+                "the instruction rcp is supported for f32 only");
+   refused_insn("rcp.rn.f16x2 is not an f32", "rcp.rn.f16x2 %r1, %r2;",
+                "the instruction rcp is supported for f32 only");
 }
 
 void

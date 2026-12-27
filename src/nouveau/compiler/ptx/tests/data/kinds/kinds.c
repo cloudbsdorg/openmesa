@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ */
 #define G __attribute__((address_space(1)))
 #define K __attribute__((nvptx_kernel))
 #define NI __attribute__((noinline))

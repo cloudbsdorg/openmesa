@@ -54,6 +54,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/build.c` | the NIR builder: ptx_to_nir and the design of the builder (read first) |
 | `middle/ptx_nir_private.h` | the types the files of the builder share |
 | `middle/ptx_nir_insns.h` | the lowerings of the instructions the files of the builder call |
+| `middle/ptx_nir_joins.h` | the slot map of the joins (`joins.c`) |
+| `middle/ptx_nir_kinds.h` | the kind of an address (`constmark.c`, `constaddr.c`) |
 | `middle/ptx_nir_helpers.h` | the functions the files of the builder share (included by `ptx_nir_private.h`) |
 | `middle/util.c` | errors, the types of values, scopes and symbols |
 | `middle/operand.c` | special registers, operands, registers and the form checks |
@@ -112,6 +114,11 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
 | `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
 | `tests/nvptx_device_test.py` | the test of the instructions the device has no encoding for (trap on every SM below 7.0) |
+| `tests/ptx_live_test.c` | the test of the liveness of the registers (`middle/live.c`): hand-computed sets, the bound of the rounds, the dead registers for the fuzz |
+| `tests/ptx_slot_oracle_test.c` | the oracle of the frame memory: the enumeration of the programs and the main; the operations of a program are in `tests/ptx_slot_ops.c`, the byte model and the comparison with the analysis in `tests/ptx_slot_model.c`, what they share in `tests/ptx_slot_oracle.h` |
+| `tests/nvptx_files_test.py` | the layout of the sources: the size of a source of `frontend/`, `middle/` and `tests/`, and the meson and README rows of `middle/` |
+| `tests/nvptx_fuzz_test.py` | random valid programs against the compiler: no access built for a memory it does not reach (`tests/fuzz/`) |
+| `tests/nvptx_forms_test.py` | every form of the float instructions is built or refused with a message, never an abort |
 | `tests/data/` | the sample modules and the golden files (`golden/`) |
 
 ## What slice 1 covers

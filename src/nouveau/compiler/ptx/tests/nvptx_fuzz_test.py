@@ -101,17 +101,28 @@ def interpret(g, dead):
     return seen
 
 
+NOT_ANALYSED = "not-analysed"
+
+
+class HelperFailed(Exception):
+    """The helper that names the dead registers stopped with an error."""
+
+
 def dead_registers(live, text):
-    """The registers that are dead at each label of the kernel: a label to its registers."""
+    """The registers that are dead at each label of the kernel: a label to its
+    registers, or None for a function the helper did not analyse.  A helper
+    that fails is an error and never "nothing found"."""
     r = subprocess.run([live, "-"], input=text.encode(), capture_output=True, timeout=120)
     if r.returncode:
+        raise HelperFailed(r.stderr.decode(errors="replace").strip()[:200] or "rc=%d" % r.returncode)
+    lines = [line for line in r.stdout.decode().splitlines() if line]
+    if lines == [NOT_ANALYSED]:
         return None
-    return {line.split()[0]: line.split()[1:] for line in r.stdout.decode().splitlines() if line}
+    return {line.split()[0]: line.split()[1:] for line in lines}
 
 
-def dead_changes_a_read(g, live, seen):
+def dead_changes_a_read(g, dead, seen):
     """Whether rubbish in the dead registers changes what the model reaches."""
-    dead = dead_registers(live, G.text(g))
     if not dead:
         return False
     try:
@@ -128,9 +139,19 @@ def one(nc, env, seed, size, flavours, tally, live=None):
     except (G.Bad, KeyError, TypeError):
         tally["not valid"] += 1
         return None
-    if live and dead_changes_a_read(g, live, seen):
-        tally["dead register read"] += 1
-        return (seed, size, "rubbish in a register the analysis calls dead changes what the model reaches")
+    if live:
+        try:
+            dead = dead_registers(live, G.text(g))
+        except HelperFailed as e:
+            tally["helper failed"] += 1
+            return (seed, size, "the helper of the dead registers failed: %s" % e)
+        if dead is None:
+            tally["not analysed"] += 1
+        else:
+            tally["analysed"] += 1
+        if dead and dead_changes_a_read(g, dead, seen):
+            tally["dead register read"] += 1
+            return (seed, size, "rubbish in a register the analysis calls dead changes what the model reaches")
     r = subprocess.run([nc, "--sm", "80"], input=G.text(g).encode(), capture_output=True,
                        env=env, timeout=120)
     err = r.stderr.decode(errors="replace")
@@ -168,7 +189,7 @@ def main():
     print("programs: %s, not run for the time limit: %d" % (dict(tally), skipped))
     for seed, size, what in bad[:10]:
         print("not ok - seed %d size %d: %s" % (seed, size, what))
-    ok = model and not bad and tally["built"] > 0
+    ok = model and not bad and tally["built"] > 0 and (not live or tally["analysed"] > 0)
     print(("ok" if ok else "not ok") + " - no access of %d built programs reads a memory it was not built for"
           % tally["built"])
     sys.exit(0 if ok else 1)

@@ -453,7 +453,7 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
        !ptx_nir_refuse_modifiers(ctx, insn, false))
       return false;
 
-   if (!ty.is_float || ty.bits != 32) {
+   if (ty.type != PTX_TYPE_F32) {
       ptx_nir_fail(ctx, insn->line, "the instruction rcp is supported for f32 only");
       return false;
    }
