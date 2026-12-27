@@ -30,7 +30,7 @@
 #define SPILL_TAIL                                                           \
    "\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n"
 
-#define TWO_WAYS "the address %rd4 names one state space on one way into this code"
+#define TWO_WAYS "an address that comes from a table or from a parameter of the kernel (or of a local object)"
 
 /* One load of the data through the slot, in the space the case expects. */
 static void
@@ -74,6 +74,8 @@ test_controls(void)
 static void
 test_join(void)
 {
+   void *ctx = ralloc_context(NULL);
+
    refused("a slot stored with two spaces on two ways is refused at the load",
            SPILL_HEAD
            "\t@%p1 bra $Lelse;\n"
@@ -81,12 +83,14 @@ test_join(void)
            "$Lelse:\n\tst.b64 [%rd3], %rd6;\n"
            "$Ldone:\n\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n"
            SPILL_TAIL, "k", TWO_WAYS);
-   refused("a slot stored on one way and not on the other is refused",
-           SPILL_HEAD
-           "\t@%p1 bra $Ldone;\n"
-           "\tst.b64 [%rd3], %rd5;\n"
-           "$Ldone:\n\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n"
-           SPILL_TAIL, "k", TWO_WAYS);
+   /* the way that does not store reads what the frame held before: nothing is known of it, the other way gives the space */
+   check_load(ctx, "a slot stored on one way only has the space of that store",
+              SPILL_HEAD
+              "\t@%p1 bra $Ldone;\n"
+              "\tst.b64 [%rd3], %rd5;\n"
+              "$Ldone:\n\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n"
+              SPILL_TAIL, nir_intrinsic_load_shared);
+   ralloc_free(ctx);
 }
 
 /* The slots are read two at a time by a vector load: the second one differs. */
@@ -103,7 +107,7 @@ test_vector(void)
    refused("a vector load of slots that differ in the second is refused there",
            ralloc_asprintf(ctx, "%s%s%s%s", SPILL_HEAD, two_slots,
                            "\tld.u32 %r2, [%rd7];\n", SPILL_TAIL),
-           "k", "the address %rd7 names one state space on one way");
+           "k", "an address that comes from a table or from a parameter of the kernel (or of a local object)");
    check_load(ctx, "the first slot of that vector load keeps the space",
               ralloc_asprintf(ctx, "%s%s%s%s", SPILL_HEAD, two_slots,
                               "\tld.u32 %r2, [%rd4];\n", SPILL_TAIL),
@@ -117,14 +121,15 @@ test_overwrite(void)
 {
    void *ctx = ralloc_context(NULL);
 
-   check_load(ctx, "a slot stored after the join has the space of the store",
-              SPILL_HEAD
-              "\t@%p1 bra $Lelse;\n"
-              "\tst.b64 [%rd3], %rd5;\n\tbra $Ldone;\n"
-              "$Lelse:\n\tst.b64 [%rd3], %rd6;\n"
-              "$Ldone:\n\tst.b64 [%rd3], %rd6;\n"
-              "\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n" SPILL_TAIL,
-              nir_intrinsic_load_global);
+   /* a slot that holds two spaces on two ways stays so: the kinds are flow-insensitive */
+   refused("a slot stored after the join keeps the two spaces it held",
+           SPILL_HEAD
+           "\t@%p1 bra $Lelse;\n"
+           "\tst.b64 [%rd3], %rd5;\n\tbra $Ldone;\n"
+           "$Lelse:\n\tst.b64 [%rd3], %rd6;\n"
+           "$Ldone:\n\tst.b64 [%rd3], %rd6;\n"
+           "\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n" SPILL_TAIL,
+           "k", TWO_WAYS);
    ralloc_free(ctx);
 }
 
@@ -148,7 +153,7 @@ test_loop(void)
            "\tst.b64 [%rd3], %rd6;\n"
            "$Lloop:\n\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n"
            "\tst.b64 [%rd3], %rd5;\n\t@%p1 bra $Lloop;\n" SPILL_TAIL,
-           "k", "at the jump back to it");
+           "k", "an address that comes from a table or from a parameter of the kernel (or of a local object)");
 }
 
 /* A guarded store of another space just before the jump back. */
@@ -160,7 +165,7 @@ test_loop_guarded(void)
            "\tst.b64 [%rd3], %rd6;\n"
            "$Lloop:\n\tld.b64 %rd4, [%rd3];\n\tld.u32 %r2, [%rd4];\n"
            "\t@%p1 st.b64 [%rd3], %rd5;\n\t@%p1 bra $Lloop;\n" SPILL_TAIL,
-           "k", "global space at the label $Lloop and two spaces on the ways");
+           "k", "an address that comes from a table or from a parameter of the kernel (or of a local object)");
 }
 
 /* A function returns one of two pointers by two st.param and ret paths. */

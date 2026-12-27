@@ -41,44 +41,74 @@ base_name(const struct ptx_operand *addr)
    return addr->base && addr->base->name ? addr->base->name : "the address";
 }
 
-/* An access through an address: the refusals of the kind of its base. */
+/* Is the symbol a .param object of a call (a slot that the caller and the callee name .param)? */
 static bool
-check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-              const struct ptx_operand *addr)
+is_call_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *sym)
 {
-   struct ptx_nir_kval b;
+   const struct ptx_nir_symbol *s = ptx_nir_find_symbol(ctx, sym->name);
+
+   return s && s->is_param;
+}
+
+/* An access through the address of a shared or a local object: it may name its own space or none. */
+static bool
+check_own_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                const struct ptx_operand *addr, bool shared)
+{
    enum ptx_nir_space named = ptx_nir_named_space(insn);
-   bool table;
 
-   if (!addr->base)
-      return true;
-   b = ptx_nir_operand_kval(ctx, addr->base);
-
-   if (b.kind == PTX_KIND_UNSET && addr->base->kind == PTX_OPERAND_REG) {
-      ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
-                   "through %s, whose value no instruction gives before "
-                   "it is read (it is written only from itself, or not at "
-                   "all): write it first", insn->opcode,
-                   base_name(addr));
-      return false;
-   }
-   if (b.kind == PTX_KIND_MIXED) {
-      ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
-                   "through %s, an address that comes from a table or from a "
-                   "parameter of the kernel (or of a local object) that was "
-                   "changed on the way (a mask, a shift, a cvta to another "
-                   "space) or that two paths give differently, so it cannot "
-                   "be read as ordinary memory: read the table with ld, the "
-                   "parameter with ld.param, keep the address in one register "
-                   "and compute the offset separately, or pass the data "
-                   "instead of its address",
-                   insn->opcode, base_name(addr));
-      return false;
-   }
-   if (b.kind != PTX_KIND_TABLE && b.kind != PTX_KIND_PARAM)
+   if (named == PTX_NIR_NSPACES || named == (shared ? PTX_NIR_SHARED : PTX_NIR_LOCAL))
       return true;
 
-   table = b.kind == PTX_KIND_TABLE;
+   ptx_nir_fail(ctx, insn->line, "the instruction %s names a state space "
+                "that %s does not point into: it is the address of %s, which "
+                "is accessed with %s", insn->opcode, base_name(addr),
+                shared ? "a shared object" : "a local object",
+                shared ? "no space or .shared" : "no space or .local");
+   return false;
+}
+
+/*
+ * An access through an address that is lost (MIXED) or may be any (UNKNOWN): refused,
+ * unless the instruction says the space (.shared, .local): that is believed,
+ * whatever the address was made of.
+ */
+static bool
+check_lost(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+           const struct ptx_operand *addr, bool unknown)
+{
+   enum ptx_nir_space named = ptx_nir_named_space(insn);
+
+   if (named == PTX_NIR_SHARED || named == PTX_NIR_LOCAL)
+      return true;
+   if (unknown) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
+                   "through %s, a pointer read from memory in a program that "
+                   "stores the address of a parameter, a shared or a local "
+                   "object in memory: the pointer may be an address of any "
+                   "of them, and the compiler does not know which memory it "
+                   "points into", insn->opcode, base_name(addr));
+      return false;
+   }
+   ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
+                "through %s, an address that comes from a table or from a "
+                "parameter of the kernel (or of a local object) that was "
+                "changed on the way (a mask, a shift, a cvta to another "
+                "space) or that two paths give differently, so it cannot "
+                "be read as ordinary memory: read the table with ld, the "
+                "parameter with ld.param, keep the address in one register "
+                "and compute the offset separately, or pass the data "
+                "instead of its address", insn->opcode, base_name(addr));
+   return false;
+}
+
+/* An access through the address of a table or of a parameter: it reads the constant buffer, and only reads. */
+static bool
+check_const_buffer(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                   const struct ptx_operand *addr, bool table)
+{
+   enum ptx_nir_space named = ptx_nir_named_space(insn);
+
    if (!reads_memory(insn)) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s writes through %s, "
                    "the address of %s, whose data is in a constant buffer of "
@@ -101,6 +131,38 @@ check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return false;
 }
 
+/* An access through an address: the refusals of the kind of its base. */
+static bool
+check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+              const struct ptx_operand *addr)
+{
+   struct ptx_nir_kval b;
+
+   if (!addr->base)
+      return true;
+   b = ptx_nir_operand_kval(ctx, addr->base);
+
+   if (b.kind == PTX_KIND_UNSET && addr->base->kind == PTX_OPERAND_REG) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s reads or writes "
+                   "through %s, whose value no instruction gives before "
+                   "it is read (it is written only from itself, or not at "
+                   "all): write it first", insn->opcode,
+                   base_name(addr));
+      return false;
+   }
+   if (b.kind == PTX_KIND_UNKNOWN || b.kind == PTX_KIND_MIXED)
+      return check_lost(ctx, insn, addr, b.kind == PTX_KIND_UNKNOWN);
+   if ((addr->base->kind == PTX_OPERAND_REG &&
+        (b.kind == PTX_KIND_SHARED || b.kind == PTX_KIND_LOCAL || b.kind == PTX_KIND_LOCALX)) ||
+       (addr->base->kind == PTX_OPERAND_SYMBOL && !is_call_object(ctx, addr->base) &&
+        (b.kind == PTX_KIND_SHARED || b.kind == PTX_KIND_LOCAL)))
+      return check_own_space(ctx, insn, addr, b.kind == PTX_KIND_SHARED);
+   if (b.kind != PTX_KIND_TABLE && b.kind != PTX_KIND_PARAM)
+      return true;
+
+   return check_const_buffer(ctx, insn, addr, b.kind == PTX_KIND_TABLE);
+}
+
 /* A value stored: a TABLE, PARAM or MIXED one only to a local slot named directly. */
 static bool
 check_stored(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -116,7 +178,9 @@ check_stored(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       }
       return true;
    }
-   if (!ptx_nir_kind_is_constdata(k.kind) || slot)
+   /* a table's address is never allowed into memory, and a value that lost its address is lost for good: refused;
+    * the address of a parameter, a shared or a local object may be stored (every later load is then UNKNOWN) */
+   if ((k.kind != PTX_KIND_TABLE && k.kind != PTX_KIND_MIXED) || slot)
       return true;
 
    ptx_nir_fail(ctx, insn->line, "the instruction %s stores %s, which may "
@@ -147,9 +211,10 @@ check_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
          return false;
       /* only a plain store (not atom or red) goes to a slot of a local object */
       if (i == 0 && !strcmp(insn->opcode, "st"))
-         slot = ptx_nir_direct_slot(ctx, op, &off, &obj) && !obj->is_param &&
+         slot = ptx_nir_direct_slot(ctx, op, &off, &obj) &&
                 (ptx_nir_named_space(insn) == PTX_NIR_NSPACES ||
-                 ptx_nir_named_space(insn) == PTX_NIR_LOCAL);
+                 ptx_nir_named_space(insn) == PTX_NIR_LOCAL ||
+                 ptx_nir_named_space(insn) == PTX_NIR_PARAM);
    }
 
    if (writes_memory(insn)) {
@@ -170,7 +235,7 @@ ptx_nir_check_kinds(struct ptx_nir_ctx *ctx, const struct ptx_stmt *const *stmts
    unsigned i;
    bool ok = true;
 
-   if (ctx->kinded_slot && ctx->escape_line) {
+   if (ctx->escape_line) {
       ptx_nir_fail(ctx, ctx->escape_line, "the address of a local object is "
                    "used here as a value, not only as the base of an access, "
                    "in a function that keeps the address of a table or of a "
@@ -209,6 +274,10 @@ ptx_nir_kind_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *base,
       *space = PTX_NIR_CONST;
    else if (k.kind == PTX_KIND_PARAM)
       *space = PTX_NIR_PARAM;
+   else if (k.kind == PTX_KIND_SHARED)
+      *space = PTX_NIR_SHARED;
+   else if (k.kind == PTX_KIND_LOCAL || k.kind == PTX_KIND_LOCALX)
+      *space = PTX_NIR_LOCAL;
    else
       return false;
    return true;

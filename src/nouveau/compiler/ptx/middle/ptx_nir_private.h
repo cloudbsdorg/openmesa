@@ -151,6 +151,9 @@ struct ptx_nir_ctx {
    bool failed;
    /* A slot of a local object of the function holds the address of constant data (constmark.c). */
    bool kinded_slot;
+   bool kunit_active;       /* the unit uses a table, a parameter, a shared or a local address (constunit.c) */
+   bool light_regs;         /* declare registers without NIR variables (the analysis) */
+   struct ptx_nir_kunit *kunit;
    unsigned escape_line; /* the line of the first use of a local object's address as a value, or 0 */
 
    /* The arenas, one per state space. */
@@ -252,6 +255,13 @@ struct ptx_nir_ctx {
  * The operands of a call: the return values, the function and the arguments
  * ("call.uni (retval0), f, (param0, param1);").
  */
+/* The statements of a function without its blocks, with the scope of each (body.c). */
+struct ptx_nir_flat {
+   const struct ptx_stmt **stmts;
+   const struct ptx_nir_scope **scopes; /* the scope of each statement */
+   unsigned nstmts;
+};
+
 struct ptx_nir_call {
    const struct ptx_operand *rets; /* a list, or NULL */
    const struct ptx_operand *args; /* a list, or NULL */

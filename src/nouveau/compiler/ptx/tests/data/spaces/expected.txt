@@ -1,0 +1,46 @@
+E1_clang19_O0.ptx builds need:shared,global
+E1_clang19_O2.ptx builds need:shared,global
+E1_clang23_O0.ptx builds need:shared,global
+E1_clang23_O2.ptx builds need:shared,global
+E2_clang19_O0.ptx builds need:shared,global
+E2_clang19_O2.ptx builds need:shared,global
+E2_clang23_O0.ptx builds need:shared,global
+E2_clang23_O2.ptx builds need:shared,global
+E3_clang19_O0.ptx builds need:global no:table,shared
+E3_clang19_O2.ptx builds need:global no:table,shared
+E3_clang23_O0.ptx builds need:global no:table,shared
+E3_clang23_O2.ptx builds need:global no:table,shared
+E4_clang19_O0.ptx builds need:local,global no:table,shared
+E4_clang19_O2.ptx builds need:local,global no:table,shared
+E4_clang23_O0.ptx builds need:local,global no:table,shared
+E4_clang23_O2.ptx builds need:local,global no:table,shared
+E5_clang19_O0.ptx builds need:local,global no:table,shared
+E5_clang19_O2.ptx builds need:local,global no:table,shared
+E5_clang23_O0.ptx builds need:local,global no:table,shared
+E5_clang23_O2.ptx builds need:local,global no:table,shared
+c1_clang19_O0.ptx refused
+c1_clang19_O2.ptx refused
+c1_clang23_O0.ptx refused
+c1_clang23_O2.ptx refused
+g_clang19_O0.ptx refused
+g_clang19_O2.ptx refused
+g_clang23_O0.ptx refused
+g_clang23_O2.ptx refused
+r10_table_minus_table_minus_pointer.ptx builds need:global no:table,shared,local
+r1_table_difference.ptx builds need:global no:table,shared,local
+r2_param_difference.ptx builds need:global no:table,shared,local
+r3_shared_difference.ptx builds need:global no:table,shared,local
+r4_local_difference.ptx builds need:global no:table,shared,local
+r5_loaded_plus_table_minus_table.ptx builds need:global no:table,shared,local
+r6_global_minus_distance_is_shared.ptx refused
+r7_slot_second_name.ptx refused
+r8_slot_second_name_in_a_function.ptx refused
+r9_undefined_with_table_stored.ptx refused
+rebase_clang19_O0.ptx builds need:global no:table,shared
+rebase_clang19_O2.ptx builds need:global no:table,shared,local
+rebase_clang23_O0.ptx builds need:global no:table,shared
+rebase_clang23_O2.ptx builds need:global no:table,shared,local
+rebasep_clang19_O0.ptx builds need:global no:table,shared
+rebasep_clang19_O2.ptx builds need:global no:table,shared,local
+rebasep_clang23_O0.ptx builds need:global no:table,shared
+rebasep_clang23_O2.ptx builds need:global no:table,shared,local

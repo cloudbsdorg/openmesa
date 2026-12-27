@@ -78,6 +78,62 @@ bind_formals(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
+/*
+ * The call of a function of the module: its callee, its layout and the
+ * aliases that make the callee's formals the caller's .param objects.  The
+ * build and the analysis of the kinds (constunit.c) ask the same function, so
+ * they take the same callee for the same call.
+ */
+bool
+ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  struct ptx_nir_call *call, const struct ptx_func **callee_out,
+                  const struct ptx_nir_layout **layout_out, struct hash_table **aliases_out)
+{
+   const struct ptx_func *callee;
+   const struct ptx_nir_layout *layout = NULL;
+   struct hash_table *aliases;
+   unsigned i;
+   int target;
+
+   if (!ptx_nir_parse_call(ctx, insn, call))
+      return false;
+
+   target = ptx_nir_find_func(ctx, call->callee);
+   if (target < 0 || !ctx->module->funcs[target].has_body) {
+      ptx_nir_fail(ctx, insn->line, "the function %s is not defined in the module",
+                   call->callee);
+      return false;
+   }
+   callee = &ctx->module->funcs[target];
+
+   for (i = 0; i < ctx->nlayouts; i++) {
+      if (ctx->layouts[i].func == callee)
+         layout = &ctx->layouts[i];
+   }
+   if (!layout) {
+      ptx_nir_fail(ctx, insn->line, "internal error: the function %s has no layout",
+                   call->callee);
+      return false;
+   }
+   if (ctx->call_depth >= PTX_NIR_MAX_CALL_DEPTH) {
+      ptx_nir_fail(ctx, insn->line, "the call of %s is nested too deep: the limit is "
+                            "%u calls", call->callee, PTX_NIR_MAX_CALL_DEPTH);
+      return false;
+   }
+
+   aliases = _mesa_string_hash_table_create(ctx->mem_ctx);
+   if (!bind_formals(ctx, insn, callee->ret_params, callee->nret_params,
+                     call->rets, "return value", call->callee, aliases) ||
+       !bind_formals(ctx, insn, callee->params, callee->nparams, call->args,
+                     "argument", call->callee, aliases))
+      return false;
+
+   *callee_out = callee;
+   *layout_out = layout;
+   *aliases_out = aliases;
+   return true;
+}
+
 bool
 ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
@@ -90,40 +146,8 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct hash_table *saved_aliases = ctx->aliases, *aliases;
    nir_block *saved_ret = ctx->ret_block, *cont;
    struct ptx_nir_spill_set saved_ret_spills = ctx->ret_spills;
-   unsigned i;
-   int target;
 
-   if (!ptx_nir_parse_call(ctx, insn, &call))
-      return false;
-
-   target = ptx_nir_find_func(ctx, call.callee);
-   if (target < 0 || !ctx->module->funcs[target].has_body) {
-      ptx_nir_fail(ctx, insn->line, "the function %s is not defined in the module",
-                   call.callee);
-      return false;
-   }
-   callee = &ctx->module->funcs[target];
-
-   for (i = 0; i < ctx->nlayouts; i++) {
-      if (ctx->layouts[i].func == callee)
-         layout = &ctx->layouts[i];
-   }
-   if (!layout) {
-      ptx_nir_fail(ctx, insn->line, "internal error: the function %s has no layout",
-                   call.callee);
-      return false;
-   }
-   if (ctx->call_depth >= PTX_NIR_MAX_CALL_DEPTH) {
-      ptx_nir_fail(ctx, insn->line, "the call of %s is nested too deep: the limit is "
-                            "%u calls", call.callee, PTX_NIR_MAX_CALL_DEPTH);
-      return false;
-   }
-
-   aliases = _mesa_string_hash_table_create(ctx->mem_ctx);
-   if (!bind_formals(ctx, insn, callee->ret_params, callee->nret_params,
-                     call.rets, "return value", call.callee, aliases) ||
-       !bind_formals(ctx, insn, callee->params, callee->nparams, call.args,
-                     "argument", call.callee, aliases))
+   if (!ptx_nir_bind_call(ctx, insn, &call, &callee, &layout, &aliases))
       return false;
 
    cont = nir_block_create(ctx->impl);

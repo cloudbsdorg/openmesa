@@ -165,6 +165,14 @@ bool
 ptx_nir_find_kinds(struct ptx_nir_ctx *ctx, const struct ptx_stmt *const *stmts,
                    const struct ptx_nir_scope *const *scopes, unsigned nstmts);
 
+void
+ptx_nir_install_kinds(struct ptx_nir_ctx *ctx);
+
+
+bool
+ptx_nir_declare_light(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
+                      const struct ptx_nir_layout *layout, struct ptx_nir_flat *flat);
+
 bool
 ptx_nir_check_kinds(struct ptx_nir_ctx *ctx, const struct ptx_stmt *const *stmts,
                     const struct ptx_nir_scope *const *scopes, unsigned nstmts);
@@ -348,6 +356,10 @@ ptx_nir_lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout)
 
 bool
 ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+bool
+ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  struct ptx_nir_call *call, const struct ptx_func **callee,
+                  const struct ptx_nir_layout **layout, struct hash_table **aliases);
 
 bool
 ptx_nir_decl_geometry(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,

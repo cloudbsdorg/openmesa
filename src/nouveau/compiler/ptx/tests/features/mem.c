@@ -165,6 +165,7 @@ test_spill_across_bases(void)
                "\tmov.b64 %rd2, depot;\n"
                "\tcvta.local.u64 %rd3, %rd2;\n"
                "\tst.b64 [%rd3], %rd1;\n"
+               "\tmov.b64 %rd6, 4;\n"
                "\tadd.s64 %rd4, %rd3, 128;\n"
                "\tadd.s64 %rd5, %rd4, %rd6;\n"
                "\tst.b8 [%rd5], 0;\n"
@@ -258,20 +259,23 @@ test_address_arithmetic(void)
 static void
 test_unknown_refused(void)
 {
-   refused("a generic ld of a register that no cvta names is refused",
-           HEAD "\tld.b32 %r1, [%rd4];\n\tret;\n}\n", "k",
-           "the address %rd4 does not name one: write .global, .shared or "
-           ".local");
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
 
-   refused("a generic st of a register that no cvta names is refused",
-           HEAD "\tst.b32 [%rd4], %r1;\n\tret;\n}\n", "k",
-           "the address %rd4 does not name one: write .global, .shared or "
-           ".local");
-
-   refused("an address computed from a register that no cvta names is refused",
-           HEAD "\tadd.s64 %rd5, %rd4, 4;\n\tld.b32 %r1, [%rd5];\n\tret;\n}\n",
-           "k", "the address %rd5 does not name one: write .global, .shared or "
-           ".local");
+   /* a pointer that no cvta names is a plain pointer: the launch passes global pointers */
+   s = accepted(ctx, "a generic ld of a register that no cvta names is global",
+                HEAD "\tld.b32 %r1, [%rd4];\n\tst.b32 [%rd1], %r1;\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1,
+         "a generic ld of a plain pointer is a global load", "");
+   s = accepted(ctx, "a generic st of a register that no cvta names is global",
+                HEAD "\tst.b32 [%rd4], %r1;\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_store_global) == 1,
+         "a generic st of a plain pointer is a global store", "");
+   s = accepted(ctx, "an address computed from a register that no cvta names is global",
+                HEAD "\tadd.s64 %rd5, %rd4, 4;\n\tld.b32 %r1, [%rd5];\n\tst.b32 [%rd1], %r1;\n\tret;\n}\n", "k");
+   check(s && count_intr(s, nir_intrinsic_load_global) == 1,
+         "an address computed from a plain pointer is a global access", "");
+   ralloc_free(ctx);
 }
 
 /* The number of one ALU operation in the lowered NIR. */

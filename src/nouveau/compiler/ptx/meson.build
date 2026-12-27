@@ -43,6 +43,8 @@ libnvptx_nir = static_library(
     'middle/constdata.c',
     'middle/constmark.c',
     'middle/constslot.c',
+    'middle/constframe.c',
+    'middle/constunit.c',
     'middle/callgraph.c',
     'middle/div.c',
     'middle/dot.c',
@@ -260,6 +262,29 @@ test(
     files('tests/nvptx_kinds_test.py'),
     nvptx_compile,
     meson.current_source_dir() / 'tests' / 'data',
+  ],
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_spaces',
+  prog_python,
+  args : [
+    files('tests/nvptx_spaces_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_fuzz',
+  prog_python,
+  args : [
+    files('tests/nvptx_fuzz_test.py'),
+    nvptx_compile,
   ],
   timeout : 300,
   suite : ['nvptx'],

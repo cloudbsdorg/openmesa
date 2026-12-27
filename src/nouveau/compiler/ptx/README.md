@@ -62,9 +62,11 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
-| `middle/constmark.c` | the kind of each register (the address of a table, of a parameter, of a local object, or none): the common kind of its definitions |
+| `middle/constmark.c` | the kind of a register or an operand, the join of two kinds, the frame object of a direct slot |
 | `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
-| `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through a table or parameter address reads |
+| `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
+| `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
+| `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
@@ -593,34 +595,56 @@ has not run on a device yet.  A block whose size is set at launch is compiled
 for `.maxntid`, or 1024 threads, so the register limit lets every legal launch
 run.
 
-## The address of a table or of a parameter
+## The space of an access
 
-The data of an initialized object (`.const`, or `.global` with an initializer, a
-table) is constant buffer 1 of the launch and the address of the object is an
-offset into it; the address of a by-value parameter of the kernel (`mov` of its
-name, `cvta.param`) is an offset into constant buffer 0.  An ordinary global access cannot
-read either buffer, so the builder translates an access through such an address
-into a read of the buffer, whatever space the instruction names.  The builder gives each register a KIND for the whole function, from
-all its definitions (`middle/constmark.c`): the address of a table, of a
-parameter, of a local object, none of these (data, or a pointer it does not
-follow), or MIXED (the definitions disagree).  A kind is carried only by
-`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max` and by `ld` from a local slot
-named directly; every other instruction that takes such an address gives MIXED
-(halves, shifts, masks, bit fields, shuffles).  An access through an address of
-a table or of a parameter reads that buffer, whatever space it names (it may
-name none, `.global` or `.const` for a table, none or `.param` for a parameter);
-a store, an atomic or a `red` through it is refused, MIXED and a register no
-instruction defines are refused as addresses, and such a value may be stored only
-to a local slot named directly (the `-O0` spill), not to global, shared or call
-memory, not as a parameter or a return value, not through a pointer.  A function
-that keeps such a value in a local slot is refused when the address of a local
-object is used as a value other than the base of an access (a copy, arithmetic, a
-select, a store, a call argument): nothing follows a pointer made from it.  A table
-that holds the address of another is refused where it is declared.  Every
-refusal names the instruction, the register and the line.  The kinds go away
-when the tables are in global memory and the address of constant buffer 0 is
-known; `tests/nvptx_kinds_test.py` holds the
-cases, with the real modules of clang 19 and 23 in `tests/data/kinds/`.
+One analysis decides the space of every access (`middle/constmark.c`,
+`constslot.c`, `constunit.c`, `constaddr.c`).  The data of an initialized
+object (`.const`, or `.global` with an initializer, a table) is constant buffer
+1 of the launch and the address of the object is an offset into it; the address
+of a by-value parameter of the kernel is an offset into constant buffer 0; the
+address of a shared object is an offset into the shared window, and that of a
+local object an offset into the frame.  An ordinary global access cannot read
+the buffers, and a pointer of one space read as another is a silent wrong
+read, so every register has a KIND for the whole function, from all its
+definitions: TABLE, PARAM, SHARED, LOCAL (the start of a frame object) or LOCALX
+(inside one), none (data, or a plain pointer), MIXED (an address that was made
+into something else, or that two definitions give differently) and UNKNOWN (a
+value loaded after an address was stored to memory).  The analysis covers a
+unit: an entry kernel and the calls it inlines, each call an instance of the
+callee with its own registers, and the `.param` objects of a call are slots that
+the caller and the callee share.
+
+The rules.  A value of kind K holds one address of K and a rest with none: an
+address plus or minus a plain value keeps K, a plain value plus an address too,
+`selp`, `min` and `max` keep K when both sides have it, `mov` and `cvta` carry
+it (`cvta.shared`, `.local` and `.param` of a plain value give SHARED, LOCAL and
+PARAM: the program says where the offset points).  The difference of two
+addresses of one space is a number.  A plain value minus an address, the sum of
+two addresses, a difference of two spaces and every other instruction that takes
+an address give MIXED, which is refused as an address, stored, passed or used by
+an atomic.  An access reads the space of the kind (TABLE and PARAM only read; a
+space named on the instruction must agree); a register that holds no address is
+a plain pointer, global, or the space the instruction names.  A table address is
+never stored except in a local slot named directly (the `-O0` spill, a call's
+parameter); the address of a parameter, a shared or a local object stored through
+any other address makes every value loaded afterwards UNKNOWN, which is refused
+as an address.  A store through an address inside a frame may be any slot of that
+frame of that width, and a load through one reads them all.  A frame whose
+address is used other than as the base of an access or by the carry list and
+that holds the address of something else in a slot is refused.  A table whose
+initializer holds the address of another is refused where it is declared.  Every
+refusal names the instruction and the line.
+
+What is outside the claim: an address rebuilt from its bits through branches,
+a 64-bit constant equal to a window address, the part of a stored address read
+with an access of another width, an offset that the host passes as a plain
+integer.  The old guess of the space of a register (the spill maps and the
+checks at labels) still runs beside the analysis until it is removed; the
+generic access of NAK (`MemSpace::Generic`) replaces the refusals when the
+windows are set up.  `tests/nvptx_kinds_test.py` holds the cases with the real
+modules of clang 19 and 23 in `tests/data/kinds/`, `tests/nvptx_spaces_test.py`
+the programs of the reviews (`tests/data/spaces/`), and `tests/nvptx_fuzz_test.py`
+random programs against the real addresses of every access.
 
 ## The API
 

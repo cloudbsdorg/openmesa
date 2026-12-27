@@ -224,6 +224,20 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (ptx_nir_kind_space(ctx, addr_op->base, space))
       return true;
 
+   /*
+    * CloudBSD fork: a register that holds no address of a table, a parameter,
+    * a shared or a local object is a plain pointer: the space the instruction
+    * names, or global (the launch passes global pointers).  The old guess of
+    * the space of a register is not asked (constunit.c).
+    */
+   if (addr_op->base && addr_op->base->kind == PTX_OPERAND_REG &&
+       ptx_nir_operand_kval(ctx, addr_op->base).kind == PTX_KIND_NONE) {
+      *space = modifier_space(insn);
+      if (*space == PTX_NIR_NSPACES)
+         *space = PTX_NIR_GLOBAL;
+      return true;
+   }
+
    *space = modifier_space(insn);
 
    /* CloudBSD fork: an initialized .global object is constant data. */

@@ -620,7 +620,7 @@ check(rc == 0 and "instruction forms 101," in text and
 # other (clang -O0): the load through it is refused, never built for one space.
 with open(os.path.join(data, "spill_join_clang_o0.ptx")) as f:
     rc, out, err = run(["--sm", "80"], f.read())
-check(rc == 1 and "names one state space on one way into this code" in err,
+check(rc == 1 and "an address that comes from a table or from a parameter of the kernel (or of a local object)" in err,
       "a pointer kept in memory with two spaces is refused", err[:200])
 
 # A module that does not parse has no report: the dry run refuses it.
@@ -649,8 +649,8 @@ check(rc == 0 and "ld.b32 1 use" in out.decode(errors="replace") and
       "the opcode has a NIR lowering" in out.decode(errors="replace"),
       "the dry run answers about the opcode of a form", out[:200])
 rc, out, err = run(["--sm", "120"], NOSPACE)
-check(rc == 1 and "does not name the state space" in err,
-      "a build refuses the form the dry run reported as lowered", err)
+check(rc == 0,
+      "a build lowers the form the dry run reported as lowered (a plain pointer is global)", err)
 
 # The forms clang emits for llama.cpp's kernels reach the dry run (step 4 of
 # #2433).  mma.sync carries nine modifiers: more than the parser took before.
@@ -1009,7 +1009,7 @@ for sm in ALL_SMS:
 # is built at SM 120 and at the SM it targets; for each kind of instruction with
 # an effect that the PTX has, the final code has one of that kind.  A module the
 # compiler refuses on purpose is named here and must stay refused.
-REFUSED_ON_PURPOSE = {"spill_join_clang_o0.ptx": "names one state space on one way"}
+REFUSED_ON_PURPOSE = {"spill_join_clang_o0.ptx": "an address that comes from a table or from a parameter of the kernel (or of a local object)"}
 EFFECTS = (
     ("a store to global or shared memory",
      r"^\s*(@\S+\s+)?st(\.\w+)*\.(global|shared)\b", r"\bst\.(global|shared)\b"),
