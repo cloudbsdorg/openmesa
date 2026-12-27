@@ -30,6 +30,10 @@ main(void)
    run_dot();
    run_bitfield();
    run_counts();
+   run_sqrt();
+   run_cvt();
+   run_wide();
+   run_copysign();
    run_rcp();
    run_mem();
    run_constdata();

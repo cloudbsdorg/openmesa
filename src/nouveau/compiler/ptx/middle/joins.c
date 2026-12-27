@@ -19,6 +19,11 @@
  * whose space it changes or loses is refused at the jump.  A label that no
  * jump reaches before it (only jumps back to it, after a ret or a bra) keeps
  * the state it was written with, which the jumps back must then keep.
+ *
+ * Only a register that is live at the label (live.c: some way from the label
+ * reads it before it is surely written) keeps a state there.  A register that
+ * is not live is forgotten: an access through it before a write is refused,
+ * so a liveness that is wrong gives a refusal, never a wrong space.
  */
 
 #include <assert.h>
@@ -48,7 +53,8 @@ static_assert(PTX_NIR_NSPACES + 1 < UINTPTR_MAX, "a space number must not be "
 static uintptr_t
 way_state(const struct ptx_nir_reg *reg)
 {
-   if (reg->space_conflict)
+   /* A forgotten register (live.c) gives no space to a label it flows into, even when the liveness missed it. */
+   if (reg->space_conflict || reg->forgotten)
       return WAY_DISAGREE;
 
    return (uintptr_t)reg->space + 1;
@@ -341,10 +347,43 @@ ptx_nir_note_jump(struct ptx_nir_ctx *ctx, const char *label, unsigned line)
    return true;
 }
 
+/*
+ * What a register keeps at a label: when it is live there, the state the ways
+ * into the label gave it (a label with no way in yet keeps the state of the
+ * code above it, which the jumps back check); when it is not live, nothing is
+ * known of it.  The builder takes "no known space" for a plain pointer, so a
+ * forgotten register is marked, and the instruction that reads it before a
+ * write is refused (ptx_nir_lower_insn): a read the liveness missed gives a
+ * refusal and never a wrong space.  The state it had is put aside for a label
+ * with no way in that it is live at again.
+ */
+static void
+settle_register(struct ptx_nir_ctx *ctx, const char *label,
+                struct ptx_nir_reg *reg, bool ways)
+{
+   if (ptx_nir_live_at(ctx, label, reg)) {
+      if (!ways && reg->forgotten) {
+         reg->space = reg->carry_space;
+         reg->space_conflict = reg->carry_conflict;
+      }
+      reg->forgotten = false;
+      return;
+   }
+
+   if (!reg->forgotten) {
+      reg->carry_space = reg->space;
+      reg->carry_conflict = reg->space_conflict;
+      reg->forgotten = true;
+   }
+   reg->space = PTX_NIR_NSPACES;
+   reg->space_conflict = false;
+}
+
 void
 ptx_nir_enter_label(struct ptx_nir_ctx *ctx, const char *label, bool falls_in)
 {
    struct label_state *st = label_state_of(ctx, label);
+   bool ways = falls_in || _mesa_hash_table_num_entries(st->jumps) > 0;
 
    /*
     * Without a way in from the code above, what it knew is not true here:
@@ -384,8 +423,9 @@ ptx_nir_enter_label(struct ptx_nir_ctx *ctx, const char *label, bool falls_in)
 
    st->placed = true;
    hash_table_foreach(ctx->regs, e) {
-      const struct ptx_nir_reg *reg = e->data;
+      struct ptx_nir_reg *reg = e->data;
 
+      settle_register(ctx, label, reg, ways);
       _mesa_hash_table_insert(st->header, reg, (void *)way_state(reg));
    }
 }

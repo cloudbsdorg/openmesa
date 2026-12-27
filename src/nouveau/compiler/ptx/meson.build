@@ -47,6 +47,7 @@ libnvptx_nir = static_library(
     'middle/constframe.c',
     'middle/count.c',
     'middle/constunit.c',
+    'middle/copysign.c',
     'middle/callgraph.c',
     'middle/div.c',
     'middle/dot.c',
@@ -58,6 +59,7 @@ libnvptx_nir = static_library(
     'middle/float_arith.c',
     'middle/ftz.c',
     'middle/joins.c',
+    'middle/live.c',
     'middle/special.c',
     'middle/warp.c',
     'middle/lower.c',
@@ -68,6 +70,7 @@ libnvptx_nir = static_library(
     'middle/nanosleep.c',
     'middle/prmt.c',
     'middle/selpbfe.c',
+    'middle/sqrt.c',
     'middle/sync.c',
     'middle/vecmov.c',
     'middle/video.c',
@@ -134,6 +137,9 @@ nvptx_features_test = executable(
     files('tests/features/cluster.c'),
     files('tests/features/calls.c'),
     files('tests/features/constdata.c'),
+    files('tests/features/copysign.c'),
+    files('tests/features/cvt.c'),
+    files('tests/features/wide.c'),
     files('tests/features/counts.c'),
     files('tests/features/dot.c'),
     files('tests/features/fence.c'),
@@ -141,6 +147,7 @@ nvptx_features_test = executable(
     files('tests/features/ftzforms.c'),
     files('tests/features/joins.c'),
     files('tests/features/spills.c'),
+    files('tests/features/sqrt.c'),
     files('tests/features/localinit.c'),
     files('tests/features/fma.c'),
     files('tests/features/half.c'),
@@ -183,6 +190,22 @@ nvptx_slot_oracle_test = executable(
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
   include_directories : include_directories('.', 'tests', 'middle'),
+)
+
+# CloudBSD fork: the liveness of the registers (middle/live.c): hand-computed
+# sets on small graphs, and the dead registers for the interpreter of the fuzz.
+nvptx_live_test = executable(
+  'ptx_live_test',
+  [files('tests/ptx_live_test.c'), ptx_test_util_sources],
+  link_with : libnvptx_nir,
+  dependencies : [idep_nir, idep_mesautil],
+  include_directories : include_directories('.', 'tests', 'middle'),
+)
+
+test(
+  'nvptx_live',
+  nvptx_live_test,
+  suite : ['nvptx'],
 )
 
 test(
@@ -307,6 +330,7 @@ test(
   args : [
     files('tests/nvptx_fuzz_test.py'),
     nvptx_compile,
+    nvptx_live_test,
   ],
   timeout : 300,
   suite : ['nvptx'],

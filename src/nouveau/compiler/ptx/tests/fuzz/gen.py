@@ -17,6 +17,7 @@ import collections, os, random, re, subprocess, sys
 
 MARK = 0x100
 MASK = (1 << 64) - 1
+RUBBISH = 0x5a5a5a5a5a5a5a5a  # what a dead register is overwritten with
 # where each space sits in the generic address space of the interpreter
 GLOBAL, SHARED, LOCAL, TABLE, PARAM = 'global', 'shared', 'local', 'table', 'param'
 BASE = {SHARED: 1 << 32, LOCAL: 0xff000000, TABLE: 0x7100000000, PARAM: 0x7300000000, GLOBAL: 0x7500000000}
@@ -141,6 +142,13 @@ class Gen:
         return (d, sp)
 
     # ---- what is done with them
+    def wide(self):
+        """cvt of a 64-bit register to a 32-bit type: the low bits."""
+        d = self.new('r')
+
+        self.e('cvt.u32.u64', d, '%rd5')
+        self.use(d)
+
     def counts(self):
         """clz, popc and bfind of a register."""
         d = self.new('r')
@@ -176,7 +184,7 @@ class Gen:
         r = self.r
         ops = [self.source, self.offset, self.offset, self.select, self.branch, self.load, self.load, self.load,
                self.guarded, self.spill, self.spill2, self.gmem, self.call, self.diff, self.cross, self.cross, self.minmax, self.index,
-               self.copy, self.counts, self.perm, self.parvec]
+               self.copy, self.counts, self.perm, self.parvec, self.wide]
         if r.random() < .15:
             ops += [self.halves, self.mask, self.store]
         if self.depth == 0:
@@ -526,8 +534,9 @@ SYM = {'ta': TA, 'tb': TB, 'sh': 0, 'la': 0x1000, 'lb': 0x6000, 'fr': 0x100, 'k_
 class Machine:
     """The interpreter: numeric addresses for every space, the memories each marker reaches."""
 
-    def __init__(self, g, c, i, j, seen):
+    def __init__(self, g, c, i, j, seen, dead=None):
         self.g, self.seen = g, seen
+        self.dead = dead or {}  # a label to the registers the liveness calls dead there
         self.v = {'%rd1': G1, '%rd2': G2, '%rd3': OUT, '%rd4': PTRS, '%rd5': i, '%rd6': SCR,
                   '%r1': c, '%r2': j}
         self.mem = {}                    # one byte per address
@@ -606,6 +615,14 @@ class Machine:
         self.v[d] = v
         if self.v[d] is None:
             raise Bad('load of nothing')
+
+    def cvt(self, op, d, src):
+        """cvt: the value of the source in the type of the destination.  The
+        ISA reads the low bits of a register wider than the type."""
+        v = self.val(src[0])
+        bits = 32 if '.32' in op.split('.')[1] else 64
+
+        self.v[d] = v & ((1 << bits) - 1)
 
     def move(self, o, op, d, src):
         val, v = self.val, self.v
@@ -693,7 +710,9 @@ class Machine:
         elif o == 'st':
             x = self.access(op, self.val(src[0][1]), src[0][2])
             self.put(x, self.val(src[1]), width(op))
-        elif o in ('mov', 'cvt', 'cvta'):
+        elif o == 'cvt':
+            self.cvt(op, d, src)
+        elif o in ('mov', 'cvta'):
             self.move(o, op, d, src)
         elif o in ('clz', 'popc', 'bfind'):
             self.count(o, op, d, src)
@@ -712,13 +731,25 @@ class Machine:
                 raise Bad('no end')
             if s[0] == 'c':
                 self.call(s)
-            elif s[0] != 'l':
+            elif s[0] == 'l':
+                self.discard(s[1])
+            else:
                 self.insn(s)
 
+    def discard(self, label):
+        """At a label a register that is dead there holds rubbish from now on."""
+        for reg in self.dead.get(label, ()):
+            if reg not in self.v:
+                continue
+            if reg.startswith('%p'):
+                self.v[reg] = 0 if self.v[reg] else 1
+            else:
+                self.v[reg] = (~self.v[reg] ^ RUBBISH) & MASK
 
-def run(g, c, i, j, seen):
+
+def run(g, c, i, j, seen, dead=None):
     """Interpret the program: the memories each marker reaches go to `seen`."""
-    Machine(g, c, i, j, seen).go()
+    Machine(g, c, i, j, seen, dead).go()
 
 
 def emitted(err):

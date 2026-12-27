@@ -213,6 +213,10 @@ bool
 ptx_nir_lower_mul_f16x2(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                         const struct ptx_nir_ty *ty);
 
+/* copysign: the sign of one float on the value of another (copysign.c). */
+bool
+ptx_nir_lower_copysign(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 /* The value of a special register such as "%tid.x" (special.c). */
 nir_def *
 ptx_nir_sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line);

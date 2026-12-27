@@ -45,6 +45,7 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       reg->type = decl->type;
       reg->space = PTX_NIR_NSPACES;
       reg->space_conflict = false;
+      reg->forgotten = false;
       reg->kval.kind = PTX_KIND_UNSET;
       reg->kval.obj = NULL;
       reg->unguarded_def = false;
@@ -289,6 +290,7 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    if (ctx->kunit_active && !ptx_nir_check_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts))
       return false;
 
+   ptx_nir_live(ctx, &flat, NULL);
    return make_labels(ctx, &flat) && lower_body(ctx, &flat);
 }
 

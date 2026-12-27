@@ -6,16 +6,16 @@ byvl_clang19_O0.ptx refused: mixed
 byvl_clang19_O2.ptx refused: mixed
 byvl_clang23_O0.ptx refused: mixed
 byvl_clang23_O2.ptx refused: mixed
-cone_clang19_O0.ptx refused: b16
-cone_clang19_O2.ptx refused: b16
+cone_clang19_O0.ptx builds
+cone_clang19_O2.ptx builds
 cone_clang23_O0.ptx builds-const
 cone_clang23_O2.ptx builds-const
 csel_clang19_O0.ptx builds-const
-csel_clang19_O2.ptx refused: b16
+csel_clang19_O2.ptx builds
 csel_clang23_O0.ptx builds-const
 csel_clang23_O2.ptx builds-const
 cselb_clang19_O0.ptx builds-const
-cselb_clang19_O2.ptx refused: b16
+cselb_clang19_O2.ptx builds
 cselb_clang23_O0.ptx builds-const
 cselb_clang23_O2.ptx builds-const
 gselb_clang19_O0.ptx builds-const

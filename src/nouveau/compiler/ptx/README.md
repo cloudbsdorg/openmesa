@@ -66,6 +66,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
 | `middle/constbytes.c` | the bytes of a frame: what an access of another width, or at another offset, may have done to a slot that holds an address, and what a load of them may read |
 | `middle/count.c` | the counts of the bits of a value: clz, popc and bfind |
+| `middle/sqrt.c` | sqrt, the square root of the ISA |
+| `middle/copysign.c` | copysign, the sign of one float on the value of another |
 | `middle/prmt.c` | prmt, the permutation of the bytes of two registers |
 | `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
 | `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
@@ -91,6 +93,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/body.c` | the body of a function: declarations, labels and statements |
 | `middle/call.c` | the inlining of a call |
 | `middle/joins.c` | the state space of an address at the joins of the control flow |
+| `middle/live.c` | the registers that are live at the labels of a function: blocks, the graph of the jumps, the sets of the reads and the sure writes, the solution backwards |
 | `middle/constdata.c` | the initializers: constant data of `.const` and `.global`, the stores of `.local` |
 | `middle/link.c` | the link of a module against our libdevice |
 | `middle/layout.c` | the layout of the state spaces |
@@ -214,7 +217,24 @@ The builder turns the tree of a module into NIR.  The model:
     a hand-written kernel that overlapped them could read a stale space;
   - the space of a register is merged where the control flow joins
     (`middle/joins.c`): a jump records the space of every register, and a
-    label takes the space every way into it agrees on.  A register on which two
+    label takes the space every way into it agrees on, for the registers that
+    are live there.  `middle/live.c` finds them: the function is cut into
+    blocks (a block ends at a `bra`, `brx`, `ret`, `exit`, `trap` and a call
+    that does not return), the successors are the target of a `bra`, every
+    entry of the `.branchtargets` of a `brx`, and the next block when the
+    instruction has a guard or does not leave, and a register is live at a
+    label when some way from it reads the register before a write that is sure
+    (a write under a guard, and a write of a part of the register, are not).
+    The guard is a read.  An instruction whose operands the builder has no
+    role for reads all its registers and writes none, and a target that is not
+    known leaves the function not analysed: every register is live.  The sets
+    are found with a work list, from the last block to the first, in no more rounds than
+    the function has blocks (one, when it has none): a bit of a set goes at least one step along a
+    simple path to a read in each round.  A register that is not live
+    at a label gets the state a function starts with: no known space, so a
+    later read of it without a write in between is refused like the read of
+    a register never written.  A wrong liveness therefore gives a refusal and
+    never a wrong program.  A register on which two
     ways disagree, or on one of which it has no known space (a value loaded
     from memory), has no space at the label, and an access through it is
     refused with the way out (write `.global`, `.shared` or `.local` on the
@@ -241,8 +261,10 @@ The builder turns the tree of a module into NIR.  The model:
   next instruction writes to it;
 - the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`,
   `min`, `max`, `setp`, `clz`, `popc`, `bfind`, `prmt`,
-  `cvt`, `cvta`, `ld`, `st`, `bra` and `ret.  A widening operation
-  (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
+  `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
+  (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits;
+  `mul.wide` and `mad.wide` of `s16` and `u16` take 16-bit operands and write
+  a 32-bit register, and the addend of `mad.wide` has the width of the result.
   The result of an operation has the width of the register it goes into.
   `mul.hi` keeps the high half of the product and `mad.hi` adds `c` to that
   high half, `div` and `rem` of integers truncate toward zero, and a float
@@ -265,6 +287,11 @@ The builder turns the tree of a module into NIR.  The model:
   take the two low bits of the control.  Its type is `.b32` (or `.u32`) and
   the result has that type: it goes into a register of any type of that
   width for `.b32`, and into one of an integer type for `.u32`;
+- `copysign.f32` and `copysign.f64` give the magnitude bits of `b` and the
+  sign bit of `a`;
+- `bfe` of `s32`, `u32`, `s64` and `u64` with a position and a length that are
+  constants inside the width of the register (a field that runs past it, and a
+  position or length that is not a constant, are refused);
 - `abs` of `s16`, `s32`, `s64`, `f32` and `f64`, and of the half types (`f16`,
   `bf16` and the packed `f16x2` and `bf16x2`, whose sign bits it clears).
   The absolute value of the most negative integer is itself, a float keeps the

@@ -234,11 +234,58 @@ test_join_call(void)
    ralloc_free(ctx);
 }
 
+/* CloudBSD fork: only a value that reaches a read constrains the back edge. */
+static void
+test_live_loop(void)
+{
+   static const struct {
+      const char *name, *body, *error;
+   } cases[] = {
+      { "overwrite before every use",
+        "mov.u64 %rd2, %rd1; L: ld.global.u64 %rd2, [%rd1]; ld.u32 %r2, [%rd2]; @%p1 bra L;",
+        NULL },
+      { "early exit reads the incoming pointer",
+        "mov.u64 %rd2, %rd1; L: @%p1 bra E; ld.global.u64 %rd2, [%rd1]; "
+        "ld.u32 %r2, [%rd2]; bra L; E: ld.u32 %r2, [%rd2];",
+        "jump back" },
+      { "guard can skip the overwrite",
+        "mov.u64 %rd2, %rd1; L: @%p1 ld.global.u64 %rd2, [%rd1]; ld.u32 %r2, [%rd2]; @%p1 bra L;",
+        "space" },
+      { "a table of three targets, the pointer is written before it is read",
+        "mov.u64 %rd2, %rd1; T: .branchtargets E, E, L; L: ld.global.u64 %rd2, [%rd1]; "
+        "ld.u32 %r2, [%rd2]; add.u32 %r1, %r1, 1; brx.idx %r1, T; E: mov.u32 %r3, 1;",
+        NULL },
+      { "a table of three targets, the third reads the incoming pointer",
+        "mov.u64 %rd2, %rd1; T: .branchtargets E, E, L; L: ld.u32 %r2, [%rd2]; "
+        "ld.global.u64 %rd2, [%rd1]; add.u32 %r1, %r1, 1; brx.idx %r1, T; E: mov.u32 %r3, 1;",
+        "jump back" },
+      { "a guard reads the register that the loop writes",
+        "mov.u64 %rd2, %rd1; L: ld.global.u64 %rd2, [%rd1]; ld.u32 %r2, [%rd2]; "
+        "setp.ne.u32 %p1, %r2, 0; @%p1 bra L;",
+        NULL },
+   };
+   void *ctx = ralloc_context(NULL);
+
+   for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+      char *src = join_kernel(ctx, cases[i].body);
+
+      if (cases[i].error) {
+         refused(cases[i].name, src, "k", cases[i].error);
+      } else {
+         nir_shader *s = accepted(ctx, cases[i].name, src, "k");
+         check(s && count_intr(s, nir_intrinsic_load_global) == 2,
+               "the loop loads the pointer and its value", "%s", cases[i].name);
+      }
+   }
+   ralloc_free(ctx);
+}
+
 void
 run_joins(void)
 {
    test_join_agree();
    test_join_disagree();
    test_join_loop();
+   test_live_loop();
    test_join_call();
 }

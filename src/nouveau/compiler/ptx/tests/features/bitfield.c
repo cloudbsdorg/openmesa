@@ -91,8 +91,78 @@ test_bfe(void)
            "the bit field of bfe is not constant");
 }
 
+/*
+ * The field of a 64-bit value by the definition of the ISA, bit by bit (Integer
+ * Arithmetic Instructions: bfe): a bit of the result is the bit of a at the
+ * position when it is inside the field, and the sign bit otherwise, which is
+ * the top bit of the field for a signed type with a field that is not empty and
+ * zero for the others.
+ */
+static uint64_t
+ref_bfe64(uint64_t x, unsigned pos, unsigned len, bool is_signed)
+{
+   const unsigned msb = 63;
+   bool sign_bit = is_signed && len > 0 && ((x >> (pos + len - 1 > msb ? msb : pos + len - 1)) & 1);
+   uint64_t d = 0;
+
+   for (unsigned i = 0; i <= msb; i++) {
+      bool inside = i < len && pos + i <= msb;
+      bool bit = inside ? (x >> (pos + i)) & 1 : sign_bit;
+
+      d |= (uint64_t)bit << i;
+   }
+   return d;
+}
+
+/* bfe.u64 and bfe.s64: the field of a 64-bit value, at a position and of a length. */
+static void
+test_bfe64(void)
+{
+   static const uint64_t xs[] = { 0, 1, 0x8000000000000000ull, 0xffffffffffffffffull,
+                                  0x123456789abcdef0ull, 0xdeadbeefcafef00dull };
+   static const struct {
+      unsigned pos, len;
+   } fields[] = {
+      { 0, 1 }, { 0, 64 }, { 1, 63 }, { 4, 2 }, { 60, 4 }, { 63, 1 },
+      { 32, 32 }, { 31, 2 }, { 5, 0 }, { 13, 27 }, { 64, 0 },
+   };
+   unsigned shown = 0, bad = 0, n = 0;
+
+   for (unsigned xi = 0; xi < ARRAY_SIZE(xs); xi++) {
+      for (unsigned fi = 0; fi < ARRAY_SIZE(fields); fi++) {
+         for (unsigned si = 0; si < 2; si++) {
+            void *ctx = ralloc_context(NULL);
+            bool is_signed = si == 0;
+            char *body = ralloc_asprintf(
+               ctx, ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%rd<4>;\n"
+                    "\tld.param.u64 %%rd1, [p];\n"
+                    "\tmov.b64 %%rd2, 0x%llx;\n\tbfe.%s %%rd3, %%rd2, %u, %u;\n"
+                    "\tst.global.b64 [%%rd1], %%rd3;\n\tret;\n}\n",
+               (unsigned long long)xs[xi], is_signed ? "s64" : "u64",
+               fields[fi].pos, fields[fi].len);
+
+            n++;
+            if (!eval_case64(body, "k",
+                             ref_bfe64(xs[xi], fields[fi].pos, fields[fi].len, is_signed),
+                             &shown, "bfe.%s %#llx at %u of %u", is_signed ? "s64" : "u64",
+                             (unsigned long long)xs[xi], fields[fi].pos, fields[fi].len))
+               bad++;
+            ralloc_free(ctx);
+         }
+      }
+   }
+
+   check(bad == 0, "bfe of 64 bits extracts the field of the ISA",
+         "%u of %u cases are wrong", bad, n);
+   refused("bfe of 64 bits with a field that runs past the register",
+           ".visible .entry k()\n{\n\t.reg .b64 %rd<3>;\n"
+           "\tbfe.u64 %rd1, %rd2, 60, 8;\n\tret;\n}\n", "k",
+           "the bit field of bfe is not supported yet");
+}
+
 void
 run_bitfield(void)
 {
    test_bfe();
+   test_bfe64();
 }

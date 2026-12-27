@@ -4,14 +4,16 @@
 """Random valid programs against the compiler: no access may be built for a
 memory it does not reach.
 
-usage: nvptx_fuzz_test.py NVPTX_COMPILE
+usage: nvptx_fuzz_test.py NVPTX_COMPILE [PTX_LIVE_TEST]
 
 tests/fuzz/gen.py makes programs with tables, a by-value parameter, shared and
 local objects, frames, calls and branches, and an interpreter with a numeric
 address for every space says which memory each access reaches.  The final code
 of the compiler says which memory each access was built for.  A program is
 refused, or built right, or counted as a silent wrong build, which fails the
-test.  The seeds are fixed, and the run stops at the time limit: a number of
+test.  A second way to the same answer: ptx_live_test says which registers
+are dead at each label, the interpreter overwrites them there with rubbish, and
+the memories the accesses reach must stay the same.  The seeds are fixed, and the run stops at the time limit: a number of
 programs that were not run is reported and is not a failure.
 """
 import collections
@@ -90,17 +92,45 @@ def model_test():
     return ok
 
 
-def one(nc, env, seed, size, flavours, tally):
+def interpret(g, dead):
+    """The memories each marker reaches over the runs of the model."""
+    seen = collections.defaultdict(set)
+    for c in range(8):
+        for i in (0, 4, 12):
+            G.run(g, c, i, 8, seen, dead)
+    return seen
+
+
+def dead_registers(live, text):
+    """The registers that are dead at each label of the kernel: a label to its registers."""
+    r = subprocess.run([live, "-"], input=text.encode(), capture_output=True, timeout=120)
+    if r.returncode:
+        return None
+    return {line.split()[0]: line.split()[1:] for line in r.stdout.decode().splitlines() if line}
+
+
+def dead_changes_a_read(g, live, seen):
+    """Whether rubbish in the dead registers changes what the model reaches."""
+    dead = dead_registers(live, G.text(g))
+    if not dead:
+        return False
+    try:
+        return interpret(g, dead) != seen
+    except (G.Bad, KeyError, TypeError):
+        return True
+
+
+def one(nc, env, seed, size, flavours, tally, live=None):
     g = G.Gen(random.Random(seed), flavours)
     g = g.build_copy() if "copy" in flavours else g.build(size)
-    seen = collections.defaultdict(set)
     try:
-        for c in range(8):
-            for i in (0, 4, 12):
-                G.run(g, c, i, 8, seen)
+        seen = interpret(g, None)
     except (G.Bad, KeyError, TypeError):
         tally["not valid"] += 1
         return None
+    if live and dead_changes_a_read(g, live, seen):
+        tally["dead register read"] += 1
+        return (seed, size, "rubbish in a register the analysis calls dead changes what the model reaches")
     r = subprocess.run([nc, "--sm", "80"], input=G.text(g).encode(), capture_output=True,
                        env=env, timeout=120)
     err = r.stderr.decode(errors="replace")
@@ -122,6 +152,7 @@ def one(nc, env, seed, size, flavours, tally):
 
 def main():
     nc = sys.argv[1]
+    live = sys.argv[2] if len(sys.argv) > 2 else None
     env = dict(os.environ, NAK_DEBUG="print")
     tally = collections.Counter()
     bad, started, skipped = [], time.time(), 0
@@ -131,7 +162,7 @@ def main():
             if time.time() - started > LIMIT_SECONDS:
                 skipped += 1
                 continue
-            res = one(nc, env, seed, size, flavours, tally)
+            res = one(nc, env, seed, size, flavours, tally, live)
             if res:
                 bad.append(res)
     print("programs: %s, not run for the time limit: %d" % (dict(tally), skipped))
@@ -143,4 +174,5 @@ def main():
     sys.exit(0 if ok else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()

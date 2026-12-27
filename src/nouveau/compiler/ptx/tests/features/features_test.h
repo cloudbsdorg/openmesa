@@ -112,100 +112,15 @@ f2u(float f);
 float
 u2f(uint32_t u);
 
-void
-run_sync(void);
+/* The groups of checks: one function each, called by ptx_features_test.c. */
+typedef void feature_group(void);
 
-void
-run_bits_div(void);
-
-void
-run_fma(void);
-
-void
-run_calls(void);
-
-void
-run_select_neg(void);
-
-void
-run_dot(void);
-
-void
-run_bitfield(void);
-
-void
-run_counts(void);
-
-void
-run_rcp(void);
-
-void
-run_mem(void);
-
-void
-run_constdata(void);
-
-void
-run_localinit(void);
-
-void
-run_joins(void);
-
-void
-run_spills(void);
-
-void
-run_ftzforms(void);
-
-void
-run_vote(void);
-
-void
-run_brx(void);
-
-void
-run_video(void);
-
-void
-run_half(void);
-
-void
-run_minmax(void);
-
-void
-run_matrix(void);
-
-void
-run_trap(void);
-
-void
-run_prototypes(void);
-
-void
-run_vecmov(void);
-
-void
-run_cluster(void);
-
-void
-run_vecmem(void);
-
-void
-run_absval(void);
-
-void
-run_unordered(void);
-
-void
-run_bf16(void);
-
-void
-run_match(void);
-
-void
-run_fence(void);
-
-void
-run_nanosleep(void);
+feature_group
+   run_sync, run_bits_div, run_fma, run_calls, run_select_neg, run_dot,
+   run_bitfield, run_counts, run_sqrt, run_cvt, run_wide, run_copysign,
+   run_rcp, run_mem, run_constdata, run_localinit, run_joins, run_spills,
+   run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
+   run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
+   run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep;
 
 #endif

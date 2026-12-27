@@ -162,6 +162,8 @@ static const struct {
    { { "bfe" }, ptx_nir_lower_bfe },
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
+   { { "sqrt" }, ptx_nir_lower_sqrt },
+   { { "copysign" }, ptx_nir_lower_copysign },
    { { "trap", "brkpt" }, lower_trap },
    { { "mapa" }, ptx_nir_lower_mapa },
    { { "getctarank" }, ptx_nir_lower_getctarank },
@@ -336,7 +338,7 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct ptx_nir_spill_set slots = { 0 };
    unsigned spill_gen;
    enum ptx_nir_space space_before = PTX_NIR_NSPACES;
-   bool conflict_before = false;
+   bool conflict_before = false, forgotten_before = false;
    nir_def *value, *cond;
    nir_block *body, *cont;
 
@@ -361,6 +363,7 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (dst) {
       space_before = dst->space;
       conflict_before = dst->space_conflict;
+      forgotten_before = dst->forgotten;
    }
 
    ptx_nir_spills_save(ctx, &slots);
@@ -389,6 +392,10 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       dst->space_conflict = true;
    }
 
+   /* A write under a guard does not give a forgotten register a value. */
+   if (dst && forgotten_before)
+      dst->forgotten = true;
+
    /* The instruction may have jumped or left: then nothing falls through. */
    if (ctx->block)
       nir_goto(&ctx->b, cont);
@@ -405,6 +412,21 @@ ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    /* An instruction that has no .ftz form is refused when it names one. */
    if (!ptx_nir_refuse_ftz(ctx, insn))
       return false;
+
+   /*
+    * CloudBSD fork: a register that no way reads at a label is forgotten
+    * there (live.c).  Reading it before a write is what the analysis says
+    * does not happen, and it is refused as the read of an unset register.
+    */
+   const char *gone = ptx_nir_forgotten_read(ctx, insn);
+   if (gone) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is read by %s before it "
+                            "is written, but the liveness of the registers "
+                            "found that nothing reads it after the last label "
+                            "where it was not live: its value is not known here",
+                   gone, insn->opcode);
+      return false;
+   }
 
    if (insn->guard)
       return lower_guarded(ctx, insn);

@@ -226,11 +226,21 @@ bool
 ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                          bool allow_sat);
 
-bool
-ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+/* The builders of one instruction: false when it is refused, with the reason
+ * in the diagnostic of the context. */
+typedef bool ptx_nir_lower_fn(struct ptx_nir_ctx *ctx,
+                              const struct ptx_insn *insn);
 
-bool
-ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+ptx_nir_lower_fn
+   ptx_nir_lower_atom, ptx_nir_lower_bar, ptx_nir_lower_bfe,
+   ptx_nir_lower_bitwise, ptx_nir_lower_brx_idx, ptx_nir_lower_call,
+   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_dot,
+   ptx_nir_lower_fence, ptx_nir_lower_insn, ptx_nir_lower_ldmatrix,
+   ptx_nir_lower_mem, ptx_nir_lower_mma, ptx_nir_lower_mov,
+   ptx_nir_lower_neg, ptx_nir_lower_prmt, ptx_nir_lower_rcp,
+   ptx_nir_lower_redux, ptx_nir_lower_selp, ptx_nir_lower_setp,
+   ptx_nir_lower_shfl, ptx_nir_lower_sqrt, ptx_nir_lower_vote,
+   ptx_nir_lower_vset4, ptx_nir_lower_vsub4;
 
 /*
  * The modifiers of an instruction are its type, the ones it lists in
@@ -244,18 +254,6 @@ ptx_nir_refuse_foreign_modifiers(struct ptx_nir_ctx *ctx,
                                  const char *const *allowed, unsigned nallowed,
                                  bool comparisons);
 
-bool
-ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_bfe(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_dot(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
 const struct ptx_nir_op *
 ptx_nir_arith_of_name(const char *name);
 
@@ -266,25 +264,8 @@ bool
 ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                     const struct ptx_nir_op *op);
 
-bool
-ptx_nir_lower_bitwise(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_count(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-bool
-ptx_nir_lower_prmt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
 const struct ptx_nir_symbol *
 ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base);
-
-bool
-ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 /*
  * The state space of an access: the modifier the instruction names, or the
@@ -294,12 +275,6 @@ bool
 ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                      const struct ptx_operand *addr_op, const char *verbs,
                      enum ptx_nir_space *space);
-
-bool
-ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_mma(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 bool
 ptx_nir_kernel_workgroup(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
@@ -312,36 +287,9 @@ ptx_nir_emit_barrier(struct ptx_nir_ctx *ctx, mesa_scope exec, mesa_scope mem,
 bool
 ptx_nir_scope_of_modifier(const char *mod, mesa_scope *scope, bool *is_sys);
 
-bool
-ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_vote(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_redux(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_brx_idx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_vsub4(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_vset4(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
 /* The .branchtargets of a label, or NULL when it has none. */
 const struct ptx_branchtargets *
 ptx_nir_label_targets(struct ptx_nir_ctx *ctx, const char *name);
-
-bool
-ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 nir_block *
 ptx_nir_new_block(struct ptx_nir_ctx *ctx);
@@ -350,17 +298,12 @@ nir_block *
 ptx_nir_find_label(struct ptx_nir_ctx *ctx, const char *name);
 
 bool
-ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
 ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
                             const struct ptx_nir_layout *layout);
 
 bool
 ptx_nir_lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout);
 
-bool
-ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 bool
 ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                   struct ptx_nir_call *call, const struct ptx_func **callee,
@@ -390,8 +333,7 @@ int
 ptx_nir_find_func(struct ptx_nir_ctx *ctx, const char *name);
 
 bool
-ptx_nir_parse_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                   struct ptx_nir_call *call);
+ptx_nir_parse_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_call *call);
 
 bool
 ptx_nir_layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module);

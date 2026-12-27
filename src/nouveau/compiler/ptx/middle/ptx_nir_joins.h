@@ -16,6 +16,33 @@
 
 struct ptx_nir_ctx;
 struct ptx_nir_spill_set;
+struct ptx_nir_flat;
+struct ptx_insn;
+struct ptx_nir_reg;
+
+/*
+ * The registers that are live at the labels of a function (live.c): a
+ * register is live at a label when some way from the label reads it before
+ * it is surely written.  Returns the rounds the solution took (no more than
+ * the blocks, or one when there are none; the blocks go to *blocks unless it
+ * is NULL), or 0 when the function is not analysed (a target that is not
+ * known): every register is then live everywhere.
+ */
+unsigned
+ptx_nir_live(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat,
+             unsigned *blocks);
+
+bool
+ptx_nir_live_at(struct ptx_nir_ctx *ctx, const char *label,
+                const struct ptx_nir_reg *reg);
+
+/*
+ * The name of a register the instruction reads that a label forgot (it is
+ * not live there) and that nothing has written since, or NULL.  It reads the
+ * operands as the analysis does.
+ */
+const char *
+ptx_nir_forgotten_read(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
 /*
  * The map of the spaces of spilled values at the joins of the control flow

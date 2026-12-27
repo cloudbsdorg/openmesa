@@ -75,6 +75,21 @@ struct ptx_nir_reg {
    /* The ways into a label gave the register two spaces: it has none. */
    bool space_conflict;
 
+   /* The index of the register in the bit sets of the liveness (live.c). */
+   unsigned live_index;
+
+   /*
+    * A label the register is not live at forgot it (joins.c): nothing is
+    * known of its space, and an instruction that reads it before a write is
+    * refused.  The space and the conflict it had are kept for a label that
+    * only a jump back reaches, which takes the state of the code above it: a
+    * register that is live again there takes what it had before.  A write
+    * clears all of it.
+    */
+   bool forgotten;
+   enum ptx_nir_space carry_space;
+   bool carry_conflict;
+
    /*
     * The kind of the register for the whole function (ptx_nir_kinds.h,
     * constmark.c): from all its definitions, and whether one of them is not
@@ -202,6 +217,9 @@ struct ptx_nir_ctx {
 
    /* The spaces of the registers at the labels (joins.c). */
    struct hash_table *label_spaces;
+
+   /* The live registers at the labels of the function: the label to its block (live.c). */
+   struct hash_table *live;
 
    /* The block the builder writes into, or NULL after a jump. */
    nir_block *block;

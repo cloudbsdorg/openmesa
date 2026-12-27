@@ -392,6 +392,30 @@ cvt_forms_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 }
 
 /* cvt: the conversion of a value. */
+/*
+ * The source of a cvt.  The ISA (9.4.1) says that an operand wider than the
+ * type of the instruction is read in its low bits: a cvt of a 64-bit
+ * register to a 32-bit type reads the low 32 bits of the register.
+ */
+static nir_def *
+cvt_source(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+           const struct ptx_nir_ty *src)
+{
+   struct ptx_nir_ty reg_ty;
+   nir_def *value;
+
+   if (!src->is_float && insn->operands[1].kind == PTX_OPERAND_REG &&
+       ptx_nir_reg_ty(ctx, insn->operands[1].name, &reg_ty, insn->line) &&
+       reg_ty.bits > src->bits) {
+      value = ptx_nir_operand_value(ctx, &insn->operands[1], &reg_ty, insn);
+      if (!value)
+         return NULL;
+      return convert_value(ctx, value, &reg_ty, src);
+   }
+
+   return ptx_nir_operand_value(ctx, &insn->operands[1], src, insn);
+}
+
 bool
 ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
@@ -412,7 +436,7 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    ftz = ptx_nir_has_modifier(insn, "ftz");
-   value = ptx_nir_operand_value(ctx, &insn->operands[1], &src, insn);
+   value = cvt_source(ctx, insn, &src);
    if (!value)
       return false;
 

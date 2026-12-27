@@ -301,6 +301,7 @@ ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
     */
    reg->space = PTX_NIR_NSPACES;
    reg->space_conflict = false;
+   reg->forgotten = false;
    ptx_nir_spill_forget(ctx, reg->var);
    return true;
 }

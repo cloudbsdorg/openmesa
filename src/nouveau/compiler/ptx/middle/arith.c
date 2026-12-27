@@ -138,6 +138,9 @@ ptx_nir_arith_result(struct ptx_nir_ctx *ctx, const struct ptx_nir_op *op,
  * Does the instruction ask for a form the operation has?  The .hi and .lo
  * halves exist for the integer mul and mad only, and a float has no rem.
  */
+/* The widths of the operands of a .wide form: the 32-bit one and the 16-bit one. */
+enum { WIDE_NARROW_BITS = 16, WIDE_FULL_BITS = 32 };
+
 static bool
 check_arith_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                  const struct ptx_nir_op *op, const struct ptx_nir_ty *ty)
@@ -283,6 +286,28 @@ store_arith_result(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
+/*
+ * PTX ISA 9.7.1.4 (mul) and 9.7.1.5 (mad), the .wide form: the operands are 16
+ * or 32 bits and the result is a register of twice their width.  The form of
+ * 32 bits has always been taken with any type of 32 bits, as it is here.
+ */
+static bool
+wide_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+              struct ptx_nir_ty *src_ty, const struct ptx_nir_ty *dst_ty)
+{
+   if (src_ty->bits != WIDE_NARROW_BITS) {
+      src_ty->bits = WIDE_FULL_BITS;
+      return true;
+   }
+
+   if (dst_ty->bits == 2 * WIDE_NARROW_BITS)
+      return true;
+   ptx_nir_fail(ctx, insn->line, "the instruction %s.wide of a 16-bit type "
+                         "writes a 32-bit register, and %s is %u bits",
+                insn->opcode, insn->operands[0].name, dst_ty->bits);
+   return false;
+}
+
 /* The arithmetic of the module: add, sub, mul, mad, fma, div and rem. */
 bool
 ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -332,18 +357,19 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    dst_ty.is_float = ty.is_float;
    dst_ty.is_signed = ty.is_signed;
 
-   /* A widening operation takes 32-bit operands and gives a 64-bit result. */
+   /* A widening operation takes the operands of its type and gives twice the width. */
    src_ty = ty;
-   if (wide)
-      src_ty.bits = 32;
+   if (wide && !wide_operands(ctx, insn, &src_ty, &dst_ty))
+      return false;
 
    a = ptx_nir_operand_value(ctx, &insn->operands[1], &src_ty, insn);
    b = ptx_nir_operand_value(ctx, &insn->operands[2], &src_ty, insn);
    if (!a || !b)
       return false;
 
+   /* The addend of mad.wide has the width of the result (PTX ISA 9.7.1.5). */
    if (op->is_mad) {
-      c = ptx_nir_operand_value(ctx, &insn->operands[3], &src_ty, insn);
+      c = ptx_nir_operand_value(ctx, &insn->operands[3], wide ? &dst_ty : &src_ty, insn);
       if (!c)
          return false;
    }
@@ -351,8 +377,6 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (wide) {
       a = ptx_nir_widen(ctx, a, &src_ty, dst_ty.bits);
       b = ptx_nir_widen(ctx, b, &src_ty, dst_ty.bits);
-      if (c)
-         c = ptx_nir_widen(ctx, c, &src_ty, dst_ty.bits);
    }
 
    if (!strcmp(insn->opcode, "div") && ty.is_float && ty.bits == 32) {
