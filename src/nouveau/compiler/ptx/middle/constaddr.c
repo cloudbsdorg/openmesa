@@ -151,12 +151,14 @@ split_sources_ok(struct ptx_nir_ctx *ctx, const struct ptx_nir_reg *reg)
 
 /* CloudBSD fork: the result of a selp of two addresses is built as two accesses (splitaddr.c). */
 static bool
-is_split_address(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr,
-                 const struct ptx_nir_kval *b)
+is_split_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                 const struct ptx_operand *addr, const struct ptx_nir_kval *b)
 {
    const struct ptx_nir_reg *reg;
 
-   if (b->kind != PTX_KIND_MIXED || addr->base->kind != PTX_OPERAND_REG)
+   /* an access that names a space does not go through the split: .global of a local address is wrong */
+   if (b->kind != PTX_KIND_MIXED || addr->base->kind != PTX_OPERAND_REG ||
+       ptx_nir_named_space(insn) != PTX_NIR_NSPACES)
       return false;
    reg = ptx_nir_find_reg(ctx, addr->base->name);
    return reg && reg->split_ok && split_sources_ok(ctx, reg);
@@ -194,7 +196,7 @@ check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    base_name(addr));
       return false;
    }
-   if (is_split_address(ctx, addr, &b))
+   if (is_split_address(ctx, insn, addr, &b))
       return true;
    if (b.kind == PTX_KIND_UNKNOWN || b.kind == PTX_KIND_MIXED)
       return check_lost(ctx, insn, addr, b.kind == PTX_KIND_UNKNOWN);

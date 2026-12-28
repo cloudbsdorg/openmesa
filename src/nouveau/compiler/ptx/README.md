@@ -542,7 +542,22 @@ SM it needs, and the dry run reports the form.
   for `.s32` and `.u32`, 0x8000000000000000 for `.s64` and `.u64`, 0x8000 for
   `.s16` and `.u16`, and 0x80 for `.s8` and `.u8`.  A result narrower than its register (`cvt.s8.s32` into a `.b16`) is sign- or
   zero-extended to the register by the signedness of the type.
-- An access (`ld`, `st`, `atom`, `red`) through the result of a `selp.b64` of two addresses (clang's `p == null ? &local : p`) is built twice behind the predicate of the `selp`, each copy in the space of its address; the access must follow the `selp` in the same run of instructions (no label, no write of what it chose from), or it is refused.  The register must have that selp as its only write, and the selp must not be under a predicate (a guarded selp may leave the old address in it): else the access is refused.  An atomic through such a selp takes the space of each address (shared or global); local memory has no atomics, so a selp with a local address is refused for an atom or a red.  A register that holds data (a double, a count) keeps no space at a loop: only a register an access, a store or a call uses as an address does.  An add or a sub of two registers makes both of them addresses, because either may be the pointer, so a loop that adds an offset that it also writes with another space is refused (the test in `tests/features/joins.c` pins it); the predicate of a selp is no address.
+- An access (`ld`, `st`, `atom`, `red`) through the result of a `selp.b64` of two addresses of
+  two spaces (clang's `p == null ? &local : p`) is built twice behind the predicate of the
+  `selp`, each copy in the space of its address.  For this selp of two spaces alone: the access
+  must follow the `selp` in the same run of instructions (no label, no write of what it chose
+  from), the register must have that selp as its only write, and the selp must not be under a
+  predicate (a guarded selp may leave the old address in the register), or the access is refused;
+  an access that names a space is believed, not split (a `.global` access of a local address is
+  refused).  A `selp` of two addresses of one space is an ordinary register, with the ordinary
+  rules of the flow (a label, another write or a guard between the `selp` and the access are
+  no refusal).  An atomic through a selp of two spaces takes the space of each address (shared or
+  global); local memory has no atomics, so a selp with a local address is refused for an atom or
+  a red.  A register that holds data (a double, a count) keeps no space at a loop: only a register
+  an access, a store or a call uses as an address does.  An add or a sub of two registers makes
+  both of them addresses, because either may be the pointer, so a loop that adds an offset that it
+  also writes with another space is refused (the test in `tests/features/joins.c` pins it); the
+  predicate of a selp is no address.
 - An instruction names one rounding at most (`.rn`, `.rna`, `.rz`, `.rm`, `.rp`,
   `.rs`, `.rni`, `.rzi`, `.rmi`, `.rpi`): the same word twice (`rcp.rn.rn.f64`)
   or two of them is refused, for every instruction.  A modifier the builder

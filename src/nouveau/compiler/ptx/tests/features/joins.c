@@ -314,6 +314,10 @@ test_address_use(void)
         "mov.u64 %rd2, %rd1; L: selp.b64 %rd3, %rd1, %rd2, %p1; "
         "ld.u32 %r2, [%rd3]; @%p1 bra L;",
         NULL },
+      /* the register an atomic writes holds the old value: a number, not an address */
+      { "the result register of an atomic is no address",
+        "mov.u64 %rd2, %rd1; L: cvt.u32.u64 %r2, %rd2; atom.global.add.u64 %rd2, [%rd1], 1; @%p1 bra L;",
+        NULL },
       { "the same register stored for a later read",
         "mov.u64 %rd2, %rd1; L: st.global.u64 [%rd1], %rd2; cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
         "jump back" },

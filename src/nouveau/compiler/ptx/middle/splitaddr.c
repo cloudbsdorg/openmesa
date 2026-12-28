@@ -171,7 +171,13 @@ split_base(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, unsigned *index
       if (op->kind != PTX_OPERAND_ADDRESS || !op->base || op->base->kind != PTX_OPERAND_REG)
          continue;
       r = ptx_nir_find_reg(ctx, op->base->name);
-      if (r && r->split_ok) {
+      /*
+       * Only an address of two spaces is split: its kind is the mixed one.  Two
+       * addresses of one space are an ordinary address, and an access that names
+       * its space is believed (or refused by constaddr.c), not split.
+       */
+      if (r && r->split_ok && ptx_nir_operand_kval(ctx, op->base).kind == PTX_KIND_MIXED &&
+          ptx_nir_named_space(insn) == PTX_NIR_NSPACES) {
          *index = i;
          return r;
       }

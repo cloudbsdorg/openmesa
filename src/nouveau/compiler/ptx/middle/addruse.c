@@ -169,7 +169,8 @@ read_instruction(struct use_graph *g, const struct ptx_insn *insn)
          each_register(op, seed_name, g);
    }
    if (sends_values(insn)) {
-      for (unsigned i = 0; i < insn->noperands; i++)
+      /* the first operand of an atom is the register that gets the old value: no address goes to it */
+      for (unsigned i = ptx_nir_is_op(insn, "atom") ? 1 : 0; i < insn->noperands; i++)
          each_register(&insn->operands[i], seed_name, g);
       return;
    }
