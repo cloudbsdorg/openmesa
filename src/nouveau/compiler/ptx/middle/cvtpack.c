@@ -16,6 +16,12 @@
 
 #include "ptx_nir_insns.h"
 
+/*
+ * The first target of the packed cvt of two f32.  PTX ISA 9.7.10.24, Target ISA Notes: ".relu modifier and
+ * {.f16x2, .bf16, .bf16x2, .tf32} destination formats require sm_80 or higher."
+ */
+#define PTX_NIR_SM_CVT_PACK 80
+
 /* The width of a half. */
 #define HALF_BITS 16
 
@@ -77,7 +83,8 @@ ptx_nir_lower_cvt_pack(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct ptx_nir_ty dst, f32 = { 32, true, true, PTX_TYPE_F32 };
    nir_def *hi, *lo;
 
-   if (!ptx_nir_check_form(ctx, insn, 3, true) || !ptx_nir_refuse_modifiers(ctx, insn, false) ||
+   if (!ptx_nir_require_sm(ctx, insn->line, PTX_NIR_SM_CVT_PACK, "cvt.rn.f16x2.f32 and cvt.rn.bf16x2.f32") ||
+       !ptx_nir_check_form(ctx, insn, 3, true) || !ptx_nir_refuse_modifiers(ctx, insn, false) ||
        !pack_types(ctx, insn, &dst))
       return false;
    hi = ptx_nir_operand_value(ctx, &insn->operands[1], &f32, insn);

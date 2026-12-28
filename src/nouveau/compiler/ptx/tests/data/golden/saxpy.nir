@@ -1,5 +1,6 @@
 shader: MESA_SHADER_COMPUTE
 workgroup_size: 0, 0, 0 (variable)
+float_controls_execution_mode: 0x00000007
 max_subgroup_size: 128
 min_subgroup_size: 1
 decl_var ssbo INTERP_MODE_NONE none uint8_t[24] param (0, 0, 0)

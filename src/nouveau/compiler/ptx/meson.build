@@ -392,6 +392,13 @@ test(
 )
 
 test(
+  'nvptx_ftz',
+  prog_python,
+  args : [files('tests/nvptx_ftz_test.py'), nvptx_compile],
+  suite : ['nvptx'],
+)
+
+test(
   'nvptx_device',
   prog_python,
   args : [files('tests/nvptx_device_test.py'), nvptx_compile],

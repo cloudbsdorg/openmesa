@@ -132,12 +132,22 @@ cv_make(uint64_t x, unsigned bits)
  * the component asked for.  Every source contributes all of its components,
  * so a packed half multiply (two 16-bit halves) is evaluated whole.
  */
+/* A model of the unit the exp2 and log2 run on: it flushes a denormal input and a denormal result (a test sets it). */
+bool ev_mufu_flushes;
+
+static float
+ev_flushed(float x)
+{
+   return fpclassify(x) == FP_SUBNORMAL ? copysignf(0.0f, x) : x;
+}
+
 static uint64_t
 ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp)
 {
    nir_const_value src[NIR_ALU_MAX_INPUTS][NIR_MAX_VEC_COMPONENTS];
    nir_const_value *srcs[NIR_ALU_MAX_INPUTS], dest[NIR_MAX_VEC_COMPONENTS];
    unsigned bit_size = 0, i, j;
+   bool mufu;
 
    memset(src, 0, sizeof(src));
    memset(dest, 0, sizeof(dest));
@@ -161,8 +171,13 @@ ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp)
    if (bit_size == 0)
       bit_size = 32;
 
+   mufu = ev_mufu_flushes && (alu->op == nir_op_fexp2 || alu->op == nir_op_flog2);
+   if (mufu)
+      src[0][0].f32 = ev_flushed(src[0][0].f32);
    nir_eval_const_opcode(alu->op, dest, NULL, alu->def.num_components,
                          bit_size, srcs, 0);
+   if (mufu)
+      dest[0].f32 = ev_flushed(dest[0].f32);
    return cv_get(dest[comp], alu->def.bit_size);
 }
 

@@ -126,6 +126,8 @@ test_exp_log_refused(void)
 void
 run_exp_log(void)
 {
+   ev_mufu_flushes = true;
    test_exp_log_values();
+   ev_mufu_flushes = false;
    test_exp_log_refused();
 }

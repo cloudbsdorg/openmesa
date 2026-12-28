@@ -34,9 +34,12 @@ enum { CP_WORD_BYTES = 4, CP_MAX_BYTES = 16, CP_CG_BYTES = 16 };
 /*
  * The modifiers cp.async takes.  .ca and .cg say which caches the line goes
  * through (.cg only the L2, with 16 bytes): a hint of the cache that changes
- * no value, so both build the same copy.
+ * no value, so both build the same copy.  The same is said of .L2::64B, .L2::128B
+ * and .L2::256B (PTX ISA 9.7.10.28.3.1: "treated as a performance hint only"), which are accepted;
+ * the cache policy operand of .L2::cache_hint is not built and is refused by name.
  */
-static const char *const copy_mods[] = { "async", "ca", "cg", "shared", "shared::cta", "global" };
+static const char *const copy_mods[] = { "async", "ca", "cg", "shared", "shared::cta", "global",
+                                         "L2::64B", "L2::128B", "L2::256B" };
 
 /* The mask of the bytes of a word that src-size covers: 0xff for each. */
 nir_def *

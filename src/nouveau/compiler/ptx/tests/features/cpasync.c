@@ -107,6 +107,7 @@ test_cp_copies(void)
    check_cp("cp.async.ca of 4 bytes", "\tcp.async.ca.shared.global [%rd2], [%rd1], 4;\n", 1, 1, 0);
    check_cp("cp.async.ca of 8 bytes", "\tcp.async.ca.shared.global [%rd2+8], [%rd1+8], 8;\n", 2, 2, 0);
    check_cp("cp.async.cg of 16 bytes", "\tcp.async.cg.shared.global [%rd2], [%rd1], 16;\n", 4, 4, 0);
+   check_cp("cp.async.cg with an L2 prefetch hint", "\tcp.async.cg.shared.global.L2::128B [%rd2], [%rd1], 16;\n", 4, 4, 0);
    check_cp("cp.async.cg with shared::cta", "\tcp.async.cg.shared::cta.global [%rd2], [%rd1], 16;\n", 4, 4, 0);
    check_cp("cp.async.cg with src-size", "\tcp.async.cg.shared.global [%rd2], [%rd1], 16, %r1;\n", 4, 4, 4);
    check_cp("cp.async.ca with a constant src-size", "\tcp.async.ca.shared.global [%rd2], [%rd1], 8, 3;\n", 2, 2, 2);
@@ -223,18 +224,22 @@ collect_stores(nir_shader *s, uint8_t *mem)
    return true;
 }
 
-/* One copy of cp bytes with the given src-size operand text ("" for none): the whole destination and the reads. */
+/*
+ * One copy of cp bytes: pre is the code that sets the registers the last operand names, operand the text of
+ * the last operand (", 3" for none left out), want how many bytes of the source reach the destination.
+ * The whole destination and the reads are compared.
+ */
 static void
-check_run(const char *form, unsigned cp, int size, unsigned *n, unsigned *bad)
+check_run_text(const char *label, const char *form, unsigned cp, const char *pre, const char *operand,
+               unsigned want, unsigned *n, unsigned *bad)
 {
    void *ctx = ralloc_context(NULL);
-   char *text = ralloc_asprintf(ctx, "mov.u64 %%rd1, %d;\nmov.u64 %%rd2, sh;\n"
+   char *text = ralloc_asprintf(ctx, "mov.u64 %%rd1, %d;\nmov.u64 %%rd2, sh;\n%s"
                                      "cp.async.%s.shared.global [%%rd2+%d], [%%rd1], %u%s;\n",
-                                SRC_BASE, form, DST_BASE, cp,
-                                size < 0 ? "" : ralloc_asprintf(ctx, ", %d", size));
+                                SRC_BASE, pre, form, DST_BASE, cp, operand);
    struct ptx_diag diag;
    nir_shader *s = lower_full(ctx, cp_kernel(ctx, text), "k", NULL, &diag);
-   unsigned want = size < 0 ? cp : (unsigned)size, offsets[MAX_LOADS], nloads = 0;
+   unsigned offsets[MAX_LOADS], nloads = 0;
    uint8_t mem[WINDOW];
    bool ok = s != NULL;
 
@@ -257,11 +262,40 @@ check_run(const char *form, unsigned cp, int size, unsigned *n, unsigned *bad)
    for (unsigned i = 0; ok && i < nloads; i++)
       ok = offsets[i] < want; /* a word that src-size does not reach is not read */
    ok = ok && nloads == (want + WORD_BYTES - 1) / WORD_BYTES;
-   check(ok, ralloc_asprintf(ctx, "cp.async.%s of %u bytes, src-size %d, copies the bytes", form, cp, size),
+   check(ok, ralloc_asprintf(ctx, "cp.async.%s of %u bytes, %s, copies the bytes", form, cp, label),
          "%s", s ? "a byte of the destination or a read is wrong" : diag.msg);
    (*n)++;
    *bad += !ok;
    ralloc_free(ctx);
+}
+
+/* One copy with the src-size as a number (-1: none). */
+static void
+check_run(const char *form, unsigned cp, int size, unsigned *n, unsigned *bad)
+{
+   void *ctx = ralloc_context(NULL);
+
+   check_run_text(ralloc_asprintf(ctx, "src-size %d", size), form, cp, "",
+                  size < 0 ? "" : ralloc_asprintf(ctx, ", %d", size), size < 0 ? cp : (unsigned)size, n, bad);
+   ralloc_free(ctx);
+}
+
+/* The forms that name a register: src-size in a register, and ignore-src true and false. */
+static void
+check_run_registers(unsigned *n, unsigned *bad)
+{
+   static const unsigned sizes[] = { 3, 5 };
+
+   for (unsigned i = 0; i < ARRAY_SIZE(sizes); i++) {
+      void *ctx = ralloc_context(NULL);
+
+      check_run_text(ralloc_asprintf(ctx, "src-size %u in a register", sizes[i]), "cg", 16,
+                     ralloc_asprintf(ctx, "mov.u32 %%r2, %u;\n", sizes[i]), ", %r2", sizes[i], n, bad);
+      ralloc_free(ctx);
+   }
+   check_run_text("ignore-src true", "cg", 16, "mov.u32 %r2, 1;\nsetp.ne.u32 %p2, %r2, 0;\n", ", %p2", 0, n, bad);
+   check_run_text("ignore-src false", "cg", 16, "mov.u32 %r2, 0;\nsetp.ne.u32 %p2, %r2, 0;\n", ", %p2", 16, n, bad);
+   check_run_text("ignore-src not true", "ca", 8, "mov.u32 %r2, 1;\nsetp.ne.u32 %p2, %r2, 0;\n", ", !%p2", 8, n, bad);
 }
 
 static void
@@ -277,6 +311,7 @@ test_cp_runs(void)
             check_run(copies[c].form, copies[c].bytes, sizes[k], &n, &bad);
       }
    }
+   check_run_registers(&n, &bad);
    check(bad == 0, "the copies hold the source bytes, zero past src-size, and read only what src-size reaches",
          "%u of %u copies are wrong", bad, n);
 }

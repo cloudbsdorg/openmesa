@@ -14,6 +14,7 @@
 
 /* The target a module names besides the one of the test header. */
 #define TARGET_SM90 ".target sm_90"
+#define TARGET_SM75 ".target sm_75"
 
 static void
 test_target_gates(void)
@@ -28,6 +29,17 @@ test_target_gates(void)
    };
 
    refused_rows_on(TARGET_SM90, rows, ARRAY_SIZE(rows));
+}
+
+static void
+test_cvt_pack_target(void)
+{
+   static const char *const rows[] = {
+      "cvt.rn.f16x2.f32 below sm_80\tcvt.rn.f16x2.f32 %r1, %f1, %f2;\tneeds a target of sm_80 or higher",
+      "cvt.rn.bf16x2.f32 below sm_80\tcvt.rn.bf16x2.f32 %r1, %f1, %f2;\tneeds a target of sm_80 or higher",
+   };
+
+   refused_rows_on(TARGET_SM75, rows, ARRAY_SIZE(rows));
 }
 
 static void
@@ -46,5 +58,6 @@ void
 run_gates(void)
 {
    test_target_gates();
+   test_cvt_pack_target();
    test_cvta_modifiers();
 }

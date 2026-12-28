@@ -107,6 +107,9 @@ bool
 eval_stored(void *ctx, const char *body, const char *entry,
             struct ptx_diag *diag, uint64_t *value);
 
+/* True while a test models the unit of exp2 and log2 as one that flushes denormals (fixtures.c). */
+extern bool ev_mufu_flushes;
+
 /* The most failure diagnostics one test group prints. */
 #define PTX_TEST_MAX_FAILURES 5
 

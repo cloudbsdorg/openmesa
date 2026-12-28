@@ -158,6 +158,15 @@ set_workgroup_size(struct ptx_nir_ctx *ctx)
       }
    }
 
+   /*
+    * CloudBSD fork: PTX flushes a denormal only where the instruction says
+    * .ftz (middle/ftz.c flushes by itself), so the shader preserves denormals
+    * at every width: NAK sets FTZ on f32 when the shader says nothing.
+    */
+   ctx->shader->info.float_controls_execution_mode = FLOAT_CONTROLS_DENORM_PRESERVE_FP16 |
+                                                     FLOAT_CONTROLS_DENORM_PRESERVE_FP32 |
+                                                     FLOAT_CONTROLS_DENORM_PRESERVE_FP64;
+
    ctx->shader->info.workgroup_size_variable = wg.kind != WG_EXACT;
    for (j = 0; j < 3; j++) {
       ctx->shader->info.workgroup_size[j] = wg.kind == WG_EXACT ? wg.size[j] : 0;

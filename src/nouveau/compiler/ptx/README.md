@@ -130,6 +130,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/ptx_test_util.h` | the counters and helpers every test program shares (and `ptx_test_util.c`) |
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
 | `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
+| `tests/nvptx_ftz_test.py` | the machine code of f32 instructions without `.ftz` carries no FTZ and no DNZ bit (NAK_DEBUG=print) |
 | `tests/nvptx_device_test.py` | the test of the instructions the device has no encoding for (trap on every SM below 7.0) |
 | `tests/ptx_live_test.c` | the test of the liveness of the registers (`middle/live.c`): hand-computed sets, the bound of the rounds, the dead registers for the fuzz |
 | `tests/ptx_slot_oracle_test.c` | the oracle of the frame memory: the enumeration of the programs and the main; the operations of a program are in `tests/ptx_slot_ops.c`, the byte model and the comparison with the analysis in `tests/ptx_slot_model.c`, what they share in `tests/ptx_slot_oracle.h` |
@@ -341,7 +342,13 @@ The builder turns the tree of a module into NIR.  The model:
   form of an `f32` source), and every other instruction that names `.ftz`, and
   the forms that would drop it (`.f64`, `.bf16`, the integers, `rcp.rn.approx`
   that names two forms), are refused rather than compiled with the flush
-  dropped;
+  dropped.  Without `.ftz` the denormals are kept: the shader states
+  `float_controls_execution_mode` as denormals preserved at 16, 32 and 64 bits
+  (middle/build.c), because NAK sets FTZ on every f32 instruction when the
+  shader says nothing; `tests/nvptx_ftz_test.py` reads the final instructions.
+  `ex2.approx` and `lg2.approx` without `.ftz` scale the range around the unit
+  of the hardware (a result or an input below 2^-126 goes through 2^(x/2) squared,
+  or 2^24 times the input less 24), so a denormal is not flushed by the unit;
 - the unordered comparisons of `setp` (`equ`, `neu`, `ltu`, `leu`, `gtu`,
   `geu`) are true when an operand is a NaN, and `num` and `nan` test the
   operands for one; they are forms of the floats, and an integer is refused;
