@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 REVYTECH, Inc.
+//
+// An end to end sample of the instruction gaps of the PTX builder: it must
+// compile for sm_120 through NAK.
+//
+
+.version 9.0
+.target sm_120
+.address_size 64
+
+.visible .entry gaps_bf16(.param .u64 p)
+{
+	.reg .b64 	%rd<4>;
+	.reg .b32 	%r<6>;
+	.reg .b16 	%h<5>;
+	.reg .f32 	%f<3>;
+
+	ld.param.u64 	%rd1, [p];
+	ld.global.u64 	%rd2, [%rd1];
+	ld.global.u32 	%r1, [%rd1+8];
+	cvt.rn.bf16.f64 	%h1, %rd2;
+	cvt.rn.bf16.f32 	%h2, %r1;
+	cvt.rn.bf16.s32 	%h3, %r1;
+	cvt.f32.bf16 	%f1, %h1;
+	cvt.f32.bf16 	%f2, %h2;
+	add.f32 	%f1, %f1, %f2;
+	st.global.b16 	[%rd1+12], %h3;
+	st.global.f32 	[%rd1+16], %f1;
+	ret;
+}

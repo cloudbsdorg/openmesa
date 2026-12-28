@@ -45,6 +45,7 @@ struct ptx_parser {
    bool has_ahead;
    bool failed; /* the lexer failed: no token comes any more */
    bool in_call; /* the instruction being read is a call: it takes lists */
+   bool in_tensor; /* it is a tensor instruction: an address takes coordinates */
    struct ptx_diag diag;
    /* The number of elements the lists of the module copied when they
     * grew.
@@ -139,11 +140,18 @@ ptx_parse_param_list(struct ptx_parser *p, struct ptx_decl **out,
 bool
 ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn);
 
+/*
+ * One value of an initializer: an integer, a float or a symbol.
+ */
+bool
+ptx_parse_init_value(struct ptx_parser *p, struct ptx_operand *op);
+
 bool
 ptx_is_perf_directive(const char *name);
 
 bool
-ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f);
+ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f,
+                          bool in_header);
 
 bool
 ptx_parse_func(struct ptx_parser *p);

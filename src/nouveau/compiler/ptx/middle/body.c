@@ -36,12 +36,19 @@ declare_regs(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       else
          name = ralloc_strdup(ctx->mem_ctx, decl->name);
 
-      var = nir_local_variable_create(ctx->impl, type, name);
+      /* the analysis of the kinds (constunit.c) declares registers that have no NIR variable */
+      var = ctx->light_regs ? NULL : nir_local_variable_create(ctx->impl, type, name);
 
       reg = ralloc(ctx->mem_ctx, struct ptx_nir_reg);
       reg->var = var;
       reg->ty = ty;
       reg->type = decl->type;
+      reg->space = PTX_NIR_NSPACES;
+      reg->space_conflict = false;
+      reg->forgotten = false;
+      reg->kval.kind = PTX_KIND_UNSET;
+      reg->kval.obj = NULL;
+      reg->unguarded_def = false;
       _mesa_hash_table_insert(ctx->regs, name, reg);
    }
 
@@ -84,11 +91,6 @@ declare_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
  * the list: they have been read already, and a statement that follows one
  * is the statement that follows the one before it.
  */
-struct ptx_nir_flat {
-   const struct ptx_stmt **stmts;
-   const struct ptx_nir_scope **scopes; /* the scope of each statement */
-   unsigned nstmts;
-};
 
 /* How many statements of the list the body holds, scopes included. */
 static unsigned
@@ -158,13 +160,16 @@ make_labels(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
       if (stmt->kind != PTX_STMT_LABEL)
          continue;
 
-      if (ptx_nir_find_label(ctx, stmt->u.label)) {
-         ptx_nir_fail(ctx, stmt->line, "the label %s is defined twice", stmt->u.label);
+      if (ptx_nir_find_label(ctx, stmt->u.label.name)) {
+         ptx_nir_fail(ctx, stmt->line, "the label %s is defined twice", stmt->u.label.name);
          return false;
       }
 
-      _mesa_hash_table_insert(ctx->labels, stmt->u.label,
+      _mesa_hash_table_insert(ctx->labels, stmt->u.label.name,
                               nir_block_create(ctx->impl));
+      if (stmt->u.label.targets)
+         _mesa_hash_table_insert(ctx->label_targets, stmt->u.label.name,
+                                 stmt->u.label.targets);
    }
 
    return true;
@@ -180,8 +185,9 @@ lower_body(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat)
       const struct ptx_stmt *stmt = flat->stmts[i];
 
       if (stmt->kind == PTX_STMT_LABEL) {
-         nir_block *label = ptx_nir_find_label(ctx, stmt->u.label);
+         nir_block *label = ptx_nir_find_label(ctx, stmt->u.label.name);
 
+         ptx_nir_enter_label(ctx, stmt->u.label.name, ctx->block != NULL);
          if (ctx->block) {
             /* The block that ends here falls into the label. */
             nir_goto(&ctx->b, label);
@@ -224,6 +230,26 @@ end_blocks(struct ptx_nir_ctx *ctx)
    }
 }
 
+/* The registers and the flat statements of a function, for the analysis of the kinds. */
+bool
+ptx_nir_declare_light(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
+                      const struct ptx_nir_layout *layout, struct ptx_nir_flat *flat)
+{
+   unsigned n = count_flat(func->stmts, func->nstmts);
+   bool ok;
+
+   ctx->light_regs = true;
+   ok = declare_body(ctx, func->stmts, func->nstmts);
+   ctx->light_regs = false;
+   if (!ok)
+      return false;
+
+   flat->stmts = ralloc_array(ctx->mem_ctx, const struct ptx_stmt *, n ? n : 1);
+   flat->scopes = ralloc_array(ctx->mem_ctx, const struct ptx_nir_scope *, n ? n : 1);
+   flat->nstmts = 0;
+   return flatten_body(ctx, func->stmts, func->nstmts, layout->scope, flat);
+}
+
 /*
  * The body of a function with the layout: its registers, its labels and its
  * statements, written at the cursor.  The function that a call inlines is
@@ -241,8 +267,11 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    ctx->scope = layout->scope;
    ctx->regs = _mesa_string_hash_table_create(ctx->mem_ctx);
    ctx->labels = _mesa_string_hash_table_create(ctx->mem_ctx);
+   ctx->label_targets = _mesa_string_hash_table_create(ctx->mem_ctx);
+   ctx->label_spaces = _mesa_string_hash_table_create(ctx->mem_ctx);
 
-   if (!declare_body(ctx, func->stmts, func->nstmts))
+   if (!declare_body(ctx, func->stmts, func->nstmts) ||
+       !ptx_nir_init_locals(ctx, func->stmts, func->nstmts))
       return false;
 
    n = count_flat(func->stmts, func->nstmts);
@@ -254,6 +283,14 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    if (ctx->failed)
       return false;
 
+   if (ctx->call_depth == 0)
+      ptx_nir_find_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts);
+   else
+      ptx_nir_install_kinds(ctx);
+   if (ctx->kunit_active && !ptx_nir_check_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts))
+      return false;
+
+   ptx_nir_live(ctx, &flat, NULL);
    return make_labels(ctx, &flat) && lower_body(ctx, &flat);
 }
 

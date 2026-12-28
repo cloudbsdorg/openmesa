@@ -75,6 +75,7 @@ struct ptx_nir_out {
    bool dynamic_shared;            /* the kernel has "extern .shared" arrays */
    unsigned dynamic_shared_offset; /* where they start (= shared_size) */
    unsigned dynamic_shared_align;  /* their alignment, 1 when there are none */
+   unsigned const_bytes;           /* the constant data (ptx_launch.h) */
 };
 
 struct nir_shader *
@@ -82,6 +83,15 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
               const struct ptx_nir_params *params, struct ptx_diag *diag);
 
 /* The ABI of the constant buffer of a launch is in ptx_launch.h. */
+
+/*
+ * Does the builder have a lowering of this opcode?  The answer is about
+ * the opcode, not about the form: a form of an opcode the builder lowers
+ * may still be refused (a state space a load does not name, a type the
+ * builder has no value for).
+ */
+bool
+ptx_nir_op_lowered(const char *opcode);
 
 /*
  * div.rn.f32 as NIR: the IEEE quotient of a and d (32-bit values), correctly
@@ -126,6 +136,31 @@ ptx_to_nak_nir(void *mem_ctx, const struct ptx_module *module,
                const char *entry,
                const struct nir_shader_compiler_options *options,
                struct ptx_nir_out *out, struct ptx_diag *diag);
+
+/*
+ * Link a module against our libdevice (a PTX module): the functions its
+ * calls reach, and the declarations they name, are copied into it, so the
+ * callgraph inlines them.
+ */
+bool
+ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
+                    const struct ptx_module *lib, struct ptx_diag *diag);
+
+/* The first device with the trap: NAK encodes BPT.TRAP from SM 7.0. */
+#define PTX_NIR_DEVICE_SM_TRAP 70
+
+/* The deepest chain of calls the link follows. */
+#define PTX_NIR_LINK_MAX_DEPTH 64
+
+/*
+ * The calls of a module that neither it nor the libdevice defines, in the
+ * order they are read.  *cut is set when a chain of calls was deeper than
+ * PTX_NIR_LINK_MAX_DEPTH: the list is then not complete.
+ */
+const char **
+ptx_nir_unresolved_calls(void *mem_ctx, const struct ptx_module *m,
+                         const struct ptx_module *lib, unsigned *count,
+                         bool *cut);
 
 #ifdef __cplusplus
 }

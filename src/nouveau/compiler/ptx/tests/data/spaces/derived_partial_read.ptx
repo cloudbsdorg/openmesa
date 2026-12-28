@@ -1,0 +1,24 @@
+// P2: a read of four bytes of a stored address, then the whole address.
+// The read must not change what the slot holds: the whole read is exact and
+// gives the address back, so the program builds and reads shared memory.
+.version 8.0
+.target sm_80
+.address_size 64
+.shared .align 8 .b8 sh[64];
+.visible .entry k(.param .u64 out, .param .u32 c)
+{
+.reg .pred %p<2>; .reg .b32 %r<8>; .reg .b64 %rd<8>;
+.local .align 8 .b8 sp[32];
+ld.param.u64 %rd1, [out];
+ld.param.u32 %r1, [c];
+mov.u64 %rd2, sh;
+cvta.shared.u64 %rd2, %rd2;
+mov.u64 %rd3, sp;
+st.local.b64 [%rd3], %rd2;
+add.u64 %rd4, %rd3, 0;
+ld.local.u32 %r6, [%rd4];
+ld.local.b64 %rd5, [%rd3];
+ld.u32 %r2, [%rd5+512];
+st.global.u32 [%rd1], %r2;
+ret;
+}

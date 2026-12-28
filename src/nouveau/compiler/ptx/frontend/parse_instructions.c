@@ -13,6 +13,43 @@
 static bool
 ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector);
 
+/*
+ * CloudBSD fork: the address of a tensor instruction names the tensor map and
+ * the coordinates: "[tensorMap, {c0, c1}]" (PTX ISA, cp.async.bulk.tensor).
+ * The coordinates, a register or a vector, are kept as the one element of the
+ * address; an address is not one of them.  The token is the comma.
+ */
+static bool
+ptx_parse_coordinates(struct ptx_parser *p, struct ptx_operand *op)
+{
+   static const char rule[] = "the coordinates of an address are a register "
+                              "or a vector";
+   struct ptx_operand *coords;
+   struct ptx_token start;
+   bool parsed;
+
+   if (!ptx_next(p))
+      return false;
+   start = p->tok;
+   /* An address is refused before it is read: it would recurse into this. */
+   if (ptx_is_punct(p, "["))
+      return ptx_error(p, &start, "%s", rule);
+   coords = rzalloc(p->ctx, struct ptx_operand);
+   if (!coords)
+      return ptx_oom(p);
+   /* An address in a vector of the coordinates takes no coordinates. */
+   p->in_tensor = false;
+   parsed = ptx_parse_operand(p, coords, false);
+   p->in_tensor = true;
+   if (!parsed)
+      return false;
+   if (coords->kind != PTX_OPERAND_REG && coords->kind != PTX_OPERAND_VECTOR)
+      return ptx_error(p, &start, "%s", rule);
+   op->elems = coords;
+   op->nelems = 1;
+   return true;
+}
+
 /* Read the address operand of an instruction. */
 static bool
 ptx_parse_address(struct ptx_parser *p, struct ptx_operand *op)
@@ -25,7 +62,7 @@ ptx_parse_address(struct ptx_parser *p, struct ptx_operand *op)
    if (p->tok.kind != PTX_TOKEN_IDENT)
       return ptx_error(p, &p->tok, "expected the base of an address");
 
-   base = ralloc(p->ctx, struct ptx_operand);
+   base = rzalloc(p->ctx, struct ptx_operand);
    if (!base)
       return ptx_oom(p);
    base->kind = p->tok.text[0] == '%' ? PTX_OPERAND_REG : PTX_OPERAND_SYMBOL;
@@ -67,6 +104,9 @@ ptx_parse_address(struct ptx_parser *p, struct ptx_operand *op)
       op->imm = op->offset;
       ptx_next(p);
    }
+
+   if (p->in_tensor && ptx_is_punct(p, ",") && !ptx_parse_coordinates(p, op))
+      return false;
 
    if (!ptx_is_punct(p, "]"))
       return ptx_error(p, &p->tok, "expected ']'");
@@ -230,7 +270,29 @@ ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
       op->name = ralloc_strdup(p->ctx, t->text);
       if (!op->name)
          return ptx_oom(p);
-      return ptx_next(p);
+      if (!ptx_next(p))
+         return false;
+      /*
+       * CloudBSD fork: "d|p", the pair of destinations of setp and of
+       * match.all: a register (or the sink) and the predicate it comes with.
+       */
+      if (!in_vector && (op->kind == PTX_OPERAND_REG ||
+                         op->kind == PTX_OPERAND_SINK) &&
+          ptx_is_punct(p, "|")) {
+         if (!ptx_next(p))
+            return false;
+         if (p->tok.kind == PTX_TOKEN_IDENT && ptx_is_sreg(p->tok.text))
+            return ptx_error(p, &p->tok, "expected a destination register "
+                             "after '|', not the special register %s",
+                             p->tok.text);
+         if (p->tok.kind != PTX_TOKEN_IDENT || p->tok.text[0] != '%')
+            return ptx_error(p, &p->tok, "expected a register after '|'");
+         op->name2 = ralloc_strdup(p->ctx, p->tok.text);
+         if (!op->name2)
+            return ptx_oom(p);
+         return ptx_next(p);
+      }
+      return true;
 
    case PTX_TOKEN_INT:
       if (!ptx_set_int_operand(p, op, t, false))
@@ -288,6 +350,29 @@ ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
    }
 }
 
+/*
+ * One value of an initializer: an integer, a float or a symbol.  A register
+ * or a special register is not an initializer value.
+ */
+bool
+ptx_parse_init_value(struct ptx_parser *p, struct ptx_operand *op)
+{
+   struct ptx_token at = p->tok;
+
+   if (!ptx_parse_operand(p, op, false))
+      return false;
+
+   switch (op->kind) {
+   case PTX_OPERAND_IMM_INT:
+   case PTX_OPERAND_IMM_FLOAT:
+   case PTX_OPERAND_SYMBOL:
+      return true;
+   default:
+      return ptx_error(p, &at, "an initializer takes an integer, a float or a "
+                        "symbol");
+   }
+}
+
 /* Read one instruction. */
 bool
 ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
@@ -315,6 +400,7 @@ ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
    if (!insn->opcode)
       return ptx_oom(p);
    p->in_call = !strcmp(insn->opcode, "call");
+   p->in_tensor = false;
    ptx_next(p);
 
    /* Time: O(n) Space: O(1) */
@@ -330,6 +416,7 @@ ptx_parse_insn(struct ptx_parser *p, struct ptx_insn *insn)
          ralloc_strdup(p->ctx, p->tok.text + 1);
       if (!insn->modifiers[insn->nmodifiers])
          return ptx_oom(p);
+      p->in_tensor |= !strcmp(insn->modifiers[insn->nmodifiers], "tensor");
       insn->nmodifiers++;
       if (!ptx_next(p))
          return false;

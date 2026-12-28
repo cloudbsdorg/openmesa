@@ -43,4 +43,6 @@ mod to_cssa;
 
 // CloudBSD fork: nouveau hardware-test modules removed; NVK runs on libnvrm.
 #[cfg(test)]
+mod generic_encode_tests;
+#[cfg(test)]
 mod nvdisasm_tests;

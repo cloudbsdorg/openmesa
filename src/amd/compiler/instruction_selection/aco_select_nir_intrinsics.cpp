@@ -2877,6 +2877,9 @@ translate_nir_scope(mesa_scope scope)
    case SCOPE_WORKGROUP: return scope_workgroup;
    case SCOPE_QUEUE_FAMILY: return scope_queuefamily;
    case SCOPE_DEVICE: return scope_device;
+   /* CloudBSD fork: only the PTX front end makes this scope; the widest one the
+    * hardware fences is the device. */
+   case SCOPE_CROSS_DEVICE: return scope_device;
    case SCOPE_SHADER_CALL: return scope_invocation;
    }
    UNREACHABLE("invalid scope");

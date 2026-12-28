@@ -1,0 +1,12 @@
+/* Copyright (c) 2026 REVYTECH, Inc.
+ * SPDX-License-Identifier: MIT
+ *
+ * A helper that takes a pointer to a shared, local or by-value object: ordinary C, and it
+ * has to read the memory the pointer points into (tests/nvptx_spaces_test.py).
+ */
+typedef unsigned long uintptr_t;
+#define K __attribute__((nvptx_kernel)) void
+#define NI __attribute__((noinline))
+__attribute__((address_space(3))) static float sh[256];
+struct P{float*out;const float*in;int n;};
+K k(float**ptrs,const float*in,int b,int i){ptrs[b][i]=in[i]*2.f;}

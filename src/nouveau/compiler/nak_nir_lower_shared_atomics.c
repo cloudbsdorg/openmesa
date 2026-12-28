@@ -55,6 +55,19 @@ lower_atomic_op(nir_builder *b, nir_intrinsic_instr *intr, nir_def *loaded)
       alu->fp_math_ctrl = nir_op_valid_fp_math_ctrl(alu->op, nir_fp_no_fast_math);
       break;
    }
+   case nir_atomic_op_inc_wrap:
+      /* CloudBSD fork: loaded >= data ? 0 : loaded + 1 (PTX atom.inc) */
+      to_store = nir_bcsel(b, nir_uge(b, loaded, data),
+                           nir_imm_zero(b, 1, loaded->bit_size),
+                           nir_iadd_imm(b, loaded, 1));
+      break;
+   case nir_atomic_op_dec_wrap:
+      /* CloudBSD fork: (loaded == 0 || loaded > data) ? data : loaded - 1
+       * (PTX atom.dec) */
+      to_store = nir_bcsel(b, nir_ior(b, nir_ieq_imm(b, loaded, 0),
+                                      nir_ult(b, data, loaded)),
+                           data, nir_iadd_imm(b, loaded, -1));
+      break;
    case nir_atomic_op_xchg: {
       // op(loaded, data) = data
       to_store = data;

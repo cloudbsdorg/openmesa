@@ -2140,6 +2140,8 @@ impl<'a> ShaderFromNir<'a> {
             nir_atomic_op_umin => AtomType::U(bit_size),
             nir_atomic_op_imax => AtomType::I(bit_size),
             nir_atomic_op_umax => AtomType::U(bit_size),
+            nir_atomic_op_inc_wrap => AtomType::U(bit_size),
+            nir_atomic_op_dec_wrap => AtomType::U(bit_size),
             nir_atomic_op_iand => AtomType::U(bit_size),
             nir_atomic_op_ior => AtomType::U(bit_size),
             nir_atomic_op_ixor => AtomType::U(bit_size),
@@ -2165,6 +2167,8 @@ impl<'a> ShaderFromNir<'a> {
             nir_atomic_op_umin => AtomOp::Min,
             nir_atomic_op_imax => AtomOp::Max,
             nir_atomic_op_umax => AtomOp::Max,
+            nir_atomic_op_inc_wrap => AtomOp::Inc,
+            nir_atomic_op_dec_wrap => AtomOp::Dec,
             nir_atomic_op_iand => AtomOp::And,
             nir_atomic_op_ior => AtomOp::Or,
             nir_atomic_op_ixor => AtomOp::Xor,
@@ -2241,6 +2245,71 @@ impl<'a> ShaderFromNir<'a> {
         // let sample = self.get_src(&srcs[2]);
         let comps = usize::from(dim.coord_comps());
         SSARef::try_from(&vec[0..comps]).unwrap().into()
+    }
+
+    /* The bar register intrinsics, in a function of their own: the match of
+     * parse_intrinsic is already the largest in the back end, and this keeps
+     * the three arms out of it. */
+    fn parse_bar_intrinsic(
+        &mut self,
+        b: &mut impl SSABuilder,
+        intrin: &nir_intrinsic_instr,
+    ) {
+        let srcs = intrin.srcs_as_slice();
+
+        match intrin.intrinsic {
+            nir_intrinsic_bar_break_nv => {
+                let src = self.get_src(&srcs[0]);
+                let bar_in = b.bmov_to_bar(src);
+                let cond = self.get_src(&srcs[1]);
+
+                let bar_out = b.alloc_ssa(RegFile::Bar);
+                b.push_op(OpBreak {
+                    bar_out: bar_out.into(),
+                    bar_in: bar_in.into(),
+                    cond,
+                });
+
+                self.set_dst(&intrin.def, b.bmov_to_gpr(bar_out.into()).into());
+            }
+            nir_intrinsic_bar_set_nv => {
+                let label = self.label_alloc.alloc();
+                let old = self.bar_label.insert(intrin.def.index, label);
+                assert!(old.is_none());
+
+                let bar_clear = b.alloc_ssa(RegFile::Bar);
+                b.push_op(OpBClear {
+                    dst: bar_clear.into(),
+                });
+
+                let bar_out = b.alloc_ssa(RegFile::Bar);
+                b.push_op(OpBSSy {
+                    bar_out: bar_out.into(),
+                    bar_in: bar_clear.into(),
+                    cond: SrcRef::True.into(),
+                    target: label,
+                });
+
+                self.set_dst(&intrin.def, b.bmov_to_gpr(bar_out.into()).into());
+            }
+            nir_intrinsic_bar_sync_nv => {
+                let src = self.get_src(&srcs[0]);
+
+                let bar = b.bmov_to_bar(src);
+                b.push_op(OpBSync {
+                    bar: bar.into(),
+                    cond: SrcRef::True.into(),
+                });
+
+                let bar_set_idx = &srcs[1].as_def().index;
+                if let Some(label) = self.bar_label.get(bar_set_idx) {
+                    b.push_op(OpNop {
+                        label: Some(*label),
+                    });
+                }
+            }
+            _ => unreachable!(),
+        }
     }
 
     fn parse_intrinsic(
@@ -2590,55 +2659,10 @@ impl<'a> ShaderFromNir<'a> {
                 });
                 self.set_dst(&intrin.def, dst.into());
             }
-            nir_intrinsic_bar_break_nv => {
-                let src = self.get_src(&srcs[0]);
-                let bar_in = b.bmov_to_bar(src);
-                let cond = self.get_src(&srcs[1]);
-
-                let bar_out = b.alloc_ssa(RegFile::Bar);
-                b.push_op(OpBreak {
-                    bar_out: bar_out.into(),
-                    bar_in: bar_in.into(),
-                    cond,
-                });
-
-                self.set_dst(&intrin.def, b.bmov_to_gpr(bar_out.into()).into());
-            }
-            nir_intrinsic_bar_set_nv => {
-                let label = self.label_alloc.alloc();
-                let old = self.bar_label.insert(intrin.def.index, label);
-                assert!(old.is_none());
-
-                let bar_clear = b.alloc_ssa(RegFile::Bar);
-                b.push_op(OpBClear {
-                    dst: bar_clear.into(),
-                });
-
-                let bar_out = b.alloc_ssa(RegFile::Bar);
-                b.push_op(OpBSSy {
-                    bar_out: bar_out.into(),
-                    bar_in: bar_clear.into(),
-                    cond: SrcRef::True.into(),
-                    target: label,
-                });
-
-                self.set_dst(&intrin.def, b.bmov_to_gpr(bar_out.into()).into());
-            }
-            nir_intrinsic_bar_sync_nv => {
-                let src = self.get_src(&srcs[0]);
-
-                let bar = b.bmov_to_bar(src);
-                b.push_op(OpBSync {
-                    bar: bar.into(),
-                    cond: SrcRef::True.into(),
-                });
-
-                let bar_set_idx = &srcs[1].as_def().index;
-                if let Some(label) = self.bar_label.get(bar_set_idx) {
-                    b.push_op(OpNop {
-                        label: Some(*label),
-                    });
-                }
+            nir_intrinsic_bar_break_nv
+            | nir_intrinsic_bar_set_nv
+            | nir_intrinsic_bar_sync_nv => {
+                self.parse_bar_intrinsic(b, intrin);
             }
             nir_intrinsic_bindless_image_atomic
             | nir_intrinsic_bindless_image_atomic_swap => {
@@ -3687,6 +3711,9 @@ impl<'a> ShaderFromNir<'a> {
                             }
                         }
                         SCOPE_QUEUE_FAMILY | SCOPE_DEVICE => MemScope::GPU,
+                        // CloudBSD fork: PTX .sys is the scope of the whole
+                        // system (MEMBAR.SYS), wider than the device.
+                        SCOPE_CROSS_DEVICE => MemScope::System,
                         _ => panic!("Unhandled memory scope"),
                     };
                     b.push_op(OpMemBar { scope: mem_scope });
@@ -4148,6 +4175,13 @@ impl<'a> ShaderFromNir<'a> {
                 }
 
                 self.set_dst(&intrin.def, dst);
+            }
+            nir_intrinsic_trap_nv => {
+                b.push_op(OpTrap {});
+            }
+            nir_intrinsic_nanosleep_nv => {
+                let time = self.get_src(&srcs[0]);
+                b.push_op(OpNanosleep { time: time });
             }
             _ => panic!(
                 "Unsupported intrinsic instruction: {}",

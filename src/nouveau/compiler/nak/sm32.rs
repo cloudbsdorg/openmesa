@@ -2552,6 +2552,9 @@ impl SM32Op for OpLd {
         // Missing:
         // 0x7c8 for indirect const load
         match self.access.space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(_) => {
                 e.set_opcode(0xc00, 0);
 
@@ -2561,6 +2564,9 @@ impl SM32Op for OpLd {
             }
             MemSpace::Local | MemSpace::Shared => {
                 let opc = match self.access.space {
+                    MemSpace::Generic => {
+                        panic!("a generic memory access needs SM50 or later")
+                    }
                     MemSpace::Local => 0x7a0,
                     MemSpace::Shared => 0x7a4,
                     _ => unreachable!(),
@@ -2635,6 +2641,9 @@ impl SM32Op for OpSt {
     fn encode(&self, e: &mut SM32Encoder<'_>) {
         assert_eq!(self.stride, OffsetStride::X1);
         match self.access.space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(_) => {
                 e.set_opcode(0xe00, 0);
 
@@ -2644,6 +2653,9 @@ impl SM32Op for OpSt {
             }
             MemSpace::Local | MemSpace::Shared => {
                 let opc = match self.access.space {
+                    MemSpace::Generic => {
+                        panic!("a generic memory access needs SM50 or later")
+                    }
                     MemSpace::Local => 0x7a8,
                     MemSpace::Shared => 0x7ac,
                     _ => unreachable!(),
@@ -2742,6 +2754,9 @@ impl SM32Op for OpAtom {
     fn encode(&self, e: &mut SM32Encoder<'_>) {
         assert_eq!(self.addr_stride, OffsetStride::X1);
         match self.mem_space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(addr_type) => {
                 if let AtomOp::CmpExch(cmp_src) = self.atom_op {
                     assert!(!self.dst.is_none());
@@ -2923,6 +2938,9 @@ impl SM32Op for OpCCtl {
 
     fn encode(&self, e: &mut SM32Encoder<'_>) {
         match self.mem_space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM50 or later")
+            }
             MemSpace::Global(addr_type) => {
                 e.set_opcode(0x7b0, 2);
 

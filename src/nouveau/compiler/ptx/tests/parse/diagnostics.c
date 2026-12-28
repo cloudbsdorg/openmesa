@@ -120,6 +120,46 @@ test_strings(void)
    ralloc_free(ctx);
 }
 
+/*
+ * A prototype's directive followed by another directive: the grammar is
+ * ambiguous and the parser reads one function with two directives, which is
+ * what the printer writes back.
+ */
+static void
+test_directive_run(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_module *m, *m2;
+   char *text = NULL;
+   size_t len = 0;
+   static const char source[] =
+      ".version 9.0\n.target sm_120\n.address_size 64\n"
+      ".visible .entry k() .maxnreg 4; .pragma \"x\";\n"
+      "{\n\tret;\n}\n";
+
+   m = parse_text(ctx, source, sizeof(source) - 1, &diag);
+   check(m != NULL, "a directive followed by a directive parses",
+         "%s at %u:%u", diag.msg, diag.line, diag.col);
+   if (!m) {
+      ralloc_free(ctx);
+      return;
+   }
+
+   check(m->nfuncs == 1 && m->funcs[0].maxnreg == 4 &&
+         m->funcs[0].pragma && !strcmp(m->funcs[0].pragma, "x"),
+         "both directives belong to the function", "%u functions", m->nfuncs);
+
+   print_to_string(m, &text, &len);
+   m2 = parse_text(ctx, text, len, &diag);
+   check(m2 && m2->nfuncs == 1 && m2->funcs[0].maxnreg == 4 &&
+         m2->funcs[0].pragma && !strcmp(m2->funcs[0].pragma, "x"),
+         "the two directives survive the round trip", "%s", text);
+
+   free(text);
+   ralloc_free(ctx);
+}
+
 /* A string that cannot be a token and a string that cannot be a label. */
 static void
 test_string_errors(void)
@@ -222,6 +262,7 @@ run_diagnostics(void)
    test_diag_contract();
    test_scope_printing();
    test_strings();
+   test_directive_run();
    test_string_errors();
    test_integer_extremes();
 }

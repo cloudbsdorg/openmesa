@@ -210,13 +210,53 @@ ptx_parse_perf_values(struct ptx_parser *p, unsigned *values, unsigned *count,
    return true;
 }
 
+/* The performance directives of a function. */
+enum perf_which {
+   PERF_MAXNTID,
+   PERF_REQNTID,
+   PERF_REQNCTAPERCLUSTER,
+   PERF_MINNCTAPERSM,
+   PERF_MAXNREG,
+   PERF_MAXCLUSTERRANK,
+   PERF_PRAGMA,
+};
+
+struct perf_directive {
+   const char *name;
+   enum perf_which which;
+};
+
+static const struct perf_directive perf_directives[] = {
+   { ".maxntid", PERF_MAXNTID },
+   { ".reqntid", PERF_REQNTID },
+   { ".reqnctapercluster", PERF_REQNCTAPERCLUSTER },
+   { ".minnctapersm", PERF_MINNCTAPERSM },
+   { ".maxnreg", PERF_MAXNREG },
+   { ".maxclusterrank", PERF_MAXCLUSTERRANK },
+   { ".pragma", PERF_PRAGMA },
+};
+
+#define PERF_N_DIRECTIVES (sizeof(perf_directives) / sizeof(perf_directives[0]))
+
+/* The directive of a name, or NULL when the name is not one. */
+static const struct perf_directive *
+perf_directive_of(const char *name)
+{
+   unsigned i;
+
+   for (i = 0; i < PERF_N_DIRECTIVES; i++) {
+      if (!strcmp(name, perf_directives[i].name))
+         return &perf_directives[i];
+   }
+
+   return NULL;
+}
+
 /* Is the name one of the performance directives of a function? */
 bool
 ptx_is_perf_directive(const char *name)
 {
-   return !strcmp(name, ".maxntid") || !strcmp(name, ".reqntid") ||
-          !strcmp(name, ".minnctapersm") || !strcmp(name, ".maxnreg") ||
-          !strcmp(name, ".pragma");
+   return perf_directive_of(name) != NULL;
 }
 
 /* Read the number of a performance directive that holds one. */
@@ -237,52 +277,120 @@ ptx_parse_perf_number(struct ptx_parser *p, unsigned *value,
 }
 
 /*
+ * The end of a performance directive: a semicolon always ends it.  Between
+ * the parameter list and the body the semicolon may be left out, as clang
+ * writes the directives: then another directive, .noreturn or the body's '{'
+ * follows.  Inside a body a missing semicolon is an error.
+ */
+static bool
+perf_directive_end(struct ptx_parser *p, bool in_header)
+{
+   if (ptx_is_punct(p, ";")) {
+      const struct ptx_token *nx;
+
+      if (!in_header)
+         return ptx_next(p);
+
+      /*
+       * In the header a ';' is the directive's when another directive,
+       * .noreturn or the body's '{' follows it, and the function's prototype
+       * terminator otherwise.  Only the first is consumed here.
+       *
+       * CloudBSD fork: the grammar is ambiguous here.  A directive and a
+       * prototype both end with ';', so ".func f() .maxnreg 4; .pragma "x";"
+       * can be one function with two directives or a prototype (with its
+       * directive) followed by a directive of the module.  The parser reads
+       * it as one function with two directives: the printer writes a
+       * function's directives one after the other and then the body or the
+       * ';', so its canonical form reads back the same.  A prototype
+       * without a directive has no such ambiguity: its ';' ends it, and a
+       * directive after it is the module's.
+       */
+      nx = ptx_peek(p);
+      if (nx && nx->kind == PTX_TOKEN_DOTWORD &&
+          (ptx_is_perf_directive(nx->text) || !strcmp(nx->text, ".noreturn")))
+         return ptx_next(p);
+      if (nx && nx->kind == PTX_TOKEN_PUNCT && !strcmp(nx->text, "{"))
+         return ptx_next(p);
+      return true;
+   }
+
+   if (!in_header)
+      return ptx_error(p, &p->tok, "expected ';'");
+
+   if (p->tok.kind == PTX_TOKEN_DOTWORD &&
+       (ptx_is_perf_directive(p->tok.text) ||
+        !strcmp(p->tok.text, ".noreturn")))
+      return true;
+
+   if (!ptx_is_punct(p, "{"))
+      return ptx_error(p, &p->tok, "expected ';', '{', a performance "
+                        "directive or .noreturn");
+
+   return true;
+}
+
+/* Read one performance directive, the token being its name. */
+static bool
+ptx_parse_perf_directive(struct ptx_parser *p, struct ptx_func *f)
+{
+   const struct perf_directive *d = perf_directive_of(p->tok.text);
+
+   if (!d)
+      return ptx_error(p, &p->tok, "%s is not a performance directive",
+                       p->tok.text);
+   if (!ptx_next(p))
+      return false;
+
+   switch (d->which) {
+   case PERF_MAXNTID:
+      return ptx_parse_perf_values(p, f->maxntid, &f->nmaxntid, d->name);
+   case PERF_REQNTID:
+      return ptx_parse_perf_values(p, f->reqntid, &f->nreqntid, d->name);
+   case PERF_REQNCTAPERCLUSTER:
+      return ptx_parse_perf_values(p, f->reqnctapercluster,
+                                   &f->nreqnctapercluster, d->name);
+   case PERF_MINNCTAPERSM:
+      return ptx_parse_perf_number(p, &f->minnctapersm, d->name);
+   case PERF_MAXNREG:
+      return ptx_parse_perf_number(p, &f->maxnreg, d->name);
+   case PERF_MAXCLUSTERRANK:
+      return ptx_parse_perf_number(p, &f->maxclusterrank, d->name);
+   case PERF_PRAGMA:
+      if (p->tok.kind != PTX_TOKEN_STRING)
+         return ptx_error(p, &p->tok, "expected a string");
+      f->pragma = ralloc_strdup(p->ctx, p->tok.text);
+      if (!f->pragma)
+         return ptx_oom(p);
+      return ptx_next(p);
+   }
+
+   /* Every name of the table has a case above; a new one without it lands here. */
+   return ptx_error(p, &p->tok, "the directive %s has no form", d->name);
+}
+
+/*
  * Read the performance directives of a function.  They belong to the
  * function and not to its statement list, wherever they stand: the PTX ISA
  * puts them between the parameter list and the body, and some producers put
  * them inside the body.
  */
 bool
-ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f)
+ptx_parse_perf_directives(struct ptx_parser *p, struct ptx_func *f,
+                          bool in_header)
 {
    /* Time: O(n) Space: O(1) */
    while (p->tok.kind == PTX_TOKEN_DOTWORD &&
           ptx_is_perf_directive(p->tok.text)) {
-      bool is_maxntid = !strcmp(p->tok.text, ".maxntid");
-      bool is_reqntid = !strcmp(p->tok.text, ".reqntid");
-      bool is_minnctapersm = !strcmp(p->tok.text, ".minnctapersm");
-      bool is_maxnreg = !strcmp(p->tok.text, ".maxnreg");
-      bool is_pragma = !strcmp(p->tok.text, ".pragma");
-
-      if (!ptx_next(p))
+      if (!ptx_parse_perf_directive(p, f))
          return false;
 
-      if (is_maxntid) {
-         if (!ptx_parse_perf_values(p, f->maxntid, &f->nmaxntid, ".maxntid"))
-            return false;
-      } else if (is_reqntid) {
-         if (!ptx_parse_perf_values(p, f->reqntid, &f->nreqntid, ".reqntid"))
-            return false;
-      } else if (is_minnctapersm) {
-         if (!ptx_parse_perf_number(p, &f->minnctapersm, ".minnctapersm"))
-            return false;
-      } else if (is_maxnreg) {
-         if (!ptx_parse_perf_number(p, &f->maxnreg, ".maxnreg"))
-            return false;
-      } else if (is_pragma) {
-         if (p->tok.kind != PTX_TOKEN_STRING)
-            return ptx_error(p, &p->tok, "expected a string");
-         f->pragma = ralloc_strdup(p->ctx, p->tok.text);
-         if (!f->pragma)
-            return ptx_oom(p);
-         if (!ptx_next(p))
-            return false;
-      }
-
-      /* The directives end with a semicolon. */
-      if (!ptx_is_punct(p, ";"))
-         return ptx_error(p, &p->tok, "expected ';'");
-      if (!ptx_next(p))
+      /*
+       * The directives may stand without a semicolon between the parameter
+       * list and the body, as clang writes them.  Inside a body they end
+       * with one, so a missing semicolon there is an error.
+       */
+      if (!perf_directive_end(p, in_header))
          return false;
    }
 

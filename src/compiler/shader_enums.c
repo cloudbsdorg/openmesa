@@ -505,6 +505,7 @@ gl_frag_result_name(gl_frag_result result)
    return NAME(result);
 }
 
+/* CPD-OFF -- the names of an enum are a table of the same shape as the others */
 const char *
 mesa_scope_name(mesa_scope scope)
 {
@@ -516,9 +517,11 @@ mesa_scope_name(mesa_scope scope)
       ENUM(SCOPE_WORKGROUP),
       ENUM(SCOPE_QUEUE_FAMILY),
       ENUM(SCOPE_DEVICE),
+      ENUM(SCOPE_CROSS_DEVICE),
    };
    return NAME(scope);
 }
+/* CPD-ON */
 
 int
 mesa_frag_result_get_color_index(gl_frag_result result)

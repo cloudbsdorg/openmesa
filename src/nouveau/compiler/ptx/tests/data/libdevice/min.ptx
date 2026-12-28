@@ -1,0 +1,20 @@
+//
+// The smallest libdevice of the tests: __nv_min, the integer minimum, as
+// lib/cuda-native/libdevice defines it (int/bits.inc).
+//
+.version 9.0
+.target sm_120
+.address_size 64
+.visible .func  (.param .b32 func_retval0) __nv_min(
+	.param .b32 __nv_min_param_0,
+	.param .b32 __nv_min_param_1
+)
+{
+	.reg .b32 %r<4>;
+
+	ld.param.b32 %r1, [__nv_min_param_0];
+	ld.param.b32 %r2, [__nv_min_param_1];
+	min.s32 %r3, %r1, %r2;
+	st.param.b32 [func_retval0], %r3;
+	ret;
+}

@@ -6,6 +6,7 @@
 libnvptx = static_library(
   'nvptx',
   files(
+    'frontend/ops.c',
     'frontend/parse_core.c',
     'frontend/parse_declarations.c',
     'frontend/parse_directives.c',
@@ -29,20 +30,50 @@ libnvptx = static_library(
 libnvptx_nir = static_library(
   'nvptx_nir',
   files(
+    'middle/abs.c',
     'middle/arith.c',
+    'middle/bf16.c',
     'middle/atomic.c',
     'middle/bitwise.c',
     'middle/body.c',
     'middle/build.c',
     'middle/call.c',
+    'middle/cluster.c',
+    'middle/constaddr.c',
+    'middle/constbytes.c',
+    'middle/constdata.c',
+    'middle/constmark.c',
+    'middle/constslot.c',
+    'middle/constframe.c',
+    'middle/count.c',
+    'middle/constunit.c',
+    'middle/copysign.c',
     'middle/callgraph.c',
     'middle/div.c',
+    'middle/dot.c',
     'middle/flow.c',
     'middle/layout.c',
+    'middle/link.c',
+    'middle/matrix.c',
+    'middle/mma.c',
+    'middle/float_arith.c',
+    'middle/ftz.c',
+    'middle/joins.c',
+    'middle/live.c',
+    'middle/special.c',
+    'middle/warp.c',
     'middle/lower.c',
+    'middle/match.c',
     'middle/mem.c',
+    'middle/memvec.c',
     'middle/operand.c',
+    'middle/nanosleep.c',
+    'middle/prmt.c',
+    'middle/selpbfe.c',
+    'middle/sqrt.c',
     'middle/sync.c',
+    'middle/vecmov.c',
+    'middle/video.c',
     'middle/util.c',
     'middle/workgroup.c',
   ),
@@ -60,12 +91,15 @@ nvptx_parse_test = executable(
   [
     files('tests/parse/diagnostics.c'),
     files('tests/parse/fixtures.c'),
+    files('tests/parse/forms.c'),
     files('tests/parse/hand.c'),
     files('tests/parse/limits.c'),
     files('tests/parse/lists.c'),
     files('tests/parse/ptx_parse_test.c'),
     files('tests/parse/roundtrip.c'),
     files('tests/parse/samples.c'),
+    files('tests/parse/modifiers.c'),
+    files('tests/parse/scope_util.c'),
     files('tests/parse/scopes.c'),
     files('tests/parse/tree.c'),
     ptx_test_util_sources,
@@ -95,12 +129,44 @@ nvptx_nir_test = executable(
 nvptx_features_test = executable(
   'ptx_features_test',
   [
+    files('tests/features/absval.c'),
+    files('tests/features/bf16.c'),
+    files('tests/features/bitfield.c'),
     files('tests/features/bits_div.c'),
+    files('tests/features/brx.c'),
+    files('tests/features/cluster.c'),
     files('tests/features/calls.c'),
+    files('tests/features/constdata.c'),
+    files('tests/features/copysign.c'),
+    files('tests/features/cvt.c'),
+    files('tests/features/wide.c'),
+    files('tests/features/counts.c'),
+    files('tests/features/dot.c'),
+    files('tests/features/fence.c'),
     files('tests/features/fixtures.c'),
+    files('tests/features/ftzforms.c'),
+    files('tests/features/joins.c'),
+    files('tests/features/spills.c'),
+    files('tests/features/sqrt.c'),
+    files('tests/features/localinit.c'),
     files('tests/features/fma.c'),
+    files('tests/features/half.c'),
+    files('tests/features/match.c'),
+    files('tests/features/matrix.c'),
+    files('tests/features/minmax.c'),
+    files('tests/features/mem.c'),
+    files('tests/features/nanosleep.c'),
+    files('tests/features/prototypes.c'),
     files('tests/features/ptx_features_test.c'),
+    files('tests/features/rcp.c'),
+    files('tests/features/select.c'),
     files('tests/features/sync.c'),
+    files('tests/features/trap.c'),
+    files('tests/features/unordered.c'),
+    files('tests/features/vecmem.c'),
+    files('tests/features/vecmov.c'),
+    files('tests/features/video.c'),
+    files('tests/features/vote.c'),
     ptx_test_util_sources,
   ],
   link_with : libnvptx_nir,
@@ -116,6 +182,33 @@ nvptx_layout_test = executable(
   include_directories : include_directories('.', 'tests'),
 )
 
+# CloudBSD fork: the oracle of the frame memory (Track #2433).  It drives the
+# slot functions of the NIR builder directly, without the parser.
+nvptx_slot_oracle_test = executable(
+  'ptx_slot_oracle_test',
+  [files('tests/ptx_slot_oracle_test.c', 'tests/ptx_slot_ops.c', 'tests/ptx_slot_model.c'),
+   ptx_test_util_sources],
+  link_with : libnvptx_nir,
+  dependencies : [idep_nir, idep_mesautil],
+  include_directories : include_directories('.', 'tests', 'middle'),
+)
+
+# CloudBSD fork: the liveness of the registers (middle/live.c): hand-computed
+# sets on small graphs, and the dead registers for the interpreter of the fuzz.
+nvptx_live_test = executable(
+  'ptx_live_test',
+  [files('tests/ptx_live_test.c'), ptx_test_util_sources],
+  link_with : libnvptx_nir,
+  dependencies : [idep_nir, idep_mesautil],
+  include_directories : include_directories('.', 'tests', 'middle'),
+)
+
+test(
+  'nvptx_live',
+  nvptx_live_test,
+  suite : ['nvptx'],
+)
+
 test(
   'nvptx_features',
   nvptx_features_test,
@@ -127,6 +220,14 @@ test(
   'nvptx_layout',
   nvptx_layout_test,
   suite : ['nvptx'],
+)
+
+test(
+  'nvptx_slot_oracle',
+  nvptx_slot_oracle_test,
+  suite : ['nvptx'],
+  # Every small program of the frame memory: the enumeration is deep.
+  timeout : 300,
 )
 
 test(
@@ -177,7 +278,8 @@ test(
 # CloudBSD fork: the PTX compiler of native CUDA, the helper libcuda starts.
 nvptx_compile = executable(
   'nvptx-compile',
-  [files('nvptx_compile.c'), ptx_chips_sources],
+  [files('nvptx_compile.c', 'output.c', 'report.c', 'targets.c'),
+   ptx_chips_sources],
   link_with : libnvptx_nir,
   dependencies : [idep_nak, idep_nir, idep_nvidia_headers, idep_mesautil],
   include_directories : [include_directories('.'), inc_src],
@@ -193,6 +295,85 @@ test(
     nvptx_compile,
     meson.current_source_dir() / 'tests' / 'data',
   ],
+  # About 800 builds of small modules, which take half a minute and more on a
+  # loaded host: more than the 30 seconds meson allows a test by default.
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_kinds',
+  prog_python,
+  args : [
+    files('tests/nvptx_kinds_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_spaces',
+  prog_python,
+  args : [
+    files('tests/nvptx_spaces_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_fuzz',
+  prog_python,
+  args : [
+    files('tests/nvptx_fuzz_test.py'),
+    nvptx_compile,
+    nvptx_live_test,
+  ],
+  timeout : 300,
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_files',
+  prog_python,
+  args : [
+    files('tests/nvptx_files_test.py'),
+    meson.current_source_dir(),
+  ],
+  suite : ['nvptx'],
+)
+
+# CloudBSD fork: no form of a float instruction stops the compiler (#2970).
+test(
+  'nvptx_forms',
+  prog_python,
+  args : [
+    files('tests/nvptx_forms_test.py'),
+    nvptx_compile,
+  ],
+  suite : ['nvptx'],
+  timeout : 300,
+)
+
+test(
+  'nvptx_link',
+  prog_python,
+  args : [
+    files('tests/nvptx_link_test.py'),
+    nvptx_compile,
+    meson.current_source_dir() / 'tests' / 'data',
+  ],
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_device',
+  prog_python,
+  args : [files('tests/nvptx_device_test.py'), nvptx_compile],
   suite : ['nvptx'],
 )
 

@@ -4,7 +4,8 @@
  */
 
 /*
- * parse/scopes.c: the parser test of libnvptx: unsized arrays, lookahead errors, scope modifiers and the scope depth.
+ * parse/scopes.c: the parser test of libnvptx: unsized arrays, lookahead
+ * errors, scopes that start with a digit and the scope depth.
  */
 
 #include "parse_test.h"
@@ -131,181 +132,46 @@ test_lookahead_errors(void)
 }
 
 /*
- * The modifiers that carry a scope.
- *
- * PTX 8.x and 9.x write a scope inside a modifier: "ld.global.L1::
- * no_allocate", "cp.async.bulk.shared::cluster" and "mma.sync.aligned.
- * kind::mxf4".  The scope belongs to the word it stands in, and the
- * modifier is kept whole.
+ * A scope that starts with a digit: the prefetch sizes of ld and cp.async
+ * ("L2::64B", "L2::128B", "L2::256B"; PTX ISA).
  */
 static void
-test_scope_modifiers(void)
+test_scope_digit(void)
 {
    static const char source[] =
-      ".version 9.0\n"
-      ".target sm_120\n"
-      ".address_size 64\n"
-      ".visible .entry k(\n"
-      ".param .u64 .ptr .align 1 p0,\n"
-      ".param .u64 .ptr .align 1 p1\n"
-      ")\n"
-      "{\n"
-      "\t.reg .b32 %r<4>;\n"
-      "\tld.global.L1::no_allocate.b32 %r1, [p0];\n"
-      "\tcp.async.bulk.shared::cluster.global [p0], [p1];\n"
-      "\tmma.sync.aligned.kind::mxf4.row.col.f32.b16 "
-      "{%r1, %r2}, {%r3, %r4};\n"
+      SCOPE_MODULE_HEAD
+      "\tld.global.L2::256B.v4.b32 {%r1, %r2, %r3, %r4}, [p0];\n"
       "\tret;\n"
       "}\n";
    void *ctx = ralloc_context(NULL);
-   struct ptx_diag diag;
-   struct ptx_module *m = parse_text(ctx, source, sizeof(source) - 1, &diag);
+   struct ptx_module *m =
+      parse_scope_module(ctx, source, sizeof(source) - 1,
+                         "the module with a scope that starts with a digit "
+                         "parses");
    const struct ptx_insn *insn;
    char *text = NULL;
    size_t len = 0;
 
    if (!m) {
-      check(false, "the module with the scoped modifiers parses",
-            "%s at %u:%u", diag.msg, diag.line, diag.col);
       ralloc_free(ctx);
       return;
    }
-   check(true, "the module with the scoped modifiers parses", "");
 
    insn = find_insn_nth(m, "ld", 0);
-   check(insn && insn->nmodifiers == 3 &&
-         !strcmp(insn->modifiers[0], "global") &&
-         !strcmp(insn->modifiers[1], "L1::no_allocate") &&
-         !strcmp(insn->modifiers[2], "b32"),
-         "ld.global.L1::no_allocate.b32 keeps the modifier whole",
-         "got %u modifiers", insn ? insn->nmodifiers : 0);
-
-   insn = find_insn_nth(m, "cp", 0);
    check(insn && insn->nmodifiers == 4 &&
-         !strcmp(insn->modifiers[0], "async") &&
-         !strcmp(insn->modifiers[1], "bulk") &&
-         !strcmp(insn->modifiers[2], "shared::cluster") &&
-         !strcmp(insn->modifiers[3], "global"),
-         "cp.async.bulk.shared::cluster.global keeps the modifier whole",
+         !strcmp(insn->modifiers[1], "L2::256B") &&
+         !strcmp(insn->modifiers[2], "v4"),
+         "ld.global.L2::256B.v4.b32 keeps the prefetch size whole",
          "got %u modifiers", insn ? insn->nmodifiers : 0);
 
-   insn = find_insn_nth(m, "mma", 0);
-   check(insn && insn->nmodifiers == 7 &&
-         !strcmp(insn->modifiers[2], "kind::mxf4"),
-         "mma.sync.aligned.kind::mxf4 keeps the modifier whole",
-         "got %u modifiers", insn ? insn->nmodifiers : 0);
-
-   /* The printer writes the scope back, and the text parses again. */
    print_to_string(m, &text, &len);
-   check(text && strstr(text, "ld.global.L1::no_allocate.b32") &&
-         strstr(text, "cp.async.bulk.shared::cluster.global") &&
-         strstr(text, "mma.sync.aligned.kind::mxf4"),
-         "the printer writes the scoped modifiers back", "got '%s'",
+   check(text && strstr(text, "ld.global.L2::256B.v4.b32"),
+         "the printer writes the prefetch size back", "got '%s'",
          text ? text : "");
    free(text);
-
-   check_round_trip("the round trip of the scoped modifiers", source,
-                    sizeof(source) - 1);
-
-   /*
-    * A scope that is not followed by an identifier is not a scope: the
-    * word ends there and the error names it.
-    */
-   check_refused("error: a scope with no identifier after it",
-                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
-                 "{\n\tld.global.L1:: b32 %r1, [%rd1];\n}\n",
-                 "a '::' in a modifier must be followed by an identifier",
-                 5, 14);
-
-   /*
-    * The scope of a cache modifier is an identifier: it starts with a
-    * letter or an underscore, and it may hold digits.  "L1::123" names a
-    * number and not a modifier.
-    */
-   check_refused("error: a cache modifier whose scope is a number",
-                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
-                 "{\n\tld.global.L1::123.b32 %r1, [%rd1];\n}\n",
-                 "a '::' in a modifier must be followed by an identifier",
-                 5, 14);
-
-   /*
-    * A "::" that follows no identifier of the word names no scope: there
-    * is nothing to qualify.
-    */
-   check_refused("error: a modifier whose scope names nothing",
-                 ".version 9.0\n.target sm_120\n.visible .entry k()\n"
-                 "{\n\tld.::foo.b32 %r1, [%rd1];\n}\n",
-                 "a '::' in a modifier must follow an identifier", 5, 5);
-
+   check_round_trip("the round trip of a scope that starts with a digit",
+                    source, sizeof(source) - 1);
    ralloc_free(ctx);
-}
-
-/*
- * The header of a generated module: the version, the target and the
- * address size.  Every generated module starts with it, so that the tests
- * do not repeat it.
- */
-size_t
-module_header(char *text, size_t size)
-{
-   return (size_t)snprintf(text, size,
-                           ".version 9.0\n.target sm_120\n.address_size 64\n");
-}
-
-/*
- * A generated module: the header, then the body that the kind names.
- *
- * The count is the number of scopes, of functions, of declarations or of
- * parameters that the module holds.
- */
-char *
-module_generated(enum module_kind kind, unsigned count, size_t *used_out)
-{
-   size_t size = 1024 + (size_t)count * 40;
-   char *text = malloc(size);
-   size_t used = 0;
-   unsigned i;
-
-   if (!text)
-      return NULL;
-
-   used = module_header(text, size);
-
-   switch (kind) {
-   case MODULE_SCOPES:
-      used += (size_t)snprintf(text + used, size - used,
-                               ".visible .entry k()\n{\n");
-      for (i = 0; i < count; i++)
-         used += (size_t)snprintf(text + used, size - used, "{\n");
-      used += (size_t)snprintf(text + used, size - used, "\tret;\n");
-      for (i = 0; i < count; i++)
-         used += (size_t)snprintf(text + used, size - used, "}\n");
-      used += (size_t)snprintf(text + used, size - used, "}\n");
-      break;
-
-   case MODULE_FUNCTIONS:
-      for (i = 0; i < count; i++)
-         used += (size_t)snprintf(text + used, size - used,
-                                  ".visible .entry f%u()\n{\n}\n", i);
-      break;
-
-   case MODULE_DECLS:
-      for (i = 0; i < count; i++)
-         used += (size_t)snprintf(text + used, size - used, ".global .b8 g%u;\n",
-                                  i);
-      break;
-
-   case MODULE_PARAMS:
-      used += (size_t)snprintf(text + used, size - used, ".visible .entry k(\n");
-      for (i = 0; i < count; i++)
-         used += (size_t)snprintf(text + used, size - used, ".param .u64 p%u%s",
-                                  i, i + 1 == count ? "\n" : ",\n");
-      used += (size_t)snprintf(text + used, size - used, ")\n{\n\tret;\n}\n");
-      break;
-   }
-
-   *used_out = used;
-   return text;
 }
 
 /*
@@ -378,6 +244,6 @@ run_scopes(void)
 {
    test_unsized_array();
    test_lookahead_errors();
-   test_scope_modifiers();
+   test_scope_digit();
    test_scope_depth();
 }

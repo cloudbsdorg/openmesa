@@ -78,6 +78,26 @@ ptx_nir_ty_of_ptx_type(enum ptx_type type, struct ptx_nir_ty *ty)
       ty->bits = 64;
       ty->is_signed = true;
       break;
+   case PTX_TYPE_F16:
+      ty->bits = 16;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
+   case PTX_TYPE_F16X2:
+      ty->bits = 32;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
+   case PTX_TYPE_BF16:
+      ty->bits = 16;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
+   case PTX_TYPE_BF16X2:
+      ty->bits = 32;
+      ty->is_float = true;
+      ty->is_signed = true;
+      break;
    case PTX_TYPE_F32:
       ty->bits = 32;
       ty->is_float = true;
@@ -128,8 +148,20 @@ ptx_nir_glsl_type_of_access(const struct ptx_nir_ty *ty)
    case 8:
       return glsl_uint8_t_type();
    case 16:
+      /*
+       * A .f16 register holds a half; a .bf16 register holds the bits of one
+       * (NIR's bf2f and f2bf read and write uint16 bits).
+       */
+      if (ty->type == PTX_TYPE_F16)
+         return glsl_float16_t_type();
       return glsl_uint16_t_type();
    case 32:
+      /*
+       * A packed half register holds two halves as one 32-bit pattern; the
+       * packed multiply unpacks it, so the variable holds the bits.
+       */
+      if (ty->type == PTX_TYPE_F16X2 || ty->type == PTX_TYPE_BF16X2)
+         return glsl_uint_type();
       if (ty->is_float)
          return glsl_float_type();
       return ty->is_signed ? glsl_int_type() : glsl_uint_type();
@@ -142,25 +174,25 @@ ptx_nir_glsl_type_of_access(const struct ptx_nir_ty *ty)
    }
 }
 
-/* The state space a modifier names ("param", "global", "shared", "local"). */
+/* The state space a modifier names ("param", "global", "shared", ...). */
 bool
 ptx_nir_space_of_modifier(const char *mod, enum ptx_nir_space *space)
 {
-   if (!strcmp(mod, "param")) {
-      *space = PTX_NIR_PARAM;
-      return true;
-   }
-   if (!strcmp(mod, "global")) {
-      *space = PTX_NIR_GLOBAL;
-      return true;
-   }
-   if (!strcmp(mod, "shared")) {
-      *space = PTX_NIR_SHARED;
-      return true;
-   }
-   if (!strcmp(mod, "local")) {
-      *space = PTX_NIR_LOCAL;
-      return true;
+   static const struct {
+      const char *name;
+      enum ptx_nir_space space;
+   } names[] = {
+      { "param", PTX_NIR_PARAM },   { "global", PTX_NIR_GLOBAL },
+      { "shared", PTX_NIR_SHARED }, { "local", PTX_NIR_LOCAL },
+      { "const", PTX_NIR_CONST },
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(names); i++) {
+      if (!strcmp(mod, names[i].name)) {
+         *space = names[i].space;
+         return true;
+      }
    }
 
    return false;
@@ -178,6 +210,79 @@ ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod)
    }
 
    return false;
+}
+
+bool
+ptx_nir_refuse_ftz(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   /* The instructions of the ISA that have a .ftz form (the float operations). */
+   static const char *const ftz_opcodes[] = {
+      "add", "sub", "mul", "mad", "fma", "div", "rcp", "sqrt", "rsqrt", "abs",
+      "neg", "min", "max", "setp", "set", "cvt", "ex2", "lg2", "sin", "cos",
+      "tanh",
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(ftz_opcodes); i++) {
+      if (!strcmp(insn->opcode, ftz_opcodes[i]))
+         return true;
+   }
+
+   if (ptx_nir_has_modifier(insn, "ftz")) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s has no .ftz form: it "
+                            "does not flush denormals; drop .ftz",
+                   insn->opcode);
+      return false;
+   }
+
+   return true;
+}
+
+bool
+ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const struct ptx_operand *dst = &insn->operands[0];
+
+   if (dst->name2 && !strcmp(dst->name, dst->name2)) {
+      ptx_nir_fail(ctx, insn->line, "the pair %s|%s names one register twice: "
+                            "the two destinations are two registers",
+                   dst->name, dst->name2);
+      return false;
+   }
+
+   return true;
+}
+
+/*
+ * Does the module target an architecture that has the feature?  The PTX ISA
+ * names the first target of each feature ("requires sm_90 or higher"); the
+ * module has it when every .target it names is at least that (the parser
+ * refuses a module that names none).
+ */
+bool
+ptx_nir_require_sm(struct ptx_nir_ctx *ctx, unsigned line, unsigned min_sm,
+                   const char *what)
+{
+   const struct ptx_module *m = ctx->module;
+   unsigned i;
+
+   /* The parser refuses a module with no .target; if one got here it fails. */
+   if (!m->ntargets) {
+      ptx_nir_fail(ctx, line, "%s needs a target of sm_%u or higher, and the "
+                            "module has none", what, min_sm);
+      return false;
+   }
+
+   for (i = 0; i < m->ntargets; i++) {
+      if (m->targets[i].sm < min_sm) {
+         ptx_nir_fail(ctx, line, "%s needs a target of sm_%u or higher, and "
+                               "the module targets %s", what, min_sm,
+                      m->targets[i].name);
+         return false;
+      }
+   }
+
+   return true;
 }
 
 /* The type of an instruction: the modifier that names it. */

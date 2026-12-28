@@ -46,6 +46,20 @@ extern "C" {
 #define PTX_CBUF_PARAMS 0x20
 #define PTX_CBUF_MAX_PARAM_BYTES 32764
 
+/*
+ * Constant buffer PTX_CBUF_CONST_INDEX of a launch holds the constant data of
+ * the module: the values of its initialized .const and .global objects, at
+ * the offsets the objects were given.  The compiler reports the bytes
+ * (nvptx-compile: const_bytes, and NVPTXIMG 2); the launch binds them as the
+ * constant buffer.  A launch that does not bind them runs a kernel whose
+ * tables read as whatever the buffer holds, so a launch must refuse an image
+ * that carries constant data when it cannot bind it.  The buffer is at most
+ * PTX_CBUF_CONST_MAX_BYTES, the reach of the 16-bit offset of a constant
+ * buffer read.
+ */
+#define PTX_CBUF_CONST_INDEX 1
+#define PTX_CBUF_CONST_MAX_BYTES 65536
+
 struct ptx_decl;
 
 /* Where one parameter of a kernel lives in the parameter bytes. */

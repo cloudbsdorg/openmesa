@@ -12,6 +12,7 @@
 #define PTX_NIR_PRIVATE_H
 
 #include "ptx_nir.h"
+#include "ptx_nir_kinds.h"
 
 #include "nir_builder.h"
 #include "util/hash_table.h"
@@ -28,6 +29,7 @@ enum ptx_nir_space {
    PTX_NIR_GLOBAL,
    PTX_NIR_SHARED,
    PTX_NIR_LOCAL,
+   PTX_NIR_CONST,
    PTX_NIR_NSPACES,
 };
 
@@ -60,6 +62,41 @@ struct ptx_nir_reg {
    nir_variable *var;
    struct ptx_nir_ty ty;
    enum ptx_type type; /* the type the declaration named */
+
+   /*
+    * CloudBSD fork: the state space the value in the register names, when the
+    * builder knows it (a cvta, an address plus an offset, a pointer loaded
+    * from the kernel's parameters), or PTX_NIR_NSPACES when it does not.
+    * Every ordinary write clears it; only the instructions that keep an
+    * address set it.
+    */
+   enum ptx_nir_space space;
+
+   /* The ways into a label gave the register two spaces: it has none. */
+   bool space_conflict;
+
+   /* The index of the register in the bit sets of the liveness (live.c). */
+   unsigned live_index;
+
+   /*
+    * A label the register is not live at forgot it (joins.c): nothing is
+    * known of its space, and an instruction that reads it before a write is
+    * refused.  The space and the conflict it had are kept for a label that
+    * only a jump back reaches, which takes the state of the code above it: a
+    * register that is live again there takes what it had before.  A write
+    * clears all of it.
+    */
+   bool forgotten;
+   enum ptx_nir_space carry_space;
+   bool carry_conflict;
+
+   /*
+    * The kind of the register for the whole function (ptx_nir_kinds.h,
+    * constmark.c): from all its definitions, and whether one of them is not
+    * under a guard.
+    */
+   struct ptx_nir_kval kval;
+   bool unguarded_def;
 };
 
 /* One object of the module: a shared or a local array. */
@@ -67,6 +104,27 @@ struct ptx_nir_symbol {
    uint64_t offset;
    uint64_t size;  /* the bytes the object takes */
    bool is_param;  /* a .param object of a call: it lives in local memory */
+   enum ptx_nir_space space; /* the state space the object lives in */
+};
+
+/*
+ * CloudBSD fork: a pointer spilled to the local memory.  The builder
+ * remembers the space of the value stored at an address of the local memory,
+ * so that a pointer loaded back keeps the space it names.
+ */
+struct ptx_nir_spill {
+   const void *base; /* the variable or object the address is based on */
+   uint64_t offset;
+   unsigned bytes;   /* the width of the value stored */
+   enum ptx_nir_space space; /* the space the value names, or NSPACES */
+   bool conflict;    /* the ways into the code gave it two spaces (joins.c) */
+};
+
+/* A copy of the map of the spilled values at a point of the control flow. */
+struct ptx_nir_spill_set {
+   struct ptx_nir_spill *v;
+   unsigned n;
+   bool set; /* a way has been recorded */
 };
 
 /*
@@ -106,6 +164,12 @@ struct ptx_nir_ctx {
    const char *only_entry;
    struct ptx_diag diag;
    bool failed;
+   /* A slot of a local object of the function holds the address of constant data (constmark.c). */
+   bool kinded_slot;
+   bool kunit_active;       /* the unit uses a table, a parameter, a shared or a local address (constunit.c) */
+   bool light_regs;         /* declare registers without NIR variables (the analysis) */
+   struct ptx_nir_kunit *kunit;
+   unsigned escape_line; /* the line of the first use of a local object's address as a value, or 0 */
 
    /* The arenas, one per state space. */
    struct ptx_nir_arena arenas[PTX_NIR_NSPACES];
@@ -148,6 +212,15 @@ struct ptx_nir_ctx {
    /* The labels of the function: the name of a label to its block. */
    struct hash_table *labels;
 
+   /* The .branchtargets of a label: the name to its target list. */
+   struct hash_table *label_targets;
+
+   /* The spaces of the registers at the labels (joins.c). */
+   struct hash_table *label_spaces;
+
+   /* The live registers at the labels of the function: the label to its block (live.c). */
+   struct hash_table *live;
+
    /* The block the builder writes into, or NULL after a jump. */
    nir_block *block;
 
@@ -172,12 +245,41 @@ struct ptx_nir_ctx {
    unsigned ndyn;
    unsigned dyn_align;
    struct ptx_nir_out *out;
+
+   /*
+    * CloudBSD fork: the pointers spilled to the local memory, so that a
+    * generic address loaded back from the stack keeps its state space.
+    */
+   struct ptx_nir_spill *spills;
+   unsigned nspills;
+
+   /* Counts the changes of the map above, to see that a guarded instruction made none. */
+   unsigned spill_gen;
+
+   /* The map of the spilled values at the rets of an inlined function. */
+   struct ptx_nir_spill_set ret_spills;
+
+   /*
+    * CloudBSD fork: the constant data of the module: the values of the
+    * initialized .const and .global objects, in the order of their rooms in
+    * the const arena.  The bytes of the arena that no object covers (the
+    * padding of an alignment) are zero.  constdata.c fills them.
+    */
+   uint8_t *const_data;
+   uint64_t const_cap;
 };
 
 /*
  * The operands of a call: the return values, the function and the arguments
  * ("call.uni (retval0), f, (param0, param1);").
  */
+/* The statements of a function without its blocks, with the scope of each (body.c). */
+struct ptx_nir_flat {
+   const struct ptx_stmt **stmts;
+   const struct ptx_nir_scope **scopes; /* the scope of each statement */
+   unsigned nstmts;
+};
+
 struct ptx_nir_call {
    const struct ptx_operand *rets; /* a list, or NULL */
    const struct ptx_operand *args; /* a list, or NULL */
@@ -200,6 +302,7 @@ struct ptx_nir_op {
    bool swap;
    bool is_mad;
    bool has_hi;
+   bool models_ftz; /* the float form flushes the denormals itself */
 };
 
 /* How a kernel names its work group size. */
@@ -218,181 +321,30 @@ struct ptx_nir_wg {
 /* The most functions that are inlined into one another. */
 #define PTX_NIR_MAX_CALL_DEPTH 64
 
-extern const char *const ptx_nir_space_names[PTX_NIR_NSPACES];
+/* How the builder lowers an opcode: by a lowering of its own, by the end of
+ * a function, or by the arithmetic table. */
+enum ptx_nir_lowering_kind {
+   PTX_NIR_LOWERING_INSN,
+   PTX_NIR_LOWERING_RET,
+   PTX_NIR_LOWERING_ARITH,
+};
 
-void
-ptx_nir_fail(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...);
+/* The lowering of one opcode. */
+struct ptx_nir_lowering {
+   enum ptx_nir_lowering_kind kind;
+   bool (*insn)(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+   const struct ptx_nir_op *arith;
+};
 
+/*
+ * The lowering of an opcode, or false when the builder has none.  This is
+ * the one place that knows which opcode the builder lowers and how: the
+ * build and the dry run both ask it.
+ */
 bool
-ptx_nir_ty_of_ptx_type(enum ptx_type type, struct ptx_nir_ty *ty);
+ptx_nir_find_lowering(const char *opcode, struct ptx_nir_lowering *out);
 
-bool
-ptx_nir_ty_of_modifier(const char *mod, struct ptx_nir_ty *ty);
-
-const struct glsl_type *
-ptx_nir_glsl_type_of_access(const struct ptx_nir_ty *ty);
-
-bool
-ptx_nir_space_of_modifier(const char *mod, enum ptx_nir_space *space);
-
-bool
-ptx_nir_has_modifier(const struct ptx_insn *insn, const char *mod);
-
-bool
-ptx_nir_ty_of_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                   struct ptx_nir_ty *ty);
-
-void *
-ptx_nir_hash_find(struct hash_table *ht, const char *key);
-
-struct ptx_nir_reg *
-ptx_nir_find_reg(struct ptx_nir_ctx *ctx, const char *name);
-
-struct ptx_nir_scope *
-ptx_nir_scope_create(struct ptx_nir_ctx *ctx, struct ptx_nir_scope *parent);
-
-struct ptx_nir_symbol *
-ptx_nir_scope_find(const struct ptx_nir_scope *scope, const char *name);
-
-void
-ptx_nir_remember_decl(struct ptx_nir_ctx *ctx, const char *name, unsigned line);
-
-unsigned
-ptx_nir_declared_line(struct ptx_nir_ctx *ctx, const char *name);
-
-bool
-ptx_nir_symbol_offset(struct ptx_nir_ctx *ctx, const char *name, uint64_t *offset);
-
-nir_def *
-ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
-                      const struct ptx_nir_ty *ty, const struct ptx_insn *insn);
-
-nir_def *
-ptx_nir_address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
-                      const struct ptx_insn *insn);
-
-nir_deref_instr *
-ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
-                         nir_def *addr, const struct ptx_nir_ty *ty);
-
-bool
-ptx_nir_reg_ty(struct ptx_nir_ctx *ctx, const char *name, struct ptx_nir_ty *ty,
-               unsigned line);
-
-bool
-ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
-                     unsigned line);
-
-nir_def *
-ptx_nir_widen(struct ptx_nir_ctx *ctx, nir_def *value, const struct ptx_nir_ty *ty,
-              unsigned bits);
-
-bool
-ptx_nir_check_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                   unsigned noperands, bool has_dest);
-
-bool
-ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                         bool allow_sat);
-
-bool
-ptx_nir_lower_mov(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-const struct ptx_nir_op *
-ptx_nir_arith_of_name(const char *name);
-
-const struct ptx_nir_op *
-ptx_nir_op_of_name(const struct ptx_nir_op *ops, unsigned nops, const char *name);
-
-bool
-ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                    const struct ptx_nir_op *op);
-
-bool
-ptx_nir_lower_bitwise(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-const struct ptx_nir_symbol *
-ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base);
-
-bool
-ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_kernel_workgroup(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
-                         struct ptx_nir_wg *wg);
-
-void
-ptx_nir_emit_barrier(struct ptx_nir_ctx *ctx, mesa_scope exec, mesa_scope mem,
-                     nir_memory_semantics semantics, nir_variable_mode modes);
-
-bool
-ptx_nir_scope_of_modifier(const char *mod, mesa_scope *scope, bool *is_sys);
-
-bool
-ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-nir_block *
-ptx_nir_new_block(struct ptx_nir_ctx *ctx);
-
-nir_block *
-ptx_nir_find_label(struct ptx_nir_ctx *ctx, const char *name);
-
-bool
-ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
-                            const struct ptx_nir_layout *layout);
-
-bool
-ptx_nir_lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout);
-
-bool
-ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
-
-bool
-ptx_nir_decl_geometry(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
-                      unsigned line, const char *what, uint64_t *size,
-                      unsigned *align);
-
-bool
-ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsigned line,
-                    struct ptx_nir_scope *scope);
-
-bool
-ptx_nir_layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
-                    unsigned nstmts, struct ptx_nir_scope *scope);
-
-bool
-ptx_nir_layout_params(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout);
-
-bool
-ptx_nir_check_room(struct ptx_nir_ctx *ctx, const struct ptx_func *owner,
-                   unsigned line);
-
-int
-ptx_nir_find_func(struct ptx_nir_ctx *ctx, const char *name);
-
-bool
-ptx_nir_parse_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                   struct ptx_nir_call *call);
-
-bool
-ptx_nir_layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module);
+#include "ptx_nir_helpers.h"
+#include "ptx_nir_joins.h"
 
 #endif

@@ -180,12 +180,11 @@ static const struct err_case err_cases[] = {
    { "bra $L1, $L1;", "the instruction bra takes 1 operand, not 2" },
    { "mov.u32 %tid.x, %r1;", "the first operand of the instruction mov is not a register" },
    { "add.s32 5, %r2, %r3;", "the first operand of the instruction add is not a register" },
-   { "ld.u32 %r1, [%rd1];", "the instruction ld does not name the state space it reads" },
-   { "st.u32 [%rd1], %r1;", "the instruction st does not name the state space it writes" },
    { "ld.global.u32 %r1, %rd1;", "the instruction ld does not read an address" },
    { "st.global.u32 %rd1, %r1;", "the instruction st does not write an address" },
    { "setp.lo.f32 %p1, %f1, %f2;", "the comparison lo does not exist for floats" },
-   { "setp.equ.f32 %p1, %f1, %f2;", "the comparison equ is not supported yet" },
+   { "setp.equ.s32 %p1, %r1, %r2;", "the comparison equ is for floats only: an integer has no NaN" },
+   { "setp.nan.u32 %p1, %r1, %r2;", "the comparison nan is for floats only: an integer has no NaN" },
 };
 
 /* Operations and modifiers the builder cannot honour are refused. */

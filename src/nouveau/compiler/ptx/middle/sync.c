@@ -4,11 +4,11 @@
  */
 
 /*
- * middle/sync.c: the NIR builder of libnvptx (CloudBSD fork): bar, fence and
- * the warp shuffle.
+ * middle/sync.c: the NIR builder of libnvptx (CloudBSD fork): bar, membar and
+ * fence (the warp instructions are in warp.c).
  */
 
-#include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /*
  * CloudBSD fork: synchronization and shuffles.
@@ -62,6 +62,10 @@ ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    bool sync = false;
    unsigned i;
+
+   /* CloudBSD fork: the cluster of one block (cluster.c). */
+   if (ptx_nir_has_modifier(insn, "cluster"))
+      return ptx_nir_lower_barrier_cluster(ctx, insn);
 
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];
@@ -136,13 +140,73 @@ ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    return true;
 }
 
-/* membar.{cta,gl,sys} and fence.{sc,acq_rel}.{cta,gpu,sys}: a memory fence. */
+/* What the modifiers of a fence name so far. */
+struct fence_form {
+   mesa_scope scope;
+   nir_memory_semantics semantics;
+   bool have_sem, have_scope;
+};
+
+/* A semantic of fence: .sc and .acq_rel, or one side only. */
+static bool
+is_fence_semantic(const char *m)
+{
+   return !strcmp(m, "sc") || !strcmp(m, "acq_rel") || !strcmp(m, "acquire") ||
+          !strcmp(m, "release");
+}
+
+/* One modifier of a fence or a membar into the form; false and a diagnostic. */
+static bool
+fence_modifier(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+               const char *m, struct fence_form *f)
+{
+   bool membar = !strcmp(insn->opcode, "membar"), is_sys;
+
+   if (!membar && is_fence_semantic(m)) {
+      if (f->have_sem) {
+         ptx_nir_fail(ctx, insn->line, "the instruction %s names more than "
+                               "one semantic: write one of .sc, .acq_rel, "
+                               ".acquire and .release", insn->opcode);
+         return false;
+      }
+      f->have_sem = true;
+      /* CloudBSD fork: a one-sided fence orders one side only. */
+      if (!strcmp(m, "acquire"))
+         f->semantics = NIR_MEMORY_ACQUIRE;
+      else if (!strcmp(m, "release"))
+         f->semantics = NIR_MEMORY_RELEASE;
+      return true;
+   }
+
+   if (ptx_nir_scope_of_modifier(m, &f->scope, &is_sys)) {
+      if (f->have_scope) {
+         ptx_nir_fail(ctx, insn->line, "the instruction %s names more than "
+                               "one scope: write one of .cta, .gpu and .sys",
+                      insn->opcode);
+         return false;
+      }
+      /*
+       * CloudBSD fork: .sys is the scope of the whole system, which NIR
+       * calls the cross-device scope; NAK makes it MEMBAR.SYS.  A fence
+       * at the scope of the device would be weaker than the one asked for.
+       */
+      if (is_sys)
+         f->scope = SCOPE_CROSS_DEVICE;
+      f->have_scope = true;
+      return true;
+   }
+
+   ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction %s is not "
+                         "supported yet", m, insn->opcode);
+   return false;
+}
+
+/* membar.{cta,gl,sys} and fence.{sc,acq_rel,acquire,release}.{cta,gpu,sys}. */
 bool
 ptx_nir_lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    bool membar = !strcmp(insn->opcode, "membar");
-   mesa_scope scope = SCOPE_NONE;
-   bool have_sem = membar, have_scope = false, is_sys;
+   struct fence_form f = { SCOPE_NONE, NIR_MEMORY_ACQ_REL, membar, false };
    unsigned i;
 
    if (insn->noperands != 0) {
@@ -152,30 +216,16 @@ ptx_nir_lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    }
 
    for (i = 0; i < insn->nmodifiers; i++) {
-      const char *m = insn->modifiers[i];
-
-      if (!membar && (!strcmp(m, "sc") || !strcmp(m, "acq_rel"))) {
-         have_sem = true;
-      } else if (ptx_nir_scope_of_modifier(m, &scope, &is_sys)) {
-         if (is_sys) {
-            ptx_nir_fail(ctx, insn->line, "the scope .sys of %s is not supported: "
-                                  "NIR has no system scope, and a fence at "
-                                  "the scope of the device would be weaker "
-                                  "than the one asked for", insn->opcode);
-            return false;
-         }
-         have_scope = true;
-      } else {
-         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction %s is not "
-                               "supported yet", m, insn->opcode);
+      if (!fence_modifier(ctx, insn, insn->modifiers[i], &f))
          return false;
-      }
    }
 
-   if (!have_sem || !have_scope) {
-      ptx_nir_fail(ctx, insn->line, "the instruction %s needs %s a scope (.cta, "
-                            ".gpu%s)", insn->opcode,
-                   membar ? "" : "a semantic (.sc or .acq_rel) and", membar ? ".gl" : "");
+   if (!f.have_sem || !f.have_scope) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s needs %s a scope (%s "
+                            "or .sys)", insn->opcode,
+                   membar ? "" : "a semantic (.sc, .acq_rel, .acquire or "
+                                 ".release) and",
+                   membar ? ".cta, .gl" : ".cta, .gpu");
       return false;
    }
 
@@ -184,104 +234,7 @@ ptx_nir_lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
     * NAK makes both the one MEMBAR of the scope (OpMemBar has no other
     * form), which is the fence the hardware gives for membar and fence.sc.
     */
-   ptx_nir_emit_barrier(ctx, SCOPE_NONE, scope, NIR_MEMORY_ACQ_REL,
+   ptx_nir_emit_barrier(ctx, SCOPE_NONE, f.scope, f.semantics,
                         PTX_NIR_SYNC_MODES);
    return true;
-}
-
-/* The lane of the thread in its warp. */
-static nir_def *
-lane_id(struct ptx_nir_ctx *ctx)
-{
-   return nir_load_subgroup_invocation(&ctx->b);
-}
-
-/*
- * shfl.sync.{up,down,bfly,idx}.b32 d, a, b, c, membermask: d is the value of
- * a in another lane of the warp.  The ISA: c holds the clamp in bits 0 to 4
- * and the segment mask in bits 8 to 12; maxLane = (lane & segmask) | (clamp &
- * ~segmask) and minLane = lane & segmask; the source lane j is lane + b
- * (down), lane - b (up), lane ^ b (bfly) or (b & ~segmask) | minLane (idx),
- * and the source is used when it is in range (j <= maxLane, or j >= minLane
- * for up), otherwise the lane keeps its own value.  The member mask is
- * assumed to name the threads that run the instruction.
- */
-bool
-ptx_nir_lower_shfl(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
-{
-   static const char *const modes[] = { "up", "down", "bfly", "idx" };
-   struct ptx_nir_ty ty32 = { 32, false, false };
-   nir_builder *bld = &ctx->b;
-   nir_def *a, *delta, *c, *lane, *clamp, *seg, *maxl, *minl, *j, *ok;
-   unsigned mode = ARRAY_SIZE(modes), i, k;
-   bool sync = false, have_b32 = false;
-
-   for (i = 0; i < insn->nmodifiers; i++) {
-      const char *m = insn->modifiers[i];
-
-      if (!strcmp(m, "sync")) {
-         sync = true;
-         continue;
-      }
-      if (!strcmp(m, "b32")) {
-         have_b32 = true;
-         continue;
-      }
-      for (k = 0; k < ARRAY_SIZE(modes); k++) {
-         if (!strcmp(m, modes[k]) && mode == ARRAY_SIZE(modes))
-            mode = k;
-      }
-      if (mode == ARRAY_SIZE(modes) || strcmp(m, modes[mode])) {
-         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction shfl is "
-                               "not supported", m);
-         return false;
-      }
-   }
-
-   if (!sync || !have_b32 || mode == ARRAY_SIZE(modes)) {
-      ptx_nir_fail(ctx, insn->line, "the instruction shfl needs .sync and a mode "
-                            "(.up, .down, .bfly or .idx) and the type .b32");
-      return false;
-   }
-
-   if (!ptx_nir_check_form(ctx, insn, 5, true))
-      return false;
-
-   a = ptx_nir_operand_value(ctx, &insn->operands[1], &ty32, insn);
-   delta = ptx_nir_operand_value(ctx, &insn->operands[2], &ty32, insn);
-   c = ptx_nir_operand_value(ctx, &insn->operands[3], &ty32, insn);
-   /* The member mask is read and not used. */
-   if (!a || !delta || !c ||
-       !ptx_nir_operand_value(ctx, &insn->operands[4], &ty32, insn))
-      return false;
-
-   lane = lane_id(ctx);
-   clamp = nir_iand_imm(bld, c, 31);
-   seg = nir_iand_imm(bld, nir_ushr_imm(bld, c, 8), 31);
-   maxl = nir_ior(bld, nir_iand(bld, lane, seg),
-                  nir_iand(bld, clamp, nir_inot(bld, seg)));
-   minl = nir_iand(bld, lane, seg);
-
-   switch (mode) {
-   case 0: /* up */
-      j = nir_isub(bld, lane, nir_umin(bld, delta, nir_imm_int(bld, 32)));
-      ok = nir_ige(bld, j, minl);
-      break;
-   case 1: /* down */
-      j = nir_iadd(bld, lane, nir_umin(bld, delta, nir_imm_int(bld, 32)));
-      ok = nir_uge(bld, maxl, j);
-      break;
-   case 2: /* bfly */
-      j = nir_ixor(bld, lane, delta);
-      ok = nir_uge(bld, maxl, j);
-      break;
-   default: /* idx */
-      j = nir_ior(bld, nir_iand(bld, delta, nir_inot(bld, seg)), minl);
-      ok = nir_uge(bld, maxl, j);
-      break;
-   }
-
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name,
-                               nir_shuffle(bld, a, nir_bcsel(bld, ok, j, lane)),
-                               insn->line);
 }

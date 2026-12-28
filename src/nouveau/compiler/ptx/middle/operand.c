@@ -4,101 +4,11 @@
  */
 
 /*
- * middle/operand.c: the NIR builder of libnvptx (CloudBSD fork): special
- * registers, operands and the registers of a function.
+ * middle/operand.c: the NIR builder of libnvptx (CloudBSD fork): operands and
+ * the registers of a function (the special registers are in special.c).
  */
 
-#include "ptx_nir_private.h"
-
-/* A special register: its name, the system value it reads, its components. */
-struct ptx_nir_sreg {
-   const char *name;
-   nir_def *(*load)(nir_builder *b);
-   unsigned ncomp;
-};
-
-static nir_def *
-load_tid(nir_builder *b)
-{
-   return nir_load_local_invocation_id(b);
-}
-
-static nir_def *
-load_ctaid(nir_builder *b)
-{
-   return nir_load_workgroup_id(b);
-}
-
-static nir_def *
-load_ntid(nir_builder *b)
-{
-   return nir_load_workgroup_size(b);
-}
-
-static nir_def *
-load_nctaid(nir_builder *b)
-{
-   return nir_load_num_workgroups(b);
-}
-
-/*
- * The special registers of PTX and the system values of NIR:
- *
- *   %tid      the index of the invocation in its work group
- *   %ctaid    the index of the work group in the grid
- *   %ntid     the number of invocations in a work group
- *   %nctaid   the number of work groups in the grid
- *
- * The system values have three components.  %tid has a fourth one in PTX,
- * which the ISA calls unused and always zero: the builder gives it the
- * value zero.  A component beyond what a register has is refused.
- */
-static const struct ptx_nir_sreg ptx_nir_sregs[] = {
-   { "tid", load_tid, 4 },
-   { "ctaid", load_ctaid, 3 },
-   { "ntid", load_ntid, 3 },
-   { "nctaid", load_nctaid, 3 },
-};
-
-/* The value of a special register ("%tid.x", "%ctaid.y", ...). */
-static nir_def *
-sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line)
-{
-   const char *base = name + 1;
-   const char *dot = strchr(base, '.');
-   size_t len = dot ? (size_t)(dot - base) : strlen(base);
-   const struct ptx_nir_sreg *sreg = NULL;
-   unsigned comp = 0;
-   unsigned i;
-
-   for (i = 0; i < ARRAY_SIZE(ptx_nir_sregs); i++) {
-      if (strlen(ptx_nir_sregs[i].name) == len &&
-          !strncmp(base, ptx_nir_sregs[i].name, len))
-         sreg = &ptx_nir_sregs[i];
-   }
-
-   if (!sreg) {
-      ptx_nir_fail(ctx, line, "the special register %s is not supported yet", name);
-      return NULL;
-   }
-
-   if (dot) {
-      static const char comps[] = "xyzw";
-      const char *c = dot[1] ? strchr(comps, dot[1]) : NULL;
-
-      /* One letter after the dot, and it names a component of the register. */
-      if (!c || dot[2] || (unsigned)(c - comps) >= sreg->ncomp) {
-         ptx_nir_fail(ctx, line, "the special register %s does not exist", name);
-         return NULL;
-      }
-      comp = c - comps;
-   }
-
-   if (comp == 3)
-      return nir_imm_int(&ctx->b, 0);
-
-   return nir_channel(&ctx->b, sreg->load(&ctx->b), comp);
-}
+#include "ptx_nir_insns.h"
 
 /*
  * Can a register of the declared type hold a value of the type of an
@@ -111,33 +21,80 @@ sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line)
 static bool
 reg_holds_ty(const struct ptx_nir_reg *reg, const struct ptx_nir_ty *ty)
 {
-   if (reg->ty.bits != ty->bits)
-      return false;
-
    /*
     * An instruction of an untyped bit type (mov.b32, and.b32) moves the bits
     * of a register of any type of that width: mov.b32 %r1, %f1 is the way
-    * PTX reads the bits of a float.
+    * PTX reads the bits of a float.  The rule of the kinds of the values is
+    * the one of the results (ptx_nir_reg_takes_result, in ptx_nir_insns.h).
     */
-   switch (ty->type) {
-   case PTX_TYPE_B8:
-   case PTX_TYPE_B16:
-   case PTX_TYPE_B32:
-   case PTX_TYPE_B64:
-      return true;
-   default:
-      break;
+   return reg->ty.bits == ty->bits && ptx_nir_reg_takes_result(reg, ty);
+}
+
+/* The destination register of an instruction, or NULL with a diagnostic. */
+struct ptx_nir_reg *
+ptx_nir_dest_reg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, insn->operands[0].name);
+
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the destination %s is not declared: declare "
+                            "it with .reg", insn->operands[0].name);
+      return NULL;
+   }
+   return reg;
+}
+
+/*
+ * Is a register a 32-bit integer register: 32 bits wide, not a predicate and
+ * not a float?  The video instructions and the ballot/reduction destinations
+ * take one.
+ */
+bool
+ptx_nir_reg_is_int32(const struct ptx_nir_reg *reg)
+{
+   return reg->ty.bits == 32 && reg->type != PTX_TYPE_PRED &&
+          !reg->ty.is_float;
+}
+
+/*
+ * The value of a predicate operand: a .pred register, which the builder keeps
+ * as a 32-bit value of 0 or 1, with the ISA's '!' (a negated predicate)
+ * applied.  The instruction is named in a diagnostic.
+ */
+nir_def *
+ptx_nir_predicate_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
+                        const struct ptx_insn *insn)
+{
+   struct ptx_nir_reg *reg;
+   nir_def *p;
+
+   if (op->kind != PTX_OPERAND_REG) {
+      ptx_nir_fail(ctx, insn->line, "the predicate of %s is not a register",
+                   insn->opcode);
+      return NULL;
    }
 
-   switch (reg->type) {
-   case PTX_TYPE_B8:
-   case PTX_TYPE_B16:
-   case PTX_TYPE_B32:
-   case PTX_TYPE_B64:
-      return true;
-   default:
-      return reg->ty.is_float == ty->is_float;
+   reg = ptx_nir_find_reg(ctx, op->name);
+   if (!reg) {
+      ptx_nir_fail(ctx, insn->line, "the register %s is not declared", op->name);
+      return NULL;
    }
+
+   /*
+    * A predicate is a .pred register: any other register would be read as a
+    * value and its width would not be the width of a predicate.
+    */
+   if (reg->type != PTX_TYPE_PRED) {
+      ptx_nir_fail(ctx, insn->line, "the operand %s of %s is a %s: %s takes a "
+                            ".pred register", op->name, insn->opcode,
+                   ptx_type_name(reg->type), insn->opcode);
+      return NULL;
+   }
+
+   p = nir_load_var(&ctx->b, reg->var);
+   if (op->neg)
+      return nir_ieq(&ctx->b, p, nir_imm_int(&ctx->b, 0));
+   return nir_ine(&ctx->b, p, nir_imm_int(&ctx->b, 0));
 }
 
 /* The value of an operand. */
@@ -150,6 +107,13 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
    switch (op->kind) {
    case PTX_OPERAND_REG: {
       struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, op->name);
+
+      if (op->name2) {
+         ptx_nir_fail(ctx, line, "the pair %s|%s is for the destination of an "
+                               "instruction, not a source", op->name,
+                      op->name2);
+         return NULL;
+      }
 
       if (!reg) {
          ptx_nir_fail(ctx, line, "the register %s is not declared", op->name);
@@ -174,7 +138,7 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
    }
 
    case PTX_OPERAND_SREG:
-      return sreg_value(ctx, op->name, line);
+      return ptx_nir_sreg_value(ctx, op->name, line);
 
    case PTX_OPERAND_IMM_INT:
       return nir_imm_intN_t(&ctx->b, op->imm_bits, ty->bits);
@@ -231,8 +195,9 @@ ptx_nir_address_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
                       const struct ptx_insn *insn)
 {
    struct ptx_nir_ty ty = { 64, false, false, PTX_TYPE_B64 };
-   nir_def *base = ptx_nir_operand_value(ctx, op->base, &ty, insn);
+   nir_def *base;
 
+   base = ptx_nir_operand_value(ctx, op->base, &ty, insn);
    if (!base)
       return NULL;
 
@@ -265,10 +230,15 @@ build_deref_var64(struct ptx_nir_ctx *ctx, nir_variable *var)
    return deref;
 }
 
-/* The dereference of an address in a state space. */
+/*
+ * The dereference of an address in a state space, as a vector of ncomp
+ * elements of the type (ncomp 1 is the scalar).  CloudBSD fork: the ld and
+ * st of .v2 and .v4 make one access of the whole vector.
+ */
 nir_deref_instr *
-ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
-                         nir_def *addr, const struct ptx_nir_ty *ty)
+ptx_nir_deref_of_address_vec(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                             nir_def *addr, const struct ptx_nir_ty *ty,
+                             unsigned ncomp)
 {
    struct ptx_nir_arena *arena = &ctx->arenas[space];
    const struct glsl_type *type = ptx_nir_glsl_type_of_access(ty);
@@ -278,8 +248,19 @@ ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
    /* An address is 64 bits wide already: the index keeps all of it. */
    addr = nir_u2uN(&ctx->b, addr, 64);
 
+   if (ncomp > 1)
+      type = glsl_vector_type(glsl_get_base_type(type), ncomp);
+
    elem = nir_build_deref_array(&ctx->b, base, addr);
    return nir_build_deref_cast(&ctx->b, &elem->def, arena->mode, type, 0);
+}
+
+/* The dereference of an address in a state space. */
+nir_deref_instr *
+ptx_nir_deref_of_address(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
+                         nir_def *addr, const struct ptx_nir_ty *ty)
+{
+   return ptx_nir_deref_of_address_vec(ctx, space, addr, ty, 1);
 }
 
 /* The type of the register of a name. */
@@ -310,8 +291,88 @@ ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
       return false;
    }
 
+   /*
+    * CloudBSD fork: a value takes the width of its register here, for every
+    * instruction: a narrower one is zero-extended (an instruction that
+    * extends by sign does it before it stores), a wider one does not fit and
+    * is refused instead of stopping the builder.
+    */
+   if (value->bit_size == 1)
+      value = nir_b2iN(&ctx->b, value, reg->ty.bits);
+   if (value->bit_size > reg->ty.bits) {
+      ptx_nir_fail(ctx, line, "a result of %u bits does not fit the register "
+                            "%s of %u bits", value->bit_size, name, reg->ty.bits);
+      return false;
+   }
+   if (value->bit_size < reg->ty.bits)
+      value = nir_u2uN(&ctx->b, value, reg->ty.bits);
+
    nir_store_var(&ctx->b, reg->var, value, 1);
+
+   /*
+    * CloudBSD fork: an ordinary write makes the value's state space unknown,
+    * and an address based on this register no longer names the memory the
+    * pointers spilled through it were stored in.  The instructions that keep
+    * an address (cvta, mov, add, sub, a load) set the space again after this.
+    */
+   reg->space = PTX_NIR_NSPACES;
+   reg->space_conflict = false;
+   reg->forgotten = false;
+   ptx_nir_spill_forget(ctx, reg->var);
    return true;
+}
+
+/*
+ * The object of a name, or NULL: the alias of a call's parameter first, then
+ * the scope of the statement being built.
+ */
+const struct ptx_nir_symbol *
+ptx_nir_find_symbol(struct ptx_nir_ctx *ctx, const char *name)
+{
+   const struct ptx_nir_symbol *sym;
+
+   sym = ctx->aliases ? ptx_nir_hash_find(ctx->aliases, name) : NULL;
+   if (!sym)
+      sym = ptx_nir_scope_find(ctx->scope ? ctx->scope : ctx->symbols, name);
+
+   return sym;
+}
+
+/*
+ * CloudBSD fork: the state space an operand names, when the builder knows it.
+ * A register keeps the space of the address it holds; an object of the module
+ * lives in the space it was declared in.
+ */
+enum ptx_nir_space
+ptx_nir_operand_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *op)
+{
+   if (!op)
+      return PTX_NIR_NSPACES;
+
+   if (op->kind == PTX_OPERAND_REG) {
+      struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, op->name);
+
+      return reg ? reg->space : PTX_NIR_NSPACES;
+   }
+
+   if (op->kind == PTX_OPERAND_SYMBOL) {
+      const struct ptx_nir_symbol *sym = ptx_nir_find_symbol(ctx, op->name);
+
+      return sym ? sym->space : PTX_NIR_NSPACES;
+   }
+
+   return PTX_NIR_NSPACES;
+}
+
+/* Give a register the state space of the address it now holds. */
+void
+ptx_nir_set_reg_space(struct ptx_nir_ctx *ctx, const char *name,
+                      enum ptx_nir_space space)
+{
+   struct ptx_nir_reg *reg = ptx_nir_find_reg(ctx, name);
+
+   if (reg)
+      reg->space = space;
 }
 
 /* Widen a value to the given width. */
@@ -339,6 +400,19 @@ ptx_nir_check_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    "the instruction %s takes %u operand%s, not %u",
                    insn->opcode, noperands, noperands == 1 ? "" : "s",
                    insn->noperands);
+      return false;
+   }
+
+   /*
+    * CloudBSD fork: "d|p" is a pair of destinations; only setp and match
+    * have one here.
+    */
+   if (insn->noperands && insn->operands[0].name2 &&
+       strcmp(insn->opcode, "setp") && strcmp(insn->opcode, "match")) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s has one destination: "
+                            "the pair %s|%s is not a form of it",
+                   insn->opcode, insn->operands[0].name,
+                   insn->operands[0].name2);
       return false;
    }
 

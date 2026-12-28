@@ -1,6 +1,6 @@
 # libnvptx: the PTX front end of native CUDA
 
-CloudBSD fork of Mesa (Track #2426).  This directory is ours; nothing here
+CloudBSD fork of Mesa.  This directory is ours; nothing here
 comes from upstream Mesa.
 
 ## What it is
@@ -8,10 +8,10 @@ comes from upstream Mesa.
 `libnvptx` reads a PTX module into a syntax tree.  It is the first part of
 our native CUDA pipeline.
 
-The NIR and the NAK side are later slices of #2426.  Slice 1 is the
-parser: it reads a module, reports the first error with its line and
-column, and prints the tree back as canonical PTX text.  Slice 2, this one,
-is the NIR builder: it turns the tree into NIR.
+The work comes in slices.  Slice 1 is the parser: it reads a module, reports
+the first error with its line and column, and prints the tree back as
+canonical PTX text.  Slice 2, this one, is the NIR builder: it turns the tree
+into NIR.  Slice 3 is NAK and the tool nvptx-compile (see "Slice 3" below).
 
 ```
 CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
@@ -23,11 +23,16 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | Path | What it is |
 |---|---|
 | `ptx.h` | the syntax tree, the parser, the printer and the layout functions (the API of slice 1) |
+| `ptx_ops.h` | the instruction forms a module uses (included by `ptx.h`) |
 | `ptx_nir.h` | the NIR builder: ptx_to_nir, ptx_to_nir_ex, ptx_nir_lower, ptx_to_nak_nir |
 | `ptx_launch.h` | the ABI of the constant buffer of a launch (installed for libcuda) |
 | `nvptx_compile.c` | the tool nvptx-compile: PTX in, NAK code or JSON out |
+| `output.c`, `output.h` | the kernels the tool compiled and how it writes them: the NVPTXIMG image and the JSON |
+| `targets.c`, `targets.h` | what the device must have for a module: the PTX target, and an encoding for each instruction |
+| `report.c`, `report.h` | the reports of the tool: the JSON string and the dry run |
 | `nvptx-compile.1` | the man page of the tool |
 | `nvptx-compile.schema.json` | the JSON Schema of `nvptx-compile --json` |
+| `nvptx-compile.dry.schema.json` | the JSON Schema of `nvptx-compile --dry --json` |
 | `meson.build` | the libraries libnvptx and libnvptx_nir, the tool and the tests |
 | `frontend/ptx_lex.c` | the lexer: ptx_lex_init and ptx_lex_next |
 | `frontend/lex_chars.c` | the lexer: errors, character classes, comments and white space |
@@ -45,19 +50,54 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `frontend/ptx_parse_private.h` | what the files of the parser share |
 | `frontend/ptx_print.c` | the printer: a module back to canonical PTX text |
 | `frontend/ptx_layout.c` | sizes, alignments and the layout of the parameters |
+| `frontend/ops.c` | the instruction forms a module uses (the dry run) |
 | `middle/build.c` | the NIR builder: ptx_to_nir and the design of the builder (read first) |
-| `middle/ptx_nir_private.h` | what the files of the builder share |
+| `middle/ptx_nir_private.h` | the types the files of the builder share |
+| `middle/ptx_nir_insns.h` | the lowerings of the instructions the files of the builder call |
+| `middle/ptx_nir_joins.h` | the slot map of the joins (`joins.c`) |
+| `middle/ptx_nir_kinds.h` | the kind of an address (`constmark.c`, `constaddr.c`) |
+| `middle/ptx_nir_helpers.h` | the functions the files of the builder share (included by `ptx_nir_private.h`) |
 | `middle/util.c` | errors, the types of values, scopes and symbols |
 | `middle/operand.c` | special registers, operands, registers and the form checks |
-| `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem) |
+| `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem), neg and rcp |
+| `middle/float_arith.c` | the float forms of the arithmetic: min and max, div of f32, the fused forms, mul of f16x2 |
+| `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
+| `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
+| `middle/abs.c` | abs |
+| `middle/constmark.c` | the kind of a register or an operand, the join of two kinds, the frame object of a direct slot |
+| `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
+| `middle/constbytes.c` | the bytes of a frame: what an access of another width, or at another offset, may have done to a slot that holds an address, and what a load of them may read |
+| `middle/count.c` | the counts of the bits of a value: clz, popc and bfind |
+| `middle/sqrt.c` | sqrt, the square root of the ISA |
+| `middle/copysign.c` | copysign, the sign of one float on the value of another |
+| `middle/prmt.c` | prmt, the permutation of the bytes of two registers |
+| `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
+| `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
+| `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
 | `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
+| `middle/selpbfe.c` | selp and bfe |
+| `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
 | `middle/mem.c` | ld and st |
+| `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
-| `middle/sync.c` | bar, membar, fence and shfl |
+| `middle/nanosleep.c` | nanosleep |
+| `middle/sync.c` | bar, membar and fence |
+| `middle/warp.c` | shfl, vote and redux |
+| `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
 | `middle/atomic.c` | atom and red |
+| `middle/match.c` | match.any.sync and match.all.sync |
+| `middle/matrix.c` | ldmatrix |
+| `middle/mma.c` | mma.sync, as the cooperative-matrix operation of NAK |
+| `middle/dot.c` | dp4a |
+| `middle/video.c` | the SIMD video instructions vsub4 and vset4 |
+| `middle/special.c` | the special registers (%tid, %ctaid, %ntid, %nctaid and the rest) |
 | `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |
 | `middle/body.c` | the body of a function: declarations, labels and statements |
 | `middle/call.c` | the inlining of a call |
+| `middle/joins.c` | the state space of an address at the joins of the control flow |
+| `middle/live.c` | the registers that are live at the labels of a function: blocks, the graph of the jumps, the sets of the reads and the sure writes, the solution backwards |
+| `middle/constdata.c` | the initializers: constant data of `.const` and `.global`, the stores of `.local` |
+| `middle/link.c` | the link of a module against our libdevice |
 | `middle/layout.c` | the layout of the state spaces |
 | `middle/callgraph.c` | the walk of the calls and the layout of a module |
 | `middle/div.c` | div.rn.f32 from fused multiply-adds |
@@ -72,6 +112,13 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/ptx_chips_test.c` | the SM registry test |
 | `tests/ptx_test_util.h` | the counters and helpers every test program shares (and `ptx_test_util.c`) |
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
+| `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
+| `tests/nvptx_device_test.py` | the test of the instructions the device has no encoding for (trap on every SM below 7.0) |
+| `tests/ptx_live_test.c` | the test of the liveness of the registers (`middle/live.c`): hand-computed sets, the bound of the rounds, the dead registers for the fuzz |
+| `tests/ptx_slot_oracle_test.c` | the oracle of the frame memory: the enumeration of the programs and the main; the operations of a program are in `tests/ptx_slot_ops.c`, the byte model and the comparison with the analysis in `tests/ptx_slot_model.c`, what they share in `tests/ptx_slot_oracle.h` |
+| `tests/nvptx_files_test.py` | the layout of the sources: the size of a source of `frontend/`, `middle/` and `tests/`, and the meson and README rows of `middle/` |
+| `tests/nvptx_fuzz_test.py` | random valid programs against the compiler: no access built for a memory it does not reach (`tests/fuzz/`) |
+| `tests/nvptx_forms_test.py` | every form of the float instructions is built or refused with a message, never an abort |
 | `tests/data/` | the sample modules and the golden files (`golden/`) |
 
 ## What slice 1 covers
@@ -80,18 +127,30 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 - the module scope declarations and the functions (`.entry`, `.func`, the
   `.visible`, `.extern` and `.weak` linkage, the parameter and the return
   parameter lists, the `.maxntid`, `.reqntid`, `.minnctapersm`, `.maxnreg`
-  and `.pragma` directives);
+  and `.pragma` directives, which clang writes without a semicolon);
+- `.noreturn`, between a function's parameter list and its body, before `;`
+  or `{`: it is kept on the function and printed back, and the builder does
+  not lower anything from it;
 - the arrays: an array has a size ("name[1024]") or none at all ("name[]"),
   whose size is set at launch or at link time.  The second form is the
   dynamic shared memory of CUDA, which clang writes as
   ".extern .shared .align 16 .b8 smem[];";
+- the initializers: ".const .b8 k[4] = {0, 1, 2, 3}" keeps its values, in the
+  order of the source, one operand each; a scalar ".global .u32 x = 5" is one
+  value, and an empty "= {}" is kept as an initializer with no values.  The
+  builder keeps the values of a `.const` or a `.global` object as constant
+  data (see "Constant data" below), stores those of a `.local` object at the
+  start of its function, and refuses any other initializer, or one it cannot
+  represent, with a message that names the object;
 - the bodies: the declarations, the labels, the nested scopes (kept in the
   tree, because a declaration of PTX lives in the scope it was made in) and
-  the instructions with their guard, their modifiers and their operands;
+  the instructions with their guard, their modifiers and their operands.  A
+  label may name the labels a `brx.idx` may branch to with `.branchtargets`;
+  the list is kept with the label;
 - the operand forms: registers, special registers, symbols, integers in four
   bases, the float literals, the addresses, the vectors and the sink;
-- the errors: an unknown directive, an unsupported version, a missing `;`, an
-  initializer and the rest, each with the line and the column.
+- the errors: an unknown directive, an unsupported version, a missing `;`
+  and the rest, each with the line and the column.
 
 The literals follow the PTX ISA: an integer literal is signed unless its
 magnitude does not fit in `.s64` or it carries the `U` suffix, and a decimal
@@ -115,8 +174,10 @@ The tree of a module has a size, and every limit says what it counts:
 - `PTX_MAX_STMTS_PER_FUNC` (65536) counts the statements of **one function**:
   the count starts again at every function, so a module of many functions may
   hold more statements than that in all;
-- `PTX_MAX_OPERANDS_PER_MODULE` (1048576) counts the instruction operands of
-  **the whole module**: that count never starts again;
+- `PTX_MAX_OPERANDS_PER_MODULE` (1048576) counts the operands of the
+  instructions, the values of the initializers and the names of the
+  `.branchtargets` lists of **the whole module**: that count never starts
+  again;
 - `PTX_MAX_MODULE_NODES` (524288) counts the nodes of the tree of **the whole
   module**: a function, a module declaration, a parameter of a function, a
   statement (an instruction, a declaration or a label) and a nested scope.  The
@@ -134,8 +195,7 @@ compiler holds, so that no real module is refused.
 
 ## What slice 1 does not cover
 
-- initializers (`.shared .b8 buf[4] = {0}` is refused on purpose);
-- NAK: a later slice of #2426.
+- NAK: slice 3, below.
 
 ## What slice 2 covers
 
@@ -148,6 +208,57 @@ The builder turns the tree of a module into NIR.  The model:
   all 64 bits.  The spaces are the parameter space (the arguments of the
   kernels and the parameters of the functions), the global space, the shared
   space and the local space;
+- a load or a store may leave the state space out, when the address is a
+  generic pointer.  The builder then takes the space the address names:
+  - a `cvta` names it, an object of the module lives in the space it was
+    declared in, and an `add` or a `sub` of an address keeps its space;
+  - a 64-bit value loaded from the parameters of an **entry kernel** is
+    assumed global: the launch passes global pointers, and a kernel cannot be
+    given a shared or a local pointer.  The parameters of a call are objects of
+    local memory, so their space is tracked as any other value.  A hand-written
+    `.param` of an entry kernel that held a shared or a local pointer would be
+    miscompiled;
+  - a pointer spilled to the local memory and loaded back keeps the space it
+    was stored with.  The builder assumes that stores through different bases
+    of the stack do not overlap, which is what a compiler's stack layout does;
+    a hand-written kernel that overlapped them could read a stale space;
+  - the space of a register is merged where the control flow joins
+    (`middle/joins.c`): a jump records the space of every register, and a
+    label takes the space every way into it agrees on, for the registers that
+    are live there.  `middle/live.c` finds them: the function is cut into
+    blocks (a block ends at a `bra`, `brx`, `ret`, `exit`, `trap` and a call
+    that does not return), the successors are the target of a `bra`, every
+    entry of the `.branchtargets` of a `brx`, and the next block when the
+    instruction has a guard or does not leave, and a register is live at a
+    label when some way from it reads the register before a write that is sure
+    (a write under a guard, and a write of a part of the register, are not).
+    The guard is a read.  An instruction whose operands the builder has no
+    role for reads all its registers and writes none, and a target that is not
+    known leaves the function not analysed: every register is live.  The sets
+    are found with a work list, from the last block to the first, in no more rounds than
+    the function has blocks (one, when it has none): a bit of a set goes at least one step along a
+    simple path to a read in each round.  A register that is not live
+    at a label gets the state a function starts with: no known space, so a
+    later read of it without a write in between is refused like the read of
+    a register never written.  A wrong liveness therefore gives a refusal and
+    never a wrong program.  A register on which two
+    ways disagree, or on one of which it has no known space (a value loaded
+    from memory), has no space at the label, and an access through it is
+    refused with the way out (write `.global`, `.shared` or `.local` on the
+    instruction).  A copy of such a register (`mov`, `add`) and a write under
+    a guard that changes the space have none too.  A jump back to a label that
+    is already written is refused when it changes or loses the space of a
+    register the code after the label relied on.  The slots of the stack and
+    the `.param` objects of a call are joined the same way: a slot on which the
+    ways into a label, the two sides of a guard or the rets of a function give
+    two spaces (or a space and none) holds a conflict, and a generic load
+    through the pointer read from it is refused; a jump back that changes the
+    space a slot had at the label is refused at the jump;
+  - an address whose space is not known is refused;
+  - a load may name a type smaller than the register it writes (the value is
+    extended, with sign extension for a signed type and zero extension for an
+    unsigned or bit type), and a store may write a type smaller than the source
+    register (the low bits are written);
 - the parameters and the objects a function declares belong to that
   function: its parameters start at offset zero of the parameter space and
   another function may use the same names.  Each space is as large as the
@@ -155,19 +266,75 @@ The builder turns the tree of a module into NIR.  The model:
 - the registers of a function are NIR variables of the mode
   `nir_var_function_temp`.  They hold the value of the register until the
   next instruction writes to it;
-- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`, `setp`,
+- the instructions: `mov`, `add`, `sub`, `mul`, `mad`, `fma`, `div`, `rem`,
+  `min`, `max`, `setp`, `clz`, `popc`, `bfind`, `prmt`,
   `cvt`, `cvta`, `ld`, `st`, `bra` and `ret`.  A widening operation
-  (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits.
+  (`add.wide.s32` and the rest) takes 32-bit operands and writes 64 bits;
+  `mul.wide` and `mad.wide` of `s16` and `u16` take 16-bit operands and write
+  a 32-bit register, and the addend of `mad.wide` has the width of the result.
   The result of an operation has the width of the register it goes into.
   `mul.hi` keeps the high half of the product and `mad.hi` adds `c` to that
   high half, `div` and `rem` of integers truncate toward zero, and a float
-  has no `rem`;
+  has no `rem`.  `min` and `max` are the smaller and the larger of their
+  operands, of `s32`, `u32`, `s64`, `u64`, `f32` and `f64` (a 64-bit integer
+  form is lowered by NIR's 64-bit integer pass); the plain forms return the
+  non-NaN operand when one is NaN, and the `.ftz`, `.NaN`, `.xorsign.abs` and
+  `.relu` forms are refused, as are the 16-bit integer forms;
+- `clz`, `popc` and `bfind` count the bits of a value: the number of its
+  leading zeros, the number of its one bits and the position of its most
+  significant non-sign bit (`0xffffffff` when there is none, and the
+  `.shiftamt` form gives the shift that moves the bit to the top).  The
+  source has the type of the instruction, of 32 or 64 bits, and the
+  destination is a register of an integer type that holds the 32-bit count,
+  zero-extended when it is wider.  The `.shiftamt` modifier is a form of
+  `bfind` alone;
+- `prmt` permutes the bytes of two registers: the default mode takes four
+  selectors of four bits (the high bit of a selector replicates the sign of
+  the byte) and the modes `.f4e`, `.b4e`, `.rc8`, `.ecl`, `.ecr` and `.rc16`
+  take the two low bits of the control.  Its type is `.b32` (or `.u32`) and
+  the result has that type: it goes into a register of any type of that
+  width for `.b32`, and into one of an integer type for `.u32`;
+- `copysign.f32` and `copysign.f64` give the magnitude bits of `b` and the
+  sign bit of `a`;
+- `bfe` of `s32`, `u32`, `s64` and `u64` with a position and a length that are
+  constants inside the width of the register (a field that runs past it, and a
+  position or length that is not a constant, are refused);
+- `abs` of `s16`, `s32`, `s64`, `f32` and `f64`, and of the half types (`f16`,
+  `bf16` and the packed `f16x2` and `bf16x2`, whose sign bits it clears).
+  The absolute value of the most negative integer is itself, a float keeps the
+  payload of a NaN, and `.ftz` (`f32`, `f16` and `f16x2`) sets a
+  denormal operand to zero;
+- `mov` with a vector on one side packs or unpacks a register.
+  `mov.b32 {d0, d1}, s` unpacks `s` into `d0` (the low half) and `d1`, and
+  `mov.b32 d, {s0, s1}` packs the two into `d`; `mov.b32` takes two
+  16-bit elements, and `mov.b64` two 32-bit elements or four 16-bit ones.
+  The register on the other side has the width of the type.  The sink `_`
+  is a destination element whose value is discarded: `mov.b32 {_, %rs1}, %r1`
+  reads the high half of a half2.  The vector-qualified `mov.v2` and
+  `mov.v4` are refused;
 - the float arithmetic is IEEE: every operation is rounded once, to nearest
   even, and it is neither reassociated nor contracted, as the ISA says of
   `add`, `sub` and `mul`.  Every float operation the builder makes is
   therefore marked exact, so that a pass of NIR cannot change the value:
   the algebraic pass of NIR rewrites `(a*b) + (a*c)` into `a*(b+c)` for an
-  operation that is not marked exact;
+  operation that is not marked exact.  The flush to zero of the denormals
+  (`.ftz`) is a form of the floats and means what the ISA says for each:
+  `div`, `mad`, `fma`, `neg`, `abs`, `rcp`, `setp` and `cvt` flush (by the
+  width of the type: `f32`, `f16` and the halves of `f16x2`; `cvt.ftz` is the
+  form of an `f32` source), and every other instruction that names `.ftz`, and
+  the forms that would drop it (`.f64`, `.bf16`, the integers, `rcp.rn.approx`
+  that names two forms), are refused rather than compiled with the flush
+  dropped;
+- the unordered comparisons of `setp` (`equ`, `neu`, `ltu`, `leu`, `gtu`,
+  `geu`) are true when an operand is a NaN, and `num` and `nan` test the
+  operands for one; they are forms of the floats, and an integer is refused;
+- `match.any.sync.{b32,b64} d, a, mask` is the mask of the threads of the
+  member mask that hold the value of `a` (NAK's `MATCH.ANY`), and
+  `match.all.sync.{b32,b64} d|p, a, mask` gives `p` when every thread of the
+  member mask holds the same value and then `d` is the member mask, else 0.
+  The pair `d|p` is an operand of its own (a register and the predicate it
+  comes with); `setp.cmp.type p|q, a, b` writes the complement of the
+  comparison to `q`.  Any other instruction refuses a pair;
 - `fma` takes `.f32` and `.f64` and, as the ISA says, needs a rounding mode:
   `.rn` builds one fused `ffma`, marked exact so that no pass splits it into
   a multiply and an add.  `.rz`, `.rm` and `.rp` are refused (NIR has no
@@ -181,11 +348,43 @@ The builder turns the tree of a module into NIR.  The model:
   `fma.rn`: the ISA gives `mad` the rounding mode `.rn` alone (`mad.rnd`),
   and without it the product is rounded to the precision of the type before
   the addition, which is two roundings, so `mad` of floats without `.rn` is
-  refused.  The `f16` forms of `mad` are refused as well (the builder has no
-  half-float type);
+  refused.  The `f16` forms of `mad` are refused as well (this compiler builds `mad`
+  for `f32` and `f64` only);
+- `ld` and `st` with `.v2` and `.v4` read and write a vector of 2 or 4
+  elements (at most 128 bits) in one access, aligned as the whole vector:
+  `ld.global.v2.f32 {%f1, %f2}, [%rd1]`.  The sink `_` may stand in the
+  vector of a load.  A vector load of the parameter space is built: each
+  element is a read of its own, at its own offset and of its own width, with
+  the space a single read of the parameter space gives; a vector store to the
+  parameter space is refused;
 - a guard (`@%p1`, `@!%p1`) is honoured on every instruction: the
   instruction runs in a block that is entered only when the predicate says
   so;
+- a cluster is its one block: this device launches no cluster of more than one
+  block.  `.reqnctapercluster` of 1, 1, 1 is accepted and a larger component
+  or a zero is refused; `.maxclusterrank` is accepted for any rank of at
+  least 1, because it bounds the size of the cluster and one block is within
+  every bound.  A kernel names one of the two directives, not both.  The
+  registers: `%clusterid.{x,y,z}` is `%ctaid.{x,y,z}` and
+  `%nclusterid.{x,y,z}` is `%nctaid.{x,y,z}` (the number of clusters along
+  the axis); `%cluster_ctaid.{x,y,z}` and `%cluster_ctarank` are 0;
+  `%cluster_nctaid.{x,y,z}` and `%cluster_nctarank` are 1;
+  `%is_explicit_cluster` is 1 when the kernel has `.reqnctapercluster` and 0
+  when it does not (a `.maxclusterrank` alone leaves it 0).
+  `barrier.cluster.arrive` is a release at the scope of the block
+  (`.release`, the default, or `.relaxed`, which makes no fence),
+  `barrier.cluster.wait` is the barrier of the block with an acquire.  These
+  are refused: a modifier written twice, `.release` or `.relaxed` on a wait,
+  and `.acquire` on an arrive.  `mapa{.shared::cluster}.{u32,u64}` of rank 0
+  is the address it is given; another rank is refused when it is a constant,
+  and a rank in a register is taken as 0 (the ISA leaves a rank outside the
+  cluster undefined).  With `.shared::cluster` it takes a shared address.
+  `getctarank` is 0.  The cluster features, the registers, the directives,
+  `barrier.cluster`, `mapa` and `getctarank`, need a `.target` of sm_90 or
+  higher on every target the module names, and the directives are checked for
+  the kernel that is compiled.  The wait is where the threads of the block
+  meet, so a thread that arrives, waits for a flag another thread sets after
+  its own wait, and only then waits, deadlocks;
 - the special registers `%tid`, `%ctaid`, `%ntid` and `%nctaid` with the
   components x, y and z (`%tid.w` is the zero the ISA gives it);
 - the work group of the shader follows the PTX ISA: `.reqntid` is the exact
@@ -232,34 +431,117 @@ The calls may not be nested deeper than 64 calls, the limit of the inlining:
 the walk of the call graph is bounded in depth, and a chain of calls that is
 deeper is refused with the limit.
 
+## The device
+
+`trap` and `brkpt` are the BPT instruction, which NAK encodes for SM 7.0 and
+newer.  `nvptx-compile --sm N` for N below 70 refuses a module that uses
+either (also one whose libdevice functions it calls do), with the line and the
+SM it needs, and the dry run reports the form.
+
 ## What slice 2 does not cover yet
 
-- the vector types, the warp-level instructions other than `shfl.sync`, and
+- the vector types, the warp-level instructions other than `shfl.sync`,
+  `vote.sync` and `redux.sync`, and
   the rest of the ISA: each is refused with a message that names it.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the
-  `.reqntid` size, `bar.warp.sync`, a fence or an acquire/release atomic at
-  `.sys` scope (NIR has no system scope), calls through a register, calls of
+  `.reqntid` size, `bar.warp.sync`, calls through a register, calls of
   a function with no body, and recursion.
 
 ## Slice 4: barriers, calls, atomics, division, dynamic shared memory
 
 - `bar.sync` and `barrier.sync` (barrier 0) are a NIR workgroup barrier that
-  orders shared and global memory; `membar.{cta,gl}` and
-  `fence.{sc,acq_rel}.{cta,gpu}` are NIR memory barriers of that scope.
-- `atom` and `red` (global and shared; add, min, max, and, or, xor, exch, cas;
-  32 and 64 bits; `add.f32`) become NIR atomics; `.acquire`, `.release` and
+  orders shared and global memory; `membar.{cta,gl,sys}` and
+  `fence.{sc,acq_rel,acquire,release}.{cta,gpu,sys}` are NIR memory barriers
+  of that scope.  `.sys` is the cross-device scope of NIR (a scope of the
+  fork, wider than the device), which NAK makes `MEMBAR.SYS`; `.acquire` and
+  `.release` order one side of the fence only; a fence names one semantic and
+  one scope.
+- `atom` and `red` (global and shared; add, min, max, inc, dec, and, or, xor,
+  exch, cas; 32 and 64 bits; `add.f32`; `inc` and `dec` are the wrapping
+  forms, `.u32` only, NIR's `inc_wrap` and `dec_wrap`, `ATOM.INC` and
+  `ATOM.DEC` in NAK) become NIR atomics; `.acquire`, `.release` and
   `.acq_rel` add a fence after, before or around.  `shfl.sync.{up,down,bfly,idx}.b32`
   follows the ISA (clamp, segment mask, out-of-range lanes keep their value);
-  the member mask is assumed to name the running threads.  `and`, `or`,
+  the member mask is assumed to name the running threads.  `vote.sync.{all,any,uni}.pred`
+  and `vote.sync.ballot.b32` are a NIR ballot with the member mask applied to
+  it, so the ballot of the masked lanes and their all, any and uni reductions
+  follow the ISA; `redux.sync.{add,min,max}.{s32,u32}` and
+  `redux.sync.{and,or,xor}.b32` are a NIR reduce of the masked lanes, with the
+  identity of the operation for the lanes outside the mask.  `brx.idx` is a
+  chain of comparisons of the index against each position of the
+  `.branchtargets` list of its second operand (the label), from position 0
+  up: index 0 goes to the first target, 1 to the second, and so on; for an
+  index at or past the end of the list, the ISA leaves the behaviour
+  undefined, and this implementation falls through to the code after the
+  instruction.  `and`, `or`,
   `xor`, `not`, `shl` and `shr` follow the ISA, including counts of the width
   or more.
+- `vsub4.u32.u32.u32 d, a, b, c` and `vset4.u32.u32.{eq,ne} d, a, b, c`
+  take the ISA's default form: the mask `.b3210` selects all four bytes and
+  the default `.asel`/`.bsel` pair corresponding bytes of a and b, so c, the
+  merge source (it supplies the bytes that the mask leaves out; with the
+  default all-bytes mask it is ignored), is unused.  `vsub4` is the four byte
+  differences, byte by byte and without a borrow between them; `vset4.{eq,ne}`
+  is the four byte comparisons, one or zero per byte.  `.s32` and `.u32` are
+  both accepted: for `vsub4`, and for `vset4`'s eq and ne, the sign extension
+  does not change the low byte or the equality, so a `.s32` form gives the
+  `.u32` result; `vset4` refuses a mixed `.s32`/`.u32` pair, which the ISA
+  extends differently.  The operand suffixes (`.mask`, `.asel`, `.bsel`) are
+  not supported by this compiler (they are not parsed yet), and `.sat` and
+  `.add` are refused with the modifier named.
+- `ldmatrix.sync.aligned.m8n8.x{1,2,4}{.trans}{.shared{.cta}}.b16` is the
+  shared-memory matrix load: each lane gives its own address in shared
+  memory, and NAK's LDSM instruction takes the matrix count, the layout
+  (`.trans` is the transposed form, which NAK calls `m8n8.trans`) and the
+  per-lane address, through the NIR intrinsic
+  `nir_intrinsic_cmat_load_shared_nv`.  The destination is a vector of one,
+  two or four 32-bit registers, two 16-bit elements in each.  The other
+  shapes and modifiers are refused, and an address that does not name the
+  shared space is refused.
+- `mma.sync.aligned.{m16n8k16,m16n8k32}.row.col.{dtype}.{atype}.{btype}.{ctype}`
+  is the warp-level matrix multiply-add.  The operands are written `d, a, b,
+  c`, in the register order the ISA documents, and every register is `.b32`:
+
+  | form | d | a | b | c |
+  | --- | --- | --- | --- | --- |
+  | `m16n8k16 f32.f16.f16.f32` | 4 | 4 | 2 | 4 |
+  | `m16n8k16 f16.f16.f16.f16` | 2 | 4 | 2 | 2 |
+  | `m16n8k32 s32.s8.s8.s32` (and the u8 and mixed forms) | 4 | 4 | 2 | 4 |
+
+  The two registers of `d` and `c` in the f16 form hold two packed f16 values
+  each.  NAK's HMMA (m16n8k16) and IMMA (m16n8k32) take exactly those
+  fragments through the cooperative-matrix muladd intrinsic, whose flags name
+  the shape and the element types, and whose `c` operand's width selects the
+  f32 or f16 accumulate.  The other shapes, layouts, types and `.satfinite`
+  are refused.  Three forms, complete:
+
+  ```
+  mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%r1,%r2,%r3,%r4}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2,%r3,%r4};
+  mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%r1,%r2}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2};
+  mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%r1,%r2,%r3,%r4}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2,%r3,%r4};
+  ```
+- the half types: a `.f16` register holds a half, a `.bf16` register holds
+  its 16 bits, and a `.f16x2` register holds two halves.  `cvt.rn.f16.f32`,
+  `cvt.f32.f16`, `cvt.rn.bf16.f32` and `cvt.f32.bf16` round to nearest even
+  as the ISA says (bf16 is converted with NIR's bf2f and f2bf), and
+  `mul.rn.f16x2` multiplies the two halves of each operand (NAK's HMUL2).
+  The packed half conversion and the other packed half arithmetic are
+  refused with their names.
+- the conversions to and from `bf16` are built from the bits: NAK has no
+  `f2bf` or `bf2f`.  `cvt.rn.bf16.f32` rounds the low half to nearest even
+  and keeps a NaN a NaN, `cvt.rn.bf16.f64` rounds once (through the round to
+  odd, so that no double rounding changes the result), an integer of up to 32
+  bits goes through `f64`, which holds it exactly, and a 64-bit integer is
+  refused;
 - `.func` calls are inlined where they stand.  The `.param` objects of the
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local
   objects of a called function sit beside the kernel's.  Recursion is
   refused before the build, with the names.
+- `nanosleep.u32 t` suspends the thread for about `t` nanoseconds (the NIR
+  intrinsic `nanosleep_nv`, NAK's `NANOSLEEP`, sm_70 and later);
 - `div.rn.f32` is IEEE division, correctly rounded for every input
   (`middle/div.c`, from fused multiply-adds, branch free; `.ftz` flushes
   denormals).  `div.approx.f32` and `div.full.f32` use the reciprocal as the
@@ -296,6 +578,21 @@ module.  The checks that are about one statement are made by the builder,
 which knows the line of the statement: a store to the parameter space is
 refused there, with the line of the store.
 
+Constant data: the values of the initialized `.const` and `.global` objects
+are the bytes of one array, the const arena, whose offsets are the addresses
+of the objects (`mov.b64 %rd, table` is the offset; `cvta.const` and
+`cvta.global` keep it).  A read is a read of the constant buffer
+`PTX_CBUF_CONST_INDEX` (1) of `ptx_launch.h`, up to 65536 bytes.  A short
+initializer zero fills the elements it leaves out (the ISA, as clang writes
+a string without its last zero); a value must fit its element, an integer is refused in a float table
+(write the bits as `0f` or `0d`) and the address of an object is not a value
+yet.  The object is read only: a store to it is refused, an initialized
+`.global` table included.  `nvptx-compile` writes the bytes after the code of
+each kernel in an image of version 2 (`NVPTXIMG 2`; an image with no table
+stays version 1) and reports `const_bytes`; the launch must bind them.  A
+`.local` initializer is a store of every element at the start of the function
+that declares it.
+
 The constant buffer 0 of a launch holds `%nctaid` at 0x00, `%ntid` at 0x0c
 and the parameters of the kernel, laid out as its `.param` list says, at 0x20
 (at most 32764 bytes of them).  The launch (libnvrm) fills it.
@@ -308,6 +605,35 @@ output, a refusal as exit status 1 with the diagnostic on standard error.
 supported yet, a `.target` newer than the SM, an SM it does not know,
 parameters over 32764 bytes, a block over 1024 threads, shared memory over
 65535 bytes and a kernel name over 255 bytes.
+
+`nvptx-compile --dry` is the survey: it reads the module and reports the
+instruction forms it uses.  The first line names the SM, the number of forms
+and the number of them without a NIR lowering; then one line per form: the
+form's name, how many times the module uses it, the line of its first use,
+and whether the builder has a lowering of its opcode.  `--dry --json` writes
+the same report as JSON (`nvptx-compile.dry.schema.json`, schema version 1).
+A dry run builds nothing, so it answers for a module the compiler would
+refuse and it does not check the PTX target against the device; a report of
+forms the builder cannot lower exits 0, because the report is the answer.
+
+The answer is about the *opcode*: a form of an opcode the builder lowers may
+still be refused (a load that names no state space, a type the builder has no
+value for), and the dry run does not build, so it does not find those.  A
+compiler run finds the first of them.
+
+`--libdevice <file>` links the module against our libdevice: the file is our
+libdevice (`lib/cuda-native/libdevice` of nvidia-gb10-freebsd) compiled to
+PTX by the SDK's clang (`-x cuda --cuda-device-only -S`), and the functions
+the module's calls reach are copied into it and inlined by the callgraph; the
+declarations those functions name are copied too, and one with an initializer
+(the `.const` tables of the libdevice) is still refused by the layout.  With
+`--dry` the calls that neither the module nor the libdevice defines are
+reported as warnings on standard error, so the survey says which calls cannot
+be linked; the survey does not walk the libdevice's own forms (they are the
+libdevice's, not the kernel's) and its exit status stays 0.
+
+The build and the dry run ask one lookup, `ptx_nir_find_lowering`, so the two
+cannot disagree about which opcode the builder lowers.
 
 The SMs the helper knows are rows in `chips/<family>.c`.  `chips/ptx_chips.h`
 names the columns: `.sm = PTX_SM(12, 0)` is `--sm 120`, and `.max_warps_per_sm`
@@ -322,6 +648,68 @@ and the legalization all have it, so nothing is missing for 120.  The code
 has not run on a device yet.  A block whose size is set at launch is compiled
 for `.maxntid`, or 1024 threads, so the register limit lets every legal launch
 run.
+
+## The space of an access
+
+One analysis decides the space of every access (`middle/constmark.c`,
+`constslot.c`, `constunit.c`, `constaddr.c`).  The data of an initialized
+object (`.const`, or `.global` with an initializer, a table) is constant buffer
+1 of the launch and the address of the object is an offset into it; the address
+of a by-value parameter of the kernel is an offset into constant buffer 0; the
+address of a shared object is an offset into the shared window, and that of a
+local object an offset into the frame.  An ordinary global access cannot read
+the buffers, and a pointer of one space read as another is a silent wrong
+read, so every register has a KIND for the whole function, from all its
+definitions: TABLE, PARAM, SHARED, LOCAL (the start of a frame object) or LOCALX
+(inside one), none (data, or a plain pointer), MIXED (an address that was made
+into something else, or that two definitions give differently) and UNKNOWN (a
+value loaded after an address was stored to memory).  The analysis covers a
+unit: an entry kernel and the calls it inlines, each call an instance of the
+callee with its own registers, and the `.param` objects of a call are slots that
+the caller and the callee share.
+
+The rules.  A value of kind K holds one address of K and a rest with none: an
+address plus or minus a plain value keeps K, a plain value plus an address too,
+`selp`, `min` and `max` keep K when both sides have it, `mov` and `cvta` carry
+it (`cvta.shared`, `.local` and `.param` of a plain value give SHARED, LOCAL and
+PARAM: the program says where the offset points).  The difference of two
+addresses of one space is a number.  A plain value minus an address, the sum of
+two addresses, a difference of two spaces and every other instruction that takes
+an address give MIXED, which is refused as an address, stored, passed or used by
+an atomic.  An access reads the space of the kind (TABLE and PARAM only read; a
+space named on the instruction must agree); a register that holds no address is
+a plain pointer, global, or the space the instruction names.  A table address is
+never stored except in a local slot named directly (the `-O0` spill, a call's
+parameter); the address of a parameter, a shared or a local object stored through
+any other address makes every value loaded afterwards UNKNOWN, which is refused
+as an address.  The bytes of a frame are slots: an access of another width, or
+at another offset, that may overlap a slot holding an address makes the value a
+load of it gives MIXED, because the bytes may then be a part of an address, or
+a copy of one.  An access through an address inside the frame is at an offset
+the analysis does not know: it may touch any slot of the frame, whatever its
+width, so every slot of the frame that may hold an address becomes MIXED and a
+load through one is MIXED when the frame may hold an address.  A load changes
+nothing: the slots keep what they hold.  A copy of an address made a byte at a
+time through an address inside the frame (what clang does with a struct at
+`-O0`) is such an access: the slots that hold an address are lost and the copy
+is refused.  An access through an address that is lost (MIXED or UNKNOWN) is
+believed where the instruction names `.shared` or `.local`, but what it reads is
+then UNKNOWN when a slot of the kernel holds an address, and what it writes may
+be in any slot of the kernel.  A frame whose
+address is used other than as the base of an access or by the carry list and
+that holds the address of something else in a slot is refused.  A table whose
+initializer holds the address of another is refused where it is declared.  Every
+refusal names the instruction and the line.
+
+What is outside the claim: an address rebuilt from its bits through branches,
+a 64-bit constant equal to a window address, an offset that the host passes as a
+plain integer.  The old guess of the space of a register (the spill maps and the
+checks at labels) still runs beside the analysis until it is removed; the
+generic access of NAK (`MemSpace::Generic`) replaces the refusals when the
+windows are set up.  `tests/nvptx_kinds_test.py` holds the cases with the real
+modules of clang 19 and 23 in `tests/data/kinds/`, `tests/nvptx_spaces_test.py`
+the programs of the reviews (`tests/data/spaces/`), and `tests/nvptx_fuzz_test.py`
+random programs against the real addresses of every access.
 
 ## The API
 

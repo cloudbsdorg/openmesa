@@ -2601,6 +2601,9 @@ impl SM50Op for OpLd {
         assert_eq!(self.stride, OffsetStride::X1);
         assert!(self.pred.is_true());
         e.set_opcode(match self.access.space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM 70 or later")
+            }
             MemSpace::Global(_) => 0xeed0,
             MemSpace::Local => 0xef40,
             MemSpace::Shared => 0xef48,
@@ -2657,6 +2660,9 @@ impl SM50Op for OpSt {
     fn encode(&self, e: &mut SM50Encoder<'_>) {
         assert_eq!(self.stride, OffsetStride::X1);
         e.set_opcode(match self.access.space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM 70 or later")
+            }
             MemSpace::Global(_) => 0xeed8,
             MemSpace::Local => 0xef50,
             MemSpace::Shared => 0xef58,
@@ -2713,6 +2719,9 @@ impl SM50Op for OpAtom {
     fn encode(&self, e: &mut SM50Encoder<'_>) {
         assert_eq!(self.addr_stride, OffsetStride::X1);
         match self.mem_space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM 70 or later")
+            }
             MemSpace::Global(addr_type) => {
                 if self.dst.is_none() {
                     e.set_opcode(0xebf8);
@@ -2942,6 +2951,9 @@ impl SM50Op for OpCCtl {
 
     fn encode(&self, e: &mut SM50Encoder<'_>) {
         match self.mem_space {
+            MemSpace::Generic => {
+                panic!("a generic memory access needs SM 70 or later")
+            }
             MemSpace::Global(addr_type) => {
                 e.set_opcode(0xef60);
 

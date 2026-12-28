@@ -12,6 +12,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -154,11 +155,20 @@ GOOD = HEADER + ENTRY + "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n\tst
 corpus = [
     ("vector_add.ptx", {"_Z4vaddPKfS0_Pfi": (28, 0, 0)}),
     ("saxpy.ptx", {"_Z5saxpyPfS_fi": (24, 0, 0)}),
+    ("gaps_cluster.ptx", {"gaps_cluster": (8, 0, 0)}),
+    ("gaps_match.ptx", {"gaps_match": (8, 0, 0)}),
     ("reduce_part.ptx", {"_Z12reduce_partPKfPfi": (20, 0, 0)}),
+    ("gaps_memvec.ptx", {"gaps_memvec": (8, 0, 0)}),
+    ("gaps_fence.ptx", {"gaps_fence": (8, 0, 0)}),
     ("loop_sum.ptx", {"loop_sum": (12, 0, 0)}),
+    ("gaps_abs.ptx", {"gaps_abs": (8, 0, 0)}),
+    ("gaps_atom.ptx", {"gaps_atom": (8, 16, 0)}),
     ("shared_local.ptx", {"shared_local": (8, 256, 16)}),
+    ("gaps_unordered.ptx", {"gaps_unordered": (8, 0, 0)}),
+    ("gaps_nanosleep.ptx", {"gaps_nanosleep": (8, 0, 0)}),
     ("reduce_sum.ptx", {"_Z10reduce_sumPKfPfi": (20, 1024, 0),
                         "_Z14reduce_max_i32PKiPii": (20, 0, 0)}),
+    ("gaps_bf16.ptx", {"gaps_bf16": (8, 0, 0)}),
 ]
 for f, kernels in corpus:
     rc, out, err = run(["--sm", "120"], read(f))
@@ -177,7 +187,7 @@ for f, kernels in corpus:
         check(local >= lo, "%s/%s local bytes cover %d" % (f, name, lo), local)
     rc, js, err = run(["--sm", "120", "--json"], read(f))
     doc = json.loads(js) if rc == 0 else {}
-    check(doc.get("schema_version") == 2 and doc.get("sm") == 120,
+    check(doc.get("schema_version") == 3 and doc.get("sm") == 120,
           "%s --json has the schema version and the sm" % f, js[:80])
     schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
     check(validate(doc, schema) is None, "%s --json follows its schema" % f,
@@ -237,8 +247,24 @@ rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tmov.u32 
 check(rc == 1 and err.split(": ", 1)[1].count(":") >= 2, "refusal: bad PTX names line and column", err)
 refused("empty input", ["--sm", "120"], "", 1, "nvptx-compile: ")
 refused("unsupported op", ["--sm", "120"],
-        HEADER + ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n", 1,
-        "the instruction vote is not supported yet")
+        HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n", 1,
+        "the instruction foo is not supported yet")
+
+# vote.sync and redux.sync: the NIR builder lowers them and NAK encodes the
+# vote and the reduction, the bitwise reductions included.
+VOTE = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+        "\t.reg .b32 %r<8>;\n\t.reg .pred %p<3>;\n\tld.param.u64 %rd1, [p];\n"
+        "\tmov.u32 %r1, %tid.x;\n\tsetp.lt.u32 %p1, %r1, 8;\n"
+        "\tvote.sync.ballot.b32 %r2, %p1, 0xffffffff;\n"
+        "\tvote.sync.all.pred %p2, %p1, 0xffffffff;\n"
+        "\tredux.sync.add.s32 %r3, %r1, 0xffffffff;\n"
+        "\tredux.sync.and.b32 %r4, %r2, 0xffffffff;\n"
+        "\tredux.sync.or.b32 %r5, %r2, 0xffffffff;\n"
+        "\tredux.sync.xor.b32 %r6, %r2, 0xffffffff;\n"
+        "\tst.global.b32 [%rd1], %r6;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], VOTE)
+check(rc == 0 and out.startswith(b"NVPTXIMG"),
+      "the vote and the reductions compile through NAK", "rc=%d %s" % (rc, err))
 refused("bar.arrive", ["--sm", "120"],
         HEADER + ".visible .entry k()\n{\n\tbar.arrive 0, 64;\n\tret;\n}\n", 1,
         "bar.arrive is not supported")
@@ -246,9 +272,10 @@ refused("recursion", ["--sm", "120"],
         HEADER + ".func f()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
         ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", 1,
         "recursion is not supported")
-refused("a fence at the system scope", ["--sm", "120"],
-        HEADER + ".visible .entry k()\n{\n\tmembar.sys;\n\tret;\n}\n", 1,
-        "NIR has no system scope")
+rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n"
+                   "\tmembar.sys;\n\tfence.acquire.sys;\n\tret;\n}\n")
+check(rc == 0 and isinstance(parse_frame(out), list),
+      "a fence at the system scope compiles (MEMBAR.SYS)", "rc=%d %s" % (rc, err))
 refused("unknown SM", ["--sm", "99"], GOOD, 1, "the SM 99 is not known")
 refused("unknown SM names the ones it knows", ["--sm", "99"], GOOD, 1, " 120 ")
 
@@ -416,9 +443,609 @@ refused("a parameter without bytes", ["--sm", "120"],
 schema = json.load(open(os.path.join(data, "..", "..", "nvptx-compile.schema.json")))
 good_doc = json.loads(run(["--sm", "120", "--json"], read("vector_add.ptx"))[1])
 check(validate(good_doc, schema) is None, "the schema takes a real document")
-good_doc["schema_version"] = 3
+good_doc["schema_version"] = 4
 check(validate(good_doc, schema) is not None,
       "the schema check refuses a wrong schema_version")
+
+# ---- the trap: the BPT instruction and its tail -----------------------------
+# The BPT with the TRAP mode, the immediate 1 and the always-true guard has one
+# word on every target from 75 upward.  The control bits (105 to 127) are the
+# scheduler's choice, so the tests compare bits 0 to 104 and the guard bits of
+# the instruction.
+BPT_BITS = (0x0000795c, 0x00000004, 0x00300000, 0x00000000)
+TRUE_PRED = 7
+
+
+def words(code):
+    return [int.from_bytes(code[i:i + 4], "little") for i in range(0, len(code), 4)]
+
+
+def instruction(code, off):
+    """Bits 0 to 104 of the instruction at off: the four words with the
+    control bits (105 to 127) cleared."""
+    w = words(code[off:off + 16])
+    return (w[0], w[1], w[2], w[3] & 0x1ff)
+
+
+def opcode(code, off):
+    return int.from_bytes(code[off:off + 2], "little") & 0xfff
+
+
+def guard_bits(code, off):
+    return (int.from_bytes(code[off:off + 4], "little") >> 12) & 0xf
+
+
+def bpt_at(code):
+    return [off for off in range(0, len(code) - 15, 16)
+            if instruction(code, off) == BPT_BITS]
+
+
+def trap_module(target):
+    return (".version 9.0\n.target sm_%s\n.address_size 64\n" % target +
+            ".visible .entry k()\n{\n\ttrap;\n}\n")
+
+
+# The trap as the last statement is the BPT.TRAP and a branch to itself.
+for sm in (120, 90):
+    rc, out, err = run(["--sm", str(sm)], trap_module(sm))
+    entries = parse_frame(out) if rc == 0 else err
+    check(rc == 0 and isinstance(entries, list), "trap compiles for sm_%d" % sm, err)
+    if not isinstance(entries, list):
+        continue
+    code = entries[0][1]
+    at = bpt_at(code)
+    check(len(at) == 1 and instruction(code, at[0]) == BPT_BITS,
+          "trap encodes the BPT on sm_%d" % sm,
+          [instruction(code, o) for o in at])
+    check(at and guard_bits(code, at[0]) == TRUE_PRED,
+          "the trap is unguarded: the always-true predicate on sm_%d" % sm,
+          at and guard_bits(code, at[0]))
+    check(len(code) == 32 and at == [0] and opcode(code, 16) == 0x947,
+          "trap as the last statement is the BPT and a branch after it on sm_%d"
+          % sm, [hex(w) for w in words(code)])
+
+# brkpt is the same BPT.TRAP and the following code, no tail.
+BRKPT = (".version 9.0\n.target sm_120\n.address_size 64\n"
+         ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+         "\t.reg .b32 %r<2>;\n\tld.param.u64 %rd1, [p];\n\tbrkpt;\n"
+         "\tmov.b32 %r1, 7;\n\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], BRKPT)
+entries = parse_frame(out) if rc == 0 else err
+check(rc == 0 and isinstance(entries, list), "brkpt compiles", err)
+if isinstance(entries, list):
+    code = entries[0][1]
+    at = bpt_at(code)
+    check(len(at) == 1 and instruction(code, at[0]) == BPT_BITS,
+          "brkpt encodes the BPT",
+          [instruction(code, o) for o in at])
+    check(at and at[0] + 16 < len(code) and opcode(code, at[0] + 16) != 0x947,
+          "brkpt is followed by the code after it, with no tail",
+          at and [hex(opcode(code, at[0] + 16))])
+
+# A conditional brkpt that continues needs the threads that skip it to come
+# together again around it, which the compiler does not build: the form is
+# refused rather than emitted in another shape.
+GUARDED_BRKPT = (".version 9.0\n.target sm_120\n.address_size 64\n"
+                 ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+                 "\t.reg .b32 %r<3>;\n\t.reg .pred %p<2>;\n"
+                 "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+                 "\tsetp.ne.b32 %p1, %r1, 0;\n\t@%p1 brkpt;\n"
+                 "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+refused("a guarded brkpt is refused", ["--sm", "120"],
+        GUARDED_BRKPT, 1, "the conditional brkpt is not supported yet")
+
+# A trap guarded at run time is not a guarded BPT: a branch skips it and
+# the BPT itself is unguarded.
+GUARDED = (".version 9.0\n.target sm_120\n.address_size 64\n"
+           ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+           "\t.reg .b32 %r<2>;\n\t.reg .pred %p<2>;\n"
+           "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %tid.x;\n"
+           "\tsetp.ne.b32 %p1, %r1, 0;\n\t@%p1 trap;\n"
+           "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], GUARDED)
+entries = parse_frame(out) if rc == 0 else err
+check(rc == 0 and isinstance(entries, list), "a guarded trap compiles", err)
+if isinstance(entries, list):
+    code = entries[0][1]
+    at = bpt_at(code)
+    check(len(at) == 1 and guard_bits(code, at[0]) == TRUE_PRED,
+          "a guarded trap is never a guarded BPT", [instruction(code, o) for o in at])
+    check(at and any(opcode(code, o) == 0x947
+                     for o in range(0, at[0], 16)),
+          "a branch skips the trap", at and [hex(opcode(code, o))
+                                             for o in range(0, at[0], 16)])
+
+# ---- the dry run -------------------------------------------------------------
+# The dry run reports the instruction forms a module uses and which of them
+# the builder has no lowering for.  It builds nothing, so it answers for a
+# module the builder refuses.  The classification is of the opcode, so the
+# tests use an opcode the builder can never lower (a made-up one) and
+# opcodes it lowers; the day an opcode is added to the builder, no test here
+# has to change.
+DRY = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+       "\t.reg .b32 %r<2>;\n"
+       "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, 0;\n\tmov.u32 %r2, 0;\n"
+       "\tfoo.bar %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], DRY)
+check(rc == 0 and err == "", "the dry run of a module succeeds", "rc=%d %s" % (rc, err))
+check(not out.startswith(b"NVPTXIMG"), "the dry run writes no code", out[:40])
+lines = out.decode(errors="replace").splitlines()
+check(lines and lines[0] == "sm 120: instruction forms 4, without a NIR lowering 1",
+      "the dry run names the sm and counts the forms", lines[:1])
+mov_lines = [l for l in lines if l.startswith("mov.u32 ")]
+check(len(mov_lines) == 1 and mov_lines[0].startswith("mov.u32 2 uses, line ") and
+      mov_lines[0].endswith("the opcode has a NIR lowering"),
+      "the dry run counts the uses of a form", mov_lines)
+check(any(l.startswith("foo.bar ") and l.endswith("the opcode has no NIR lowering")
+          for l in lines),
+      "the dry run names a form the builder cannot lower", lines)
+check(any(l.startswith("ld.param.u64 1 use, line ") and
+          l.endswith("the opcode has a NIR lowering") for l in lines),
+      "the dry run names a form the builder lowers", lines)
+check(any(l.startswith("ret 1 use, line ") for l in lines),
+      "the dry run names the end of the function", lines)
+
+# A module the builder refuses: the dry run still answers.
+rc, out, err = run(["--sm", "120", "--dry"],
+                    HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n")
+check(rc == 0 and "foo.bar" in out.decode(errors="replace"),
+      "the dry run of a module the builder refuses still answers", out[:200])
+
+# The refused module is not lowered: a build of it refuses the form, and the
+# report says the opcode has no lowering.
+rc, out, err = run(["--sm", "120", "--dry"],
+                   HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n")
+check("foo.bar" in out.decode(errors="replace") and
+      "no NIR lowering" in out.decode(errors="replace"),
+      "the dry run says a made-up opcode has no lowering", out[:300])
+rc, out, err = run(["--sm", "120"],
+                   HEADER + ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n")
+check(rc == 1 and "the instruction foo is not supported" in err,
+      "a build refuses the form the dry run reported as unlowered", err)
+
+# More forms than the table starts with, with repeats of the first and the last:
+# the counts of the report are the counts of the uses.
+MANY = HEADER + ".visible .entry k()\n{\n" + "".join(
+    "\tfoo%d.bar %%r1;\n" % i for i in range(100)) + \
+    "\tfoo0.bar %r1;\n\tfoo0.bar %r1;\n\tfoo99.bar %r1;\n\tret;\n}\n"
+rc, out, err = run(["--sm", "120", "--dry"], MANY)
+text = out.decode(errors="replace")
+check(rc == 0 and "instruction forms 101," in text and
+      "foo0.bar 3 uses" in text and "foo99.bar 2 uses" in text and
+      "foo50.bar 1 use," in text,
+      "the dry run counts the uses of more forms than the table starts with",
+      text[:300])
+
+# The pointer of a stack slot that is shared on one path and global on the
+# other (clang -O0): the load through it is refused, never built for one space.
+with open(os.path.join(data, "spill_join_clang_o0.ptx")) as f:
+    rc, out, err = run(["--sm", "80"], f.read())
+check(rc == 1 and "an address that comes from a table or from a parameter of the kernel (or of a local object)" in err,
+      "a pointer kept in memory with two spaces is refused", err[:200])
+
+# A module that does not parse has no report: the dry run refuses it.
+rc, out, err = run(["--sm", "120", "--dry"], HEADER + ".visible .entry k(\n")
+check(rc == 1 and out == b"" and err != "",
+      "the dry run of a module that does not parse is refused", err)
+
+# A report that cannot be written is an error, not a truncated success.
+# (the report is larger than the buffer of stdout, so a write fails before the
+# flush at the end)
+BIG = HEADER + ".visible .entry k()\n{\n" + "".join(
+    "\tfoo%d.bar %%r1;\n" % i for i in range(3000)) + "\tret;\n}\n"
+with open("/dev/full", "wb") as full:
+    p = subprocess.run([helper, "--sm", "120", "--dry"], input=BIG.encode(),
+                       stdout=full, stderr=subprocess.PIPE)
+check(p.returncode == 1 and b"cannot write the report" in p.stderr,
+      "the dry run reports a report it cannot write", p.stderr)
+
+# The documented limit: the answer is about the opcode, so a form of a
+# lowered opcode that a build refuses is reported as lowered.  This pins the
+# limitation the README and the man page state.
+NOSPACE = HEADER + ".visible .entry k()\n{\n\t.reg .b64 %rd<3>;\n"
+NOSPACE += "\t.reg .b32 %r<2>;\n\tld.b32 %r1, [%rd2];\n\tret;\n}\n"
+rc, out, err = run(["--sm", "120", "--dry"], NOSPACE)
+check(rc == 0 and "ld.b32 1 use" in out.decode(errors="replace") and
+      "the opcode has a NIR lowering" in out.decode(errors="replace"),
+      "the dry run answers about the opcode of a form", out[:200])
+rc, out, err = run(["--sm", "120"], NOSPACE)
+check(rc == 0,
+      "a build lowers the form the dry run reported as lowered (a plain pointer is global)", err)
+
+# The forms clang emits for llama.cpp's kernels reach the dry run (step 4 of
+# #2433).  mma.sync carries nine modifiers: more than the parser took before.
+MMA = (HEADER + ".visible .entry k()\n{\n\t.reg .f32 %f<9>;\n"
+       "\t.reg .b32 %r<5>;\n"
+       "\tmma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+       "{%f1, %f2, %f3, %f4}, {%r1, %r2}, {%r3}, {%f5, %f6, %f7, %f8};\n"
+       "\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA)
+check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" in
+      out.decode(errors="replace"),
+      "the dry run reports the mma.sync form", err[:200])
+
+# The initializer of a module declaration is taken, so the modules of the
+# quantized kernels reach the dry run: vset4 is in mmvq, vsub4 in mmvq and
+# mmq, trap in the modules that carry the constant tables.
+def dry_initializer(name, decls, insn, form, lowered):
+    text = (HEADER + ".const .align 1 .b8 kv[4] = {1, 2, 3, 4};\n"
+            ".visible .entry k()\n{\n" + decls + "\t" + insn + "\n\tret;\n}\n")
+    rc, out, err = run(["--sm", "120", "--dry"], text)
+    check(rc == 0 and form in out.decode(errors="replace"), name, err[:200])
+    check(any(l.startswith(form + " ") and
+              l.endswith("the opcode has a NIR lowering")
+              for l in out.decode(errors="replace").splitlines()) == lowered,
+          name + ": lowered" if lowered else name + ": not lowered", out[:200])
+
+dry_initializer("the dry run reports the vset4 form", "\t.reg .b32 %r<5>;\n",
+                "vset4.u32.u32.ne %r1, %r2, %r3, %r4;", "vset4.u32.u32.ne", True)
+dry_initializer("the dry run reports the vsub4 form", "\t.reg .b32 %r<5>;\n",
+                "vsub4.u32.u32.u32 %r1, %r2, %r3, %r4;", "vsub4.u32.u32.u32", True)
+dry_initializer("the dry run reports the trap form", "", "trap;", "trap", True)
+
+# A build keeps the values of an initializer: the image is version 2, the
+# entry line ends with the bytes of the constant data and the data follows
+# the code (ptx_launch.h); the report says how many bytes there are.
+INIT = (HEADER + ".const .align 1 .b8 kv[4] = {1, 2, 3, 4};\n"
+        ".visible .entry k()\n{\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], INIT)
+head = out.split(b"\n", 2)
+fields = head[1].decode(errors="replace").split(" ") if len(head) > 2 else []
+check(rc == 0 and head[0] == b"NVPTXIMG 2" and len(fields) == 7 and
+      fields[6] == "4",
+      "a build with a table writes image version 2 and the size of the data",
+      (rc, out[:60], err[:200]))
+check(rc == 0 and out.find(b"\n\x01\x02\x03\x04\n") > 0,
+      "the image carries the bytes of the table after the code", out[:60])
+rc, js, err = run(["--sm", "120", "--json"], INIT)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc["kernels"][0]["const_bytes"] == 4 and
+      doc["abi"]["const_cbuf_index"] == 1 and
+      validate(doc, schema) is None,
+      "--json reports the constant data and follows the schema", js[:200])
+rc, out, err = run(["--sm", "120"], INIT.replace("{1, 2, 3, 4}", "{1, 2, 3, 4, 5}"))
+check(rc == 1 and "the array holds" in err,
+      "a build refuses more values than elements and says why", err[:200])
+rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n\tret;\n}\n")
+check(rc == 0 and out.startswith(b"NVPTXIMG 1\n"),
+      "a build with no table stays image version 1", out[:20])
+
+BRX = (HEADER + ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+       "\tbrx.idx %r1, $L_brx_0;\n"
+       "$L_brx_0: .branchtargets\n\t$L0,\n\t$L1;\n"
+       "$L0:\n\tret;\n$L1:\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], BRX)
+check(rc == 0 and "brx.idx" in out.decode(errors="replace"),
+      "the dry run reports the brx.idx form", err[:200])
+check(any(l.startswith("brx.idx ") and
+          l.endswith("the opcode has a NIR lowering")
+          for l in out.decode(errors="replace").splitlines()),
+      "the dry run reports brx.idx as lowered", out[:200])
+
+# .noreturn stands between the parameter list and the body, so the modules of
+# fattn and fattn-mma reach the dry run: ldmatrix and cp.async are behind it.
+LDMATRIX = (HEADER + ".func f()\n.noreturn;\n"
+            ".visible .entry k()\n{\n\t.reg .b32 %r<5>;\n"
+            "\t.reg .b64 %rd<2>;\n"
+            "\tldmatrix.sync.aligned.m8n8.x4.b16 "
+            "{%r1, %r2, %r3, %r4}, [%rd1];\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], LDMATRIX)
+check(rc == 0 and "ldmatrix.sync.aligned.m8n8.x4.b16" in
+      out.decode(errors="replace"),
+      "the dry run reports the ldmatrix form", err[:200])
+
+CPASYNC = (HEADER + ".func f()\n.noreturn;\n"
+           ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+           "\t.reg .b64 %rd<2>;\n"
+           "\tcp.async.cg.shared.global [%r1], [%rd1], 16;\n"
+           "\tcp.async.wait_all;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], CPASYNC)
+check(rc == 0 and "cp.async.cg.shared.global" in out.decode(errors="replace") and
+      "cp.async.wait_all" in out.decode(errors="replace"),
+      "the dry run reports the cp.async forms", err[:200])
+
+# ldmatrix lowers to NAK's LDSM through the shared-matrix NIR intrinsic.
+LDMATRIX = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<5>;\n\t.shared .align 16 .b8 smem[64];\n"
+            "\tld.param.u64 %rd1, [p];\n"
+            "\tldmatrix.sync.aligned.m8n8.x4.b16 {%r1, %r2, %r3, %r4}, [smem];\n"
+            "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], LDMATRIX)
+check(rc == 0 and "ldmatrix.sync.aligned.m8n8.x4.b16" in
+      out.decode(errors="replace"),
+      "the dry run reports the ldmatrix form", err[:200])
+check(any(l.startswith("ldmatrix.sync.aligned.m8n8.x4.b16 ") and
+          l.endswith("the opcode has a NIR lowering")
+          for l in out.decode(errors="replace").splitlines()),
+      "the dry run reports ldmatrix as lowered", out[:200])
+
+# mma lowers to NAK's HMMA and IMMA through the cooperative-matrix intrinsic.
+MMA = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+       "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
+       "\tmma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+       "{%r1, %r2, %r3, %r4}, {%r5, %r6, %r7, %r8}, {%r9, %r10}, "
+       "{%r1, %r2, %r3, %r4};\n"
+       "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA)
+check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" in
+      out.decode(errors="replace"),
+      "the dry run reports the mma form", err[:200])
+check(any(l.startswith("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 ") and
+          l.endswith("the opcode has a NIR lowering")
+          for l in out.decode(errors="replace").splitlines()),
+      "the dry run reports mma as lowered", out[:200])
+
+# The other two forms of the README's table, compiled through the dry run.
+MMA_F16 = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+           "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
+           "\tmma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 "
+           "{%r1, %r2}, {%r5, %r6, %r7, %r8}, {%r9, %r10}, {%r1, %r2};\n"
+           "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA_F16)
+check(rc == 0 and "mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16" in
+      out.decode(errors="replace"),
+      "the dry run reports the f16-accumulate mma form", err[:200])
+MMA_S8 = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+          "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
+          "\tmma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+          "{%r1, %r2, %r3, %r4}, {%r5, %r6, %r7, %r8}, {%r9, %r10}, "
+          "{%r1, %r2, %r3, %r4};\n"
+          "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry"], MMA_S8)
+check(rc == 0 and "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32" in
+      out.decode(errors="replace"),
+      "the dry run reports the integer mma form", err[:200])
+
+# A call of our libdevice: the module declares it .extern, the libdevice
+# (a PTX module, compiled from lib/cuda-native/libdevice) defines it.
+LIB_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_min "
+            "(.param .b32 __nv_min_param_0, .param .b32 __nv_min_param_1);\n"
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+            "\tmov.b32 %r1, 5;\n\tmov.b32 %r2, 7;\n\t{\n"
+            "\t.param .b32 param0;\n\t.param .b32 param1;\n"
+            "\t.param .b32 retval0;\n"
+            "\tst.param.b32 [param1], %r2;\n\tst.param.b32 [param0], %r1;\n"
+            "\tcall.uni (retval0), __nv_min, (param0, param1);\n"
+            "\tld.param.b32 %r3, [retval0];\n\t}\n"
+            "\tst.global.b32 [%rd1], %r3;\n\tret;\n}\n")
+LIB = os.path.join(data, "libdevice", "min.ptx")
+rc, out, err = run(["--sm", "120"], LIB_CALL)
+check(rc == 1 and "has no body" in err,
+      "a libdevice call without the libdevice is refused", err[:200])
+rc, out, err = run(["--sm", "120", "--libdevice", LIB], LIB_CALL)
+check(rc == 0 and out.startswith(b"NVPTXIMG 1"),
+      "the libdevice call resolves against our libdevice", err[:200])
+rc, out, err = run(["--sm", "120", "--dry", "--libdevice", LIB], LIB_CALL)
+check(rc == 0 and "not in the module or the libdevice" not in err,
+      "the dry run finds the call in the libdevice", err[:200])
+rc, out, err = run(["--sm", "120", "--dry", "--libdevice", LIB],
+                   LIB_CALL.replace("__nv_min", "__nv_nope"))
+check(rc == 0 and
+      "warning: the call of __nv_nope is not in the module or the libdevice"
+      in err and "1 call cannot be linked" in err,
+      "the dry run names a call the libdevice does not define, once",
+      err[:200])
+
+# The declarations a linked function names are copied with it.
+LIB_TAB = os.path.join(data, "libdevice", "tab.ptx")
+TAB_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_tab "
+            "(.param .b32 __nv_tab_param_0);\n"
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+            "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+            "\tmov.b32 %r1, 5;\n\t{\n\t.param .b32 param0;\n"
+            "\t.param .b32 retval0;\n"
+            "\tst.param.b32 [param0], %r1;\n"
+            "\tcall.uni (retval0), __nv_tab, (param0);\n"
+            "\tld.param.b32 %r2, [retval0];\n\t}\n"
+            "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--libdevice", LIB_TAB], TAB_CALL)
+check(rc == 0 and out.startswith(b"NVPTXIMG 2"),
+      "the declarations of a linked function are copied with it and its "
+      "table is compiled", err[:200])
+
+# The dry run follows the calls of the linked functions, once each.
+LIB_CALLS = os.path.join(data, "libdevice", "calls.ptx")
+A_CALL = (HEADER + ".extern .func (.param .b32 func_retval0) __nv_a "
+          "(.param .b32 __nv_a_param_0);\n"
+          ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+          "\t.reg .b32 %r<6>;\n\tld.param.u64 %rd1, [p];\n"
+          "\tmov.b32 %r1, 5;\n\t{\n\t.param .b32 param0;\n"
+          "\t.param .b32 retval0;\n"
+          "\tst.param.b32 [param0], %r1;\n"
+          "\tcall.uni (retval0), __nv_a, (param0);\n"
+          "\tld.param.b32 %r2, [retval0];\n\t}\n"
+          "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120", "--dry", "--libdevice", LIB_CALLS], A_CALL)
+check(rc == 0 and err.count("the call of __nv_b") == 1,
+      "the dry run follows the calls of the linked functions, once",
+      err[:200])
+
+# The SM is checked before the report: a dry run of an unknown SM is refused,
+# so the report cannot name an SM the schema does not take.
+rc, out, err = run(["--sm", "10", "--dry", "--json"], DRY)
+check(rc == 1 and out == b"" and "the SM 10 is not known" in err,
+      "a dry run of an unknown SM is refused", "rc=%d %r" % (rc, err))
+
+# The JSON of the dry run.
+rc, js, err = run(["--sm", "120", "--dry", "--json"], DRY)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and doc.get("schema_version") == 1 and doc.get("sm") == 120,
+      "the dry run --json has the schema version and the sm", js[:120])
+dry_schema = json.load(open(os.path.join(data, "..", "..",
+                                         "nvptx-compile.dry.schema.json")))
+check(validate(doc, dry_schema) is None, "the dry run --json follows its schema",
+      validate(doc, dry_schema))
+forms = {f["name"]: f for f in doc.get("forms", [])}
+check(forms.get("mov.u32", {}).get("count") == 2 and
+      forms.get("mov.u32", {}).get("lowered") is True and
+      forms.get("foo.bar", {}).get("lowered") is False and
+      doc.get("unlowered_forms") == 1,
+      "the dry run --json names the forms and the unlowered ones", doc)
+
+
+def described(schema, path="$"):
+    """Every property of a schema says what it is (the dry report is read by
+    people who did not write it)."""
+    for k, v in schema.get("properties", {}).items():
+        if not v.get("description"):
+            return path + "." + k + " has no description"
+        e = described(v, path + "." + k)
+        if e:
+            return e
+    if isinstance(schema.get("items"), dict):
+        return described(schema["items"], path + "[]")
+    return None
+
+
+check(described(dry_schema) is None, "every property of the dry schema says what it is",
+      described(dry_schema))
+
+# The fences survive to the final code.  The test reads the code NAK emits
+# (NAK_DEBUG=print lists the final instructions, each with its delay): a fence
+# that builds with status 0 and leaves no MEMBAR in it is a fence lost without
+# a word.  Nothing but the fence stands between the two accesses.
+ALL_SMS = [50, 52, 53, 60, 61, 62, 70, 72, 75, 80, 86, 87, 89, 90, 100, 101,
+           103, 110, 120, 121]
+SCOPE_WIDTH = {"cta": 0, "gpu": 1, "sys": 2}
+MEMBAR_RE = re.compile(r"\bmembar\.\S*?\.(cta|gpu|sys)\b")
+STORE_RE = re.compile(r"\bst\.global\b")
+ATOM_RE = re.compile(r"\batom\.")
+
+
+def final_code(sm, text):
+    """The status and the final instructions of a module at one SM."""
+    rc, lines, _ = final_code_err(sm, text)
+    return rc, lines
+
+
+def final_code_err(sm, text):
+    """final_code, and the diagnostic the compiler printed (-1 on a timeout)."""
+    env = dict(os.environ, NAK_DEBUG="print")
+    try:
+        p = subprocess.run([helper, "--sm", str(sm)], input=text.encode(),
+                           capture_output=True, env=env, timeout=120)
+    except subprocess.TimeoutExpired:
+        return -1, [], "timed out"
+    err = p.stderr.decode(errors="replace")
+    return (p.returncode, [ln.strip() for ln in err.splitlines() if "// delay=" in ln],
+            err)
+
+
+def positions(lines, regex):
+    """The index of each line of the final code that the pattern matches."""
+    return [i for i, ln in enumerate(lines) if regex.search(ln)]
+
+
+def membars(lines):
+    """(index, scope) of each MEMBAR of the final code."""
+    found = []
+    for i, ln in enumerate(lines):
+        m = MEMBAR_RE.search(ln)
+        if m:
+            found.append((i, m.group(1)))
+    return found
+
+
+def fence_between(lines, first, second, asked):
+    """Is there a MEMBAR of the asked scope or wider between the two indexes?"""
+    return any(first < i < second and SCOPE_WIDTH[s] >= SCOPE_WIDTH[asked]
+               for i, s in membars(lines))
+
+
+def fence_pre(sm):
+    return (".version 9.0\n.target sm_%d\n.address_size 64\n" % sm + ENTRY +
+            "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd1, %rd1;\n"
+            "\tst.global.u32 [%rd1], 1;\n")
+
+
+FENCE_POST = "\tst.global.u32 [%rd1+4], 2;\n\tret;\n}\n"
+FENCE_FORMS = [(op, scope) for op in ("membar.%s", "fence.sc.%s", "fence.acq_rel.%s",
+                                      "fence.acquire.%s", "fence.release.%s")
+               for scope in ("cta", "gpu", "sys")]
+for sm in ALL_SMS:
+    for op, scope in FENCE_FORMS:
+        text = op % ("gl" if (op.startswith("membar") and scope == "gpu") else scope)
+        rc, lines = final_code(sm, fence_pre(sm) + "\t" + text + ";\n" + FENCE_POST)
+        stores = positions(lines, STORE_RE)
+        check(rc == 0 and len(stores) == 2 and
+              fence_between(lines, stores[0], stores[1], scope),
+              "SM %d: %s stands between the two stores, of its scope or wider" %
+              (sm, text), "rc=%d stores=%s membars=%s" % (rc, stores, membars(lines)))
+
+# Two fences with a store between them: both survive.
+for sm in ALL_SMS:
+    rc, lines = final_code(sm, fence_pre(sm) + "\tmembar.gl;\n"
+                           "\tst.global.u32 [%rd1+8], 3;\n\tmembar.sys;\n" + FENCE_POST)
+    check(rc == 0 and len(membars(lines)) >= 2,
+          "SM %d: two fences with a store between them leave two MEMBAR" % sm,
+          "rc=%d membars=%s" % (rc, membars(lines)))
+
+# The fences of an atomic: a release one before it, an acquire one after it, of
+# the scope the atomic names or wider.
+ATOM_FORMS = [("release", True, False), ("acquire", False, True),
+              ("acq_rel", True, True)]
+for sm in ALL_SMS:
+    for sem, before, after in ATOM_FORMS:
+        for scope in ("gpu", "sys"):
+            text = fence_pre(sm) + ("\tatom.%s.%s.global.add.u32 %%r1, [%%rd1+4], 1;\n"
+                                    "%s\tret;\n}\n" %
+                                    (sem, scope,
+                                     "\tst.global.u32 [%rd1+8], 2;\n" if after else ""))
+            rc, lines = final_code(sm, text)
+            first = positions(lines, STORE_RE)[0:1]
+            atom = positions(lines, ATOM_RE)
+            last = positions(lines, STORE_RE)[-1:] if after else []
+            ok_before = (not before) or (first and atom and
+                                         fence_between(lines, first[0], atom[0], scope))
+            ok_after = (not after) or (last and atom and
+                                       fence_between(lines, atom[-1], last[0], scope))
+            check(rc == 0 and atom and ok_before and ok_after,
+                  "SM %d: atom.%s.%s keeps its fence%s of the scope or wider" %
+                  (sm, sem, scope, "s" if before and after else ""),
+                  "rc=%d atom=%s membars=%s" % (rc, atom, membars(lines)))
+
+# Nothing with an effect vanishes.  Every module of the corpus (tests/data/*.ptx)
+# is built at SM 120 and at the SM it targets; for each kind of instruction with
+# an effect that the PTX has, the final code has one of that kind.  A module the
+# compiler refuses on purpose is named here and must stay refused.
+REFUSED_ON_PURPOSE = {"spill_join_clang_o0.ptx": "an address that comes from a table or from a parameter of the kernel (or of a local object)"}
+EFFECTS = (
+    ("a store to global or shared memory",
+     r"^\s*(@\S+\s+)?st(\.\w+)*\.(global|shared)\b", r"\bst\.(global|shared)\b"),
+    ("an atom or a red", r"^\s*(@\S+\s+)?(atom|red)\b", r"\b(atom|red)\."),
+    ("a fence", r"^\s*(@\S+\s+)?(membar|fence)\b", r"\bmembar\."),
+    ("a barrier", r"^\s*(@\S+\s+)?(bar|barrier)\.sync\b", r"\bbar\.sync\b"),
+    ("a trap", r"^\s*(@\S+\s+)?trap\b", r"\bbpt\.trap\b"),
+    ("a nanosleep", r"^\s*(@\S+\s+)?nanosleep\b", r"\bnanosleep\b"),
+)
+
+
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+corpus = sorted(n for n in os.listdir(data) if n.endswith(".ptx"))
+check(len(corpus) >= 10, "the corpus of tests/data has its modules", str(corpus))
+for name in corpus:
+    text = read(name).decode()
+    code = strip_comments(text)
+    target = re.search(r"^\.target\s+sm_(\d+)", code, re.M)
+    for sm in sorted({120, int(target.group(1)) if target else 120}):
+        rc, lines, err = final_code_err(sm, text)
+        if name in REFUSED_ON_PURPOSE:
+            check(rc == 1 and REFUSED_ON_PURPOSE[name] in err,
+                  "SM %d: %s stays refused, with its diagnostic" % (sm, name),
+                  "rc=%d %s" % (rc, err.splitlines()[:1]))
+            continue
+        check(rc == 0, "SM %d: %s builds" % (sm, name), "rc=%d" % rc)
+        final = "\n".join(lines)
+        for what, src, dst in EFFECTS:
+            if re.search(src, code, re.M):
+                check(re.search(dst, final) is not None,
+                      "SM %d: %s of %s is in the final code" % (sm, what, name),
+                      "no line of the final code matches %s (%d lines)" % (dst, len(lines)))
 
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

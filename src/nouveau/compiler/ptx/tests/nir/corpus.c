@@ -125,9 +125,9 @@ test_corpus(void)
 static void
 test_errors(void)
 {
-   check_error("error: a vote",
-               ".visible .entry k()\n{\n\tvote.sync.all.pred %p1, %p2, -1;\n\tret;\n}\n",
-               "the instruction vote is not supported yet");
+   check_error("error: an instruction the builder does not lower",
+               ".visible .entry k()\n{\n\tfoo.bar %r1;\n\tret;\n}\n",
+               "the instruction foo is not supported yet");
 
    check_error("error: a call of a function that is not there",
                ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n",
@@ -149,12 +149,16 @@ test_errors(void)
    check_error("error: a vector operand",
                ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
                "\tmov.v2.b32 %r1, {%r1, %r2};\n\tret;\n}\n",
-               "the operand of the instruction is not supported yet");
+               "the vector-qualified mov.v2 is not supported; split it into scalar "
+               "moves, or write mov.b32 {a, b}, r to unpack and mov.b32 r, "
+               "{a, b} to pack");
 
    check_error("error: a vector destination",
                ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
                "\tmov.v2.b32 {%r1, %r2}, {%r1, %r2};\n\tret;\n}\n",
-               "the first operand of the instruction mov is not a register");
+               "the vector-qualified mov.v2 is not supported; split it into scalar "
+               "moves, or write mov.b32 {a, b}, r to unpack and mov.b32 r, "
+               "{a, b} to pack");
 
    check_error("error: a 32-bit address space",
                ".version 9.0\n.target sm_120\n.address_size 32\n"

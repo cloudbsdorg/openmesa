@@ -3,6 +3,7 @@ workgroup_size: 0, 0, 0 (variable)
 max_subgroup_size: 128
 min_subgroup_size: 1
 decl_var ssbo INTERP_MODE_NONE none uint8_t[20] param (0, 0, 0)
+decl_var constant INTERP_MODE_NONE none uint8_t[1] const
 decl_var  INTERP_MODE_NONE none uint8_t[1] local
 decl_var shared INTERP_MODE_NONE none uint8_t[1] shared
 decl_var global INTERP_MODE_NONE none uint8_t[] global

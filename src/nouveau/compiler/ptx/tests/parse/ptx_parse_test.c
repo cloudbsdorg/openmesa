@@ -18,11 +18,13 @@ main(void)
 {
    run_samples();
    run_hand();
+   run_forms();
    run_roundtrip();
    run_limits();
    run_diagnostics();
    run_lists();
    run_scopes();
+   run_modifiers();
    run_tree();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);

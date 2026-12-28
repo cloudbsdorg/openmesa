@@ -1,0 +1,19 @@
+// P3: a local pointer at [frame+0..8) and plain data at [frame+8..12).
+// The load of the data is disjoint from the pointer: it keeps the data.
+.version 8.0
+.target sm_80
+.address_size 64
+.visible .entry k(.param .u64 out, .param .u32 c)
+{
+.reg .pred %p<2>; .reg .b32 %r<4>; .reg .b64 %rd<8>;
+.local .align 8 .b8 sp[32];
+ld.param.u64 %rd1, [out];
+ld.param.u32 %r1, [c];
+mov.u64 %rd3, sp;
+add.u64 %rd4, %rd3, 8;
+st.local.u64 [%rd3], %rd4;
+st.local.u32 [%rd3+8], %r1;
+ld.local.u32 %r2, [%rd3+8];
+st.global.u32 [%rd1], %r2;
+ret;
+}

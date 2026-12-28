@@ -17,6 +17,7 @@
 #include "ptx_test_util.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -33,6 +34,8 @@ extern const char test_header[46];
 struct ev {
    uint32_t in[8]; /* the words of constant buffer 0 the NIR reads */
    unsigned lane;
+   const uint8_t *cdata; /* the constant data of the shader */
+   unsigned csize;
    bool bad;
    /* The values computed so far: the NIR is a graph, not a tree. */
    const nir_def *key[1024];
@@ -46,6 +49,21 @@ lower_full(void *ctx, const char *body, const char *entry,
 
 void
 refused(const char *name, const char *body, const char *entry, const char *msg);
+
+/*
+ * A refusal of a kernel of one instruction, with the registers the tests
+ * use: a 64-bit address, a 32-bit value, a predicate, a float and a 64-bit
+ * value.
+ */
+void
+refused_insn(const char *name, const char *insn, const char *msg);
+
+/* One row of a table of refusals: the check, the instruction and the message. */
+struct ptx_refusal {
+   const char *name;
+   const char *insn;
+   const char *msg;
+};
 
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
@@ -62,22 +80,47 @@ count_functions(nir_shader *shader);
 uint64_t
 ev_def(struct ev *e, nir_def *d);
 
+/*
+ * The value a kernel stores to the address of its parameter, or false when
+ * the kernel is refused or the value cannot be computed.
+ */
+bool
+eval_stored(void *ctx, const char *body, const char *entry,
+            struct ptx_diag *diag, uint64_t *value);
+
+/* The most failure diagnostics one test group prints. */
+#define PTX_TEST_MAX_FAILURES 5
+
+/*
+ * One case of a feature test: build the kernel of the body, evaluate the
+ * 32-bit value it stores, compare it with the reference and print a wrong one
+ * (the first PTX_TEST_MAX_FAILURES of the group, counted in shown).  The body
+ * belongs to the caller's context.  Returns true when the value is right.
+ */
+bool
+eval_case(const char *body, const char *entry, uint64_t want,
+          unsigned *shown, const char *what, ...);
+
+/* The same for a 64-bit value: the whole of it is compared. */
+bool
+eval_case64(const char *body, const char *entry, uint64_t want,
+            unsigned *shown, const char *what, ...);
+
 uint32_t
 f2u(float f);
 
 float
 u2f(uint32_t u);
 
-void
-run_sync(void);
+/* The groups of checks: one function each, called by ptx_features_test.c. */
+typedef void feature_group(void);
 
-void
-run_bits_div(void);
-
-void
-run_fma(void);
-
-void
-run_calls(void);
+feature_group
+   run_sync, run_bits_div, run_fma, run_calls, run_select_neg, run_dot,
+   run_bitfield, run_counts, run_sqrt, run_cvt, run_wide, run_copysign,
+   run_rcp, run_mem, run_constdata, run_localinit, run_joins, run_spills,
+   run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
+   run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
+   run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep;
 
 #endif
