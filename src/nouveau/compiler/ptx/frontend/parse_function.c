@@ -62,6 +62,40 @@ ptx_parse_branchtargets(struct ptx_parser *p, struct ptx_stmt *stmt)
    return true;
 }
 
+/* Count and keep one statement of a body. */
+static bool
+ptx_add_stmt(struct ptx_parser *p, struct ptx_dyn *stmts, const struct ptx_stmt *stmt)
+{
+   if (!ptx_count_stmt(p))
+      return false;
+   if (!ptx_count_node(p))
+      return false;
+   if (!ptx_dyn_add(stmts, stmt))
+      return ptx_oom(p);
+   return true;
+}
+
+/* A declaration of a body: ".reg .b32 a, b;" is one statement for each name, and the registers named without a % are kept. */
+static bool
+ptx_parse_decl_stmt(struct ptx_parser *p, struct ptx_dyn *stmts, struct ptx_stmt *stmt)
+{
+   enum ptx_space space;
+
+   if (!ptx_space_from_name(p->tok.text, &space))
+      return ptx_error(p, &p->tok, "unknown directive %s", p->tok.text);
+   if (!ptx_parse_decl(p, &stmt->u.decl, false))
+      return false;
+   stmt->kind = PTX_STMT_DECL;
+   if (!ptx_note_reg(p, &stmt->u.decl))
+      return false;
+   while (ptx_is_punct(p, ",")) {
+      if (!ptx_add_stmt(p, stmts, stmt) || !ptx_parse_decl_next(p, &stmt->u.decl) ||
+          !ptx_note_reg(p, &stmt->u.decl))
+         return false;
+   }
+   return true;
+}
+
 /* Read one statement of a function body. */
 static bool
 ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
@@ -80,16 +114,8 @@ ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
       if (ptx_is_perf_directive(t->text))
          return ptx_parse_perf_directives(p, f, false);
 
-      {
-         enum ptx_space space;
-
-         if (!ptx_space_from_name(t->text, &space))
-            return ptx_error(p, t, "unknown directive %s", t->text);
-
-         if (!ptx_parse_decl(p, &stmt.u.decl, false))
-            return false;
-         stmt.kind = PTX_STMT_DECL;
-      }
+      if (!ptx_parse_decl_stmt(p, stmts, &stmt))
+         return false;
    } else {
       const struct ptx_token *nx = ptx_peek(p);
 
@@ -122,14 +148,7 @@ ptx_parse_stmt(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts)
       }
    }
 
-   if (!ptx_count_stmt(p))
-      return false;
-   if (!ptx_count_node(p))
-      return false;
-   if (!ptx_dyn_add(stmts, &stmt))
-      return ptx_oom(p);
-
-   return true;
+   return ptx_add_stmt(p, stmts, &stmt);
 }
 
 /*
@@ -144,6 +163,8 @@ static bool
 ptx_parse_scope(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts,
                 unsigned depth)
 {
+   unsigned regs_mark = p->regs.n; /* the registers of this scope go out of sight with it */
+
    /* Time: O(n) Space: O(n) */
    for (;;) {
       const struct ptx_token *t = &p->tok;
@@ -152,8 +173,10 @@ ptx_parse_scope(struct ptx_parser *p, struct ptx_func *f, struct ptx_dyn *stmts,
          return ptx_error(p, t, "unexpected end of file");
 
       /* The brace that closes the scope belongs to the caller. */
-      if (ptx_is_punct(p, "}"))
+      if (ptx_is_punct(p, "}")) {
+         p->regs.n = regs_mark;
          return true;
+      }
 
       if (ptx_is_punct(p, "{")) {
          struct ptx_stmt stmt;

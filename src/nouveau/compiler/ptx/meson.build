@@ -112,6 +112,7 @@ nvptx_parse_test = executable(
     files('tests/parse/roundtrip.c'),
     files('tests/parse/samples.c'),
     files('tests/parse/modifiers.c'),
+    files('tests/parse/namelist.c'),
     files('tests/parse/scope_util.c'),
     files('tests/parse/scopes.c'),
     files('tests/parse/tree.c'),
@@ -405,6 +406,33 @@ test(
   prog_python,
   args : [files('tests/nvptx_device_test.py'), nvptx_compile],
   suite : ['nvptx'],
+)
+
+# CloudBSD fork: the programs for the card (tests/card/): the runner, the stand-in library that computes nothing, and the
+# test of both.  The runner opens a libcuda by path, so it links nothing.
+nvptx_card_runner = executable(
+  'nvptx_card_runner',
+  files('tests/card/card_runner.c'),
+  dependencies : [dep_dl],
+)
+
+nvptx_card_standin = shared_library(
+  'nvptx_card_standin',
+  files('tests/card/card_standin.c'),
+  include_directories : include_directories('tests/card'),
+)
+
+test(
+  'nvptx_card',
+  prog_python,
+  args : [
+    files('tests/card/card_selftest.py'),
+    nvptx_compile,
+    nvptx_card_runner,
+    nvptx_card_standin,
+  ],
+  suite : ['nvptx'],
+  timeout : 600,
 )
 
 install_man('nvptx-compile.1')

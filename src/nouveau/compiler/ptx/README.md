@@ -62,7 +62,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/arith.c` | mov and the arithmetic table (add, sub, mul, mad, fma, div, rem), neg and rcp |
 | `middle/float_arith.c` | the float forms of the arithmetic: min and max, div of f32, the fused forms, mul of f16x2 |
 | `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
-| `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
+| `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` (two bytes of a b16, four bytes or two halves of a b32, two words or four halves of a b64) |
 | `middle/abs.c` | abs |
 | `middle/splitaddr.c` | an access through the selp of two addresses (a local object and a pointer): built twice behind the predicate, one copy for each address |
 | `middle/addruse.c` | which registers of a function are ever used as an address (a loop keeps the space of those only) |
@@ -118,7 +118,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `chips/ptx_chips.h` | the SM registry: the row, the family and the lookup |
 | `chips/chips.c` | the list of the SM families and the lookup |
 | `chips/sm<N>x.c` | the SMs of one family (sm5x, sm6x, sm7x, sm8x, sm9x, sm10x, sm11x, sm12x) |
-| `tests/parse/` | the parser test (nvptx_parse_test), one file per concern; `ptx_parse_test.c` is main |
+| `tests/parse/` | the parser test (nvptx_parse_test), one file per concern; `ptx_parse_test.c` is main; `namelist.c` is the lists of names (`.reg .b8 b0, b1;`) and the registers named without a `%` |
+| `tests/card/` | the programs for a real card: see "The card programs" below |
 | `tests/nir/` | the NIR builder test (ptx_nir_test), one file per concern |
 | `tests/features/` | the feature test (ptx_features_test): barriers, atomics, division, fma, calls |
 | `tests/features/splitaddr.c` | an access through the selp of two addresses: two spaces (split behind the predicate) and one space (ordinary) |
@@ -833,3 +834,29 @@ missing or different fails the test.
 The two programs share what they have in common, the counts of the checks,
 the reading of the files and the parsing of a file: that is
 `tests/ptx_test_util.h`.
+
+## The card programs
+
+Nothing this compiler makes has run on a card until `tests/card/` runs.  It holds small PTX kernels, one for each
+family of instructions the compiler builds (integer, float with and without `.ftz`, conversions, `f32x2`, min and
+max of three, `ex2`, `lg2`, `sqrt`, `rcp`, `div`, atomics, barriers and shared memory, shuffles and votes, local
+and constant memory, tables of addresses, `selp`, `cp.async`, calls, loops), each reading its inputs from a buffer and
+writing its results to another, with the inputs and the expected results made on the host (`card_fmt.py` and
+`card_fref.py` compute the floats from exact rational numbers; the specials come first: zeros, denormals, NaN,
+infinity, halfway cases of the roundings, then a dense sweep).
+
+    sh tests/card/run.sh --libcuda LIBCUDA --compiler NVPTX_COMPILE --runner NVPTX_CARD_RUNNER --out DIR
+
+`card_gen.py` writes the programs and the files for each (`.ptx`, `.in`, `.exp`, `.poison`, `.spec`), `nvptx_card_runner`
+loads each with the driver (`cuModuleLoadData`, which runs `CUDA_NATIVE_PTX_COMPILER`), fills the output with the poison,
+launches, and writes `.got` and `.status`; `card_compare.py` says for each program PASS, FAIL (naming the program, element,
+word, input, expected and received bits), PARTLY RUN or NOT RUN.  A program the driver did not run, or whose kernel
+wrote none of its words, is NOT RUN and is never counted as right; a program that needs a newer target than `--sm` (the
+text carries the chosen `.target`) is listed as NOT FOR TARGET, apart from NOT RUN; an unknown program name, an empty
+selection and a comparison of nothing are errors; the exit status is 0 only when every program passed
+(1 for a failure, 3 when nothing failed and some did not run or are not for this target).  The approximate instructions are compared to the
+bound of the manual (`ex2` 2 ulp, `lg2` 2^-22, `rcp.approx` 1 ulp), not for equality.  `unit_error` measures
+`rsqrt.approx`, `rcp.approx`, `ex2` and `lg2` of the unit over a dense sweep and writes the largest relative error
+in each direction to `DIR/unit_error.txt`: that is the real margin of the exact `sqrt.rn`.  `nvptx_card_standin` is a
+libcuda that computes nothing: `tests/card/card_selftest.py` (the test `nvptx_card`) runs the runner against it and
+requires every program to come out NOT RUN, and tests the comparison itself and the references.

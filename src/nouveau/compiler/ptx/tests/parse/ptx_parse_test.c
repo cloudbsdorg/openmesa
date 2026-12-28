@@ -25,6 +25,7 @@ main(void)
    run_lists();
    run_scopes();
    run_modifiers();
+   run_namelist();
    run_tree();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);

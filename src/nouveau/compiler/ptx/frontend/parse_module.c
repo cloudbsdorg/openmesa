@@ -38,6 +38,16 @@ ptx_parse_module_decl(struct ptx_parser *p)
 
    d.linkage = linkage;
 
+   /* a list of names ("a, b;"): one declaration for each */
+   while (ptx_is_punct(p, ",")) {
+      if (!ptx_count_node(p))
+         return false;
+      if (!ptx_dyn_add(&p->decls, &d))
+         return ptx_oom(p);
+      if (!ptx_parse_decl_next(p, &d))
+         return false;
+   }
+
    if (!ptx_count_node(p))
       return false;
    if (!ptx_dyn_add(&p->decls, &d))
@@ -164,6 +174,7 @@ ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag)
    ptx_dyn_init(&p.target_flags, mem_ctx, sizeof(char *));
    ptx_dyn_init(&p.funcs, mem_ctx, sizeof(struct ptx_func));
    ptx_dyn_init(&p.decls, mem_ctx, sizeof(struct ptx_decl));
+   ptx_dyn_init(&p.regs, mem_ctx, sizeof(const char *));
 
    m = rzalloc(mem_ctx, struct ptx_module);
    if (!m) {

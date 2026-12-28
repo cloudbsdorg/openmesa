@@ -164,7 +164,7 @@ static const struct {
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "sqrt" }, ptx_nir_lower_sqrt },
-   { { "ex2", "lg2" }, ptx_nir_lower_exp_log },
+   { { "ex2", "lg2", "rsqrt" }, ptx_nir_lower_exp_log },
    { { "copysign" }, ptx_nir_lower_copysign },
    { { "trap", "brkpt" }, lower_trap },
    { { "mapa" }, ptx_nir_lower_mapa },

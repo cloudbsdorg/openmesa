@@ -58,6 +58,8 @@ struct ptx_parser {
    struct ptx_dyn target_flags;
    struct ptx_dyn funcs;
    struct ptx_dyn decls;
+   /* The names of the registers declared without a '%' in the scopes that are open ("b0"): an operand with such a name is a register. */
+   struct ptx_dyn regs;
    /* The statements of the function that is being read, the operands of
     * the module and the nodes of the tree of the module: they have a
     * limit, so that a module cannot grow its tree without bound.
@@ -109,6 +111,14 @@ ptx_type_from_name(const char *name, enum ptx_type *out);
 bool
 ptx_is_sreg(const char *name);
 
+/* The registers of a declaration, named without a '%', are kept for the operands that name them. */
+bool
+ptx_note_reg(struct ptx_parser *p, const struct ptx_decl *d);
+
+/* Does the name belong to such a register of an open scope? */
+bool
+ptx_is_declared_reg(const struct ptx_parser *p, const char *name);
+
 bool
 ptx_is_target_flag(const char *name);
 
@@ -132,6 +142,13 @@ ptx_skip_loc(struct ptx_parser *p);
 
 bool
 ptx_parse_decl(struct ptx_parser *p, struct ptx_decl *d, bool in_params);
+
+bool
+ptx_parse_decl_tail(struct ptx_parser *p, struct ptx_decl *d, bool in_params);
+
+/* The next name of "a, b, c;", after the ',' that ptx_parse_decl left. */
+bool
+ptx_parse_decl_next(struct ptx_parser *p, struct ptx_decl *d);
 
 bool
 ptx_parse_param_list(struct ptx_parser *p, struct ptx_decl **out,

@@ -171,7 +171,7 @@ ev_alu_component(struct ev *e, nir_alu_instr *alu, unsigned comp)
    if (bit_size == 0)
       bit_size = 32;
 
-   mufu = ev_mufu_flushes && (alu->op == nir_op_fexp2 || alu->op == nir_op_flog2);
+   mufu = ev_mufu_flushes && (alu->op == nir_op_fexp2 || alu->op == nir_op_flog2 || alu->op == nir_op_frsq);
    if (mufu)
       src[0][0].f32 = ev_flushed(src[0][0].f32);
    nir_eval_const_opcode(alu->op, dest, NULL, alu->def.num_components,

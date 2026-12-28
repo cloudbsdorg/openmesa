@@ -208,6 +208,17 @@ ptx_parse_decl(struct ptx_parser *p, struct ptx_decl *d, bool in_params)
       return ptx_oom(p);
    ptx_next(p);
 
+   return ptx_parse_decl_tail(p, d, in_params);
+}
+
+/*
+ * The rest of a declaration after its name: the size or the count, an initializer, and the ';'.
+ * A declaration of a list of names ("a, b, c;") stops at a ',' that the caller goes on with
+ * (ptx_parse_decl_next).
+ */
+bool
+ptx_parse_decl_tail(struct ptx_parser *p, struct ptx_decl *d, bool in_params)
+{
    if (!ptx_parse_decl_suffix(p, d))
       return false;
 
@@ -218,13 +229,39 @@ ptx_parse_decl(struct ptx_parser *p, struct ptx_decl *d, bool in_params)
          return false;
    }
 
-   if (!in_params) {
+   if (!in_params && !ptx_is_punct(p, ",")) {
       if (!ptx_is_punct(p, ";"))
          return ptx_error(p, &p->tok, "expected ';'");
       ptx_next(p);
    }
 
    return true;
+}
+
+/* The next name of a list of names ("a, b, c;"): the declaration d goes on with it, with the same space and type. */
+bool
+ptx_parse_decl_next(struct ptx_parser *p, struct ptx_decl *d)
+{
+   const struct ptx_token *t;
+
+   if (!ptx_next(p)) /* the ',' */
+      return false;
+   t = &p->tok;
+   if (t->kind != PTX_TOKEN_IDENT)
+      return ptx_error(p, t, "expected a name");
+   d->name = ralloc_strdup(p->ctx, t->text);
+   if (!d->name)
+      return ptx_oom(p);
+   d->line = t->line;
+   d->count = 0;
+   d->unsized = false;
+   d->param_count = 0;
+   d->init = NULL;
+   d->ninit = 0;
+   d->has_init = false;
+   ptx_next(p);
+
+   return ptx_parse_decl_tail(p, d, false);
 }
 
 /* Read the parameter list of a function. */

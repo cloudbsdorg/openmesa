@@ -123,6 +123,9 @@ void
 run_modifiers(void);
 
 void
+run_namelist(void);
+
+void
 run_tree(void);
 
 /* The head of a module of one kernel with two pointers and four registers. */

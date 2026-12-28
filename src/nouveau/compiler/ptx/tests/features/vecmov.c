@@ -17,7 +17,7 @@ vecmov_body(void *ctx, const char *init, const char *insn, const char *store)
 {
    return ralloc_asprintf(
       ctx, ".visible .entry k(.param .u64 p)\n{\n"
-           "\t.reg .b64 %%rd<4>;\n\t.reg .b32 %%r<6>;\n\t.reg .b16 %%rs<6>;\n\t.reg .f32 %%f<4>;\n"
+           "\t.reg .b64 %%rd<4>;\n\t.reg .b32 %%r<6>;\n\t.reg .b16 %%rs<6>;\n\t.reg .b8 %%rb<6>;\n\t.reg .f32 %%f<4>;\n"
            "\tld.param.u64 %%rd1, [p];\n%s\t%s\n%s\tret;\n}\n", init, insn,
       store);
 }
@@ -74,6 +74,17 @@ test_vecmov_values(void)
                "mov.b64 {%f1, %f2}, %rd2;",
                "\tmov.b32 %r2, %f2;\n\tst.global.b32 [%rd1], %r2;\n",
                0xffc05678, &shown, &bad);
+   /* PTX ISA 9.7.10.4: four 8-bit elements of a .b32 and two of a .b16, the first the lowest */
+   vecmov_case("four bytes of a b32, the second", r1, "mov.b32 {%rb1, %rb2, %rb3, %rb4}, %r1;",
+               "\tst.global.b8 [%rd1], %rb2;\n", 0xcc, &shown, &bad);
+   vecmov_case("four bytes of a b32, packed back reversed",
+               "\tmov.b32 %r1, 0xaabbccdd;\n\tmov.b32 {%rb1, %rb2, %rb3, %rb4}, %r1;\n",
+               "mov.b32 %r2, {%rb4, %rb3, %rb2, %rb1};", st32, 0xddccbbaa, &shown, &bad);
+   vecmov_case("two bytes of a b16", "\tmov.b16 %rs2, 0x1234;\n", "mov.b16 {%rb1, %rb2}, %rs2;",
+               "\tst.global.b8 [%rd1], %rb2;\n", 0x12, &shown, &bad);
+   vecmov_case("two bytes packed into a b16",
+               "\tmov.b32 %r1, 0xaabbccdd;\n\tmov.b32 {%rb1, %rb2, %rb3, %rb4}, %r1;\n",
+               "mov.b16 %rs1, {%rb1, %rb2};", st16, 0xccdd, &shown, &bad);
    vecmov_case("four sixteen bit parts of a b64, first",
                "\tmov.b64 %rd2, 0x1122334455667788;\n",
                "mov.b64 {%rs1, %rs2, %rs3, %rs4}, %rd2;",
@@ -103,15 +114,19 @@ test_vecmov_refusals(void)
    refused_insn("a vector of five elements", "mov.b64 {_, _, _, _, _}, %q1;",
                 "too many elements in a vector");
    refused_insn("a vector of one element", "mov.b32 {%r1}, %r2;",
-                "a 1-element vector: mov.b32 takes 2 elements of 16 bits");
-   refused_insn("four elements of a b32", "mov.b32 {_, _, _, _}, %r1;",
-                "a 4-element vector: mov.b32 takes 2 elements of 16 bits");
+                "a 1-element vector: mov.b32 takes 2 elements of 16 bits or 4 elements of 8 bits");
+   refused_insn("three elements of a b32", "mov.b32 {_, _, _}, %r1;",
+                "a 3-element vector: mov.b32 takes 2 elements of 16 bits or 4 elements of 8 bits");
    refused_insn("three elements of a b64", "mov.b64 {%r1, %r2, %r3}, %q1;",
                 "mov.b64 takes 2 elements of 32 bits or 4 elements of 16 bits");
-   refused("a vector of a 16-bit type",
+   refused("a vector of two 16-bit registers of a 16-bit type",
            ".visible .entry k()\n{\n\t.reg .b16 %rs<4>;\n"
            "\tmov.b16 {%rs1, %rs2}, %rs3;\n\tret;\n}\n", "k",
-           "the vector form of mov takes .b32 or .b64, not 16 bits");
+           "use a register of 8 bits");
+   refused("a vector of an 8-bit type",
+           ".visible .entry k()\n{\n\t.reg .b8 %rb<4>;\n"
+           "\tmov.b8 {%rb1, %rb2}, %rb3;\n\tret;\n}\n", "k",
+           "the vector form of mov takes .b16 or .b32 or .b64, not 8 bits");
    refused_insn("a b128 vector", "mov.b128 {%q1, %q2}, %q3;",
                 "does not name the type of its operands");
    refused_insn("the v2 qualifier", "mov.v2.b32 {%r1, %r2}, %r3;",

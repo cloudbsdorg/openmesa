@@ -27,6 +27,8 @@
 #define LG2_ERROR 0x1p-22
 #define LG2_NEAR_ONE_LOW 0.5
 #define LG2_NEAR_ONE_HIGH 2.0
+/* PTX ISA, rsqrt.approx.f32: "the maximum relative error over the entire positive finite floating-point range is 2^-22.9". */
+#define RSQRT_ERROR_LOG2 (-22.9)
 
 static const uint32_t inputs[] = {
    0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u, 0x40000000u, 0x3f000000u,
@@ -47,18 +49,18 @@ ulp_distance(uint32_t a, uint32_t b)
 
 /* The correctly rounded result for the input, with the flush of .ftz before and after (in double). */
 static double
-host_result(bool is_exp, bool ftz, float x)
+host_result(char kind, bool ftz, float x)
 {
    double r;
 
    x = ftz && fpclassify(x) == FP_SUBNORMAL ? copysignf(0.0f, x) : x;
-   r = is_exp ? exp2((double)x) : log2((double)x);
+   r = kind == 'e' ? exp2((double)x) : kind == 'r' ? 1.0 / sqrt((double)x) : log2((double)x);
    return ftz && fabs(r) < (double)FLT_MIN && !isnan(r) ? copysign(0.0, r) : r;
 }
 
 /* The bound of the ISA for one input: true when the answer is within it. */
 static bool
-within_bound(bool is_exp, double x, uint32_t got, double want)
+within_bound(char kind, double x, uint32_t got, double want)
 {
    float g = u2f(got);
    double error;
@@ -67,22 +69,37 @@ within_bound(bool is_exp, double x, uint32_t got, double want)
       return isnan(want) && isnan(g);
    if (isinf(want) || want == 0.0 || isinf(g))
       return got == f2u((float)want) || (want == 0.0 && g == 0.0);
-   if (is_exp)
+   if (kind == 'e')
       return ulp_distance(got, f2u((float)want)) <= EX2_MAX_ULPS;
    error = fabs((double)g - want);
+   if (kind == 'r')
+      return error <= fabs(want) * exp2(RSQRT_ERROR_LOG2);
    if (x > LG2_NEAR_ONE_LOW && x < LG2_NEAR_ONE_HIGH)
       return error <= LG2_ERROR;
    return error <= fabs(want) * LG2_ERROR;
 }
 
+/* The bound of rsqrt is that of the ISA and no larger: 1.75 is a value whose ulp is 2^-23, so two ulps are 1.36e-7 (above 2^-22.9 = 1.277e-7). */
+static void
+test_rsqrt_bound(void)
+{
+   uint32_t want = f2u(1.75f);
+
+   check(within_bound('r', 0.0, want, 1.75) && within_bound('r', 0.0, want + 1, 1.75) &&
+            !within_bound('r', 0.0, want + 2, 1.75) && !within_bound('r', 0.0, want - 2, 1.75),
+         "the bound of rsqrt.approx is 2^-22.9 relative: one ulp of 1.75 is within it, two are not", "");
+}
+
 static void
 test_exp_log_values(void)
 {
-   static const char *const forms[] = { "ex2.approx", "lg2.approx", "ex2.approx.ftz", "lg2.approx.ftz" };
+   static const char *const forms[] = { "ex2.approx", "lg2.approx", "ex2.approx.ftz", "lg2.approx.ftz",
+                                        "rsqrt.approx", "rsqrt.approx.ftz" };
    unsigned n = 0, bad = 0, shown = 0;
 
    for (unsigned f = 0; f < ARRAY_SIZE(forms); f++) {
-      bool is_exp = f % 2 == 0, ftz = f >= 2;
+      char kind = forms[f][0] == 'e' ? 'e' : forms[f][0] == 'r' ? 'r' : 'l';
+      bool ftz = strstr(forms[f], ".ftz") != NULL;
 
       for (unsigned i = 0; i < ARRAY_SIZE(inputs); i++) {
          void *ctx = ralloc_context(NULL);
@@ -93,9 +110,9 @@ test_exp_log_values(void)
             "\tld.param.u64 %%rd1, [p];\n\tmov.b32 %%f1, 0x%x;\n\t%s.f32 %%f2, %%f1;\n"
             "\tst.global.b32 [%%rd1], %%f2;\n\tret;\n}\n", inputs[i], forms[f]);
          bool built = eval_stored(ctx, body, "k", &diag, &got);
-         double want = host_result(is_exp, ftz, u2f(inputs[i]));
+         double want = host_result(kind, ftz, u2f(inputs[i]));
 
-         if (!built || !within_bound(is_exp, ftz && fpclassify(u2f(inputs[i])) == FP_SUBNORMAL ? 0.0 : u2f(inputs[i]), (uint32_t)got, want)) {
+         if (!built || !within_bound(kind, ftz && fpclassify(u2f(inputs[i])) == FP_SUBNORMAL ? 0.0 : u2f(inputs[i]), (uint32_t)got, want)) {
             bad++;
             if (shown++ < PTX_TEST_MAX_FAILURES)
                printf("# %s of %08x: got %08x want %08x (%s)\n", forms[f], inputs[i],
@@ -126,6 +143,7 @@ test_exp_log_refused(void)
 void
 run_exp_log(void)
 {
+   test_rsqrt_bound();
    ev_mufu_flushes = true;
    test_exp_log_values();
    ev_mufu_flushes = false;

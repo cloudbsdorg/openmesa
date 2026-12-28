@@ -24,7 +24,9 @@
 static const struct {
    unsigned type_bits, nelems;
 } mov_shapes[] = {
+   { 16, 2 }, /* mov.b16: two 8-bit elements (PTX ISA 9.7.10.4) */
    { 32, 2 }, /* mov.b32: two 16-bit elements */
+   { 32, 4 }, /* mov.b32: four 8-bit elements */
    { 64, 2 }, /* mov.b64: two 32-bit elements */
    { 64, 4 }, /* mov.b64: four 16-bit elements */
 };

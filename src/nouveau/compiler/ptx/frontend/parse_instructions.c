@@ -65,7 +65,7 @@ ptx_parse_address(struct ptx_parser *p, struct ptx_operand *op)
    base = rzalloc(p->ctx, struct ptx_operand);
    if (!base)
       return ptx_oom(p);
-   base->kind = p->tok.text[0] == '%' ? PTX_OPERAND_REG : PTX_OPERAND_SYMBOL;
+   base->kind = p->tok.text[0] == '%' || ptx_is_declared_reg(p, p->tok.text) ? PTX_OPERAND_REG : PTX_OPERAND_SYMBOL;
    base->name = ralloc_strdup(p->ctx, p->tok.text);
    if (!base->name)
       return ptx_oom(p);
@@ -265,7 +265,7 @@ ptx_parse_operand(struct ptx_parser *p, struct ptx_operand *op, bool in_vector)
       } else if (t->text[0] == '%') {
          op->kind = ptx_is_sreg(t->text) ? PTX_OPERAND_SREG : PTX_OPERAND_REG;
       } else {
-         op->kind = PTX_OPERAND_SYMBOL;
+         op->kind = ptx_is_declared_reg(p, t->text) ? PTX_OPERAND_REG : PTX_OPERAND_SYMBOL;
       }
       op->name = ralloc_strdup(p->ctx, t->text);
       if (!op->name)

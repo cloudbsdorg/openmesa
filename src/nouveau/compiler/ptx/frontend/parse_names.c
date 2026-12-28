@@ -162,6 +162,36 @@ ptx_is_sreg(const char *name)
    return false;
 }
 
+/* Keep the name of a register that has no '%': r<4> is r0, r1, r2 and r3. */
+bool
+ptx_note_reg(struct ptx_parser *p, const struct ptx_decl *d)
+{
+   unsigned count = d->param_count ? d->param_count : 1;
+
+   if (d->space != PTX_SPACE_REG || !d->name || d->name[0] == '%')
+      return true;
+   for (unsigned i = 0; i < count; i++) {
+      const char *name = d->param_count ? ralloc_asprintf(p->ctx, "%s%u", d->name, i) : d->name;
+
+      if (!name || !ptx_dyn_add(&p->regs, &name))
+         return ptx_oom(p);
+   }
+   return true;
+}
+
+bool
+ptx_is_declared_reg(const struct ptx_parser *p, const char *name)
+{
+   const char *const *regs = p->regs.data;
+
+   /* the newest declaration first: a scope may hide the name of an outer one */
+   for (unsigned i = p->regs.n; i-- > 0;) {
+      if (!strcmp(regs[i], name))
+         return true;
+   }
+   return false;
+}
+
 /* Is the name one of the words that may follow .target? */
 bool
 ptx_is_target_flag(const char *name)
