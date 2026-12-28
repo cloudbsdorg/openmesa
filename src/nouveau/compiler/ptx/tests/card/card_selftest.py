@@ -19,6 +19,9 @@ import ctypes.util
 import io
 import os
 import random
+import resource
+import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -174,10 +177,36 @@ def test_references():
         check(reference_problems(broken), "a wrong reference of %s turns the check of the references red" % what, "it stayed green")
 
 
+# The largest file the runner may write in the test of an answer that cannot be written: the status is a few bytes, the answer is not.
+FSIZE_LIMIT = 64
+
+# The programs there must be, written here and not taken from the generator: one less than this list is a program never tried.
+EXPECTED_PROGRAMS = (
+    "int_arith int_hilo int_bits int_div int_wide int_select int_perm unit_error f32_arith f32_ftz f32_roots f32_approx "
+    "f32_cvt f32_packed f32x2 minmax3 f32_setp atomics shared_reverse shared_reduce warp_shuffle local_memory "
+    "const_tables cp_async calls loops recursion param_width recursion_shared recursion_frames").split()
+
+
+def manifest_problems(tmp, names):
+    """What differs between the programs made and the list above, and the programs whose spec is not built."""
+    problems = ["missing " + n for n in EXPECTED_PROGRAMS if n not in names]
+    problems += ["unexpected " + n for n in names if n not in EXPECTED_PROGRAMS]
+    for n in names:
+        spec = os.path.join(tmp, n + ".spec")
+        if not os.path.exists(spec) or "compiled yes" not in open(spec).read():
+            problems.append("not built " + n)
+    return problems
+
+
 def made(tmp):
     rc = card_gen.main(["card_gen.py", tmp, compiler])
     names = [n.strip() for n in open(os.path.join(tmp, "programs.txt")) if n.strip()]
-    check(rc == 0 and len(names) >= 20, "every program is made and built by the compiler", "rc=%d, %d programs" % (rc, len(names)))
+    problems = manifest_problems(tmp, names)
+    check(rc == 0 and not problems, "every program of the manifest is made and built by the compiler", "rc=%d %s" % (rc, problems[:4]))
+    check(manifest_problems(tmp, names[1:]) == ["missing " + names[0]], "a program left out of the generation is found by the manifest",
+          str(manifest_problems(tmp, names[1:])))
+    check(manifest_problems(tmp, names + ["no_spec"]) == ["unexpected no_spec", "not built no_spec"],
+          "a program with no spec is a program that was not built", str(manifest_problems(tmp, names + ["no_spec"])))
     return names
 
 
@@ -274,6 +303,43 @@ def test_compare_interface(tmp):
     check(r.returncode == 2, "the runner rejects an option with no value", str(r.returncode))
 
 
+def test_run_sh_and_status(tmp, names):
+    """run.sh with an option and no value ends with 2 at once; a status that cannot be replaced does not pass as the old one."""
+    for opt in ("--libcuda", "--compiler", "--runner", "--out", "--device"):
+        r = subprocess.run(["sh", os.path.join(HERE, "run.sh"), opt], capture_output=True, text=True, timeout=30)
+        check(r.returncode == 2 and "no value for " + opt in r.stderr, "run.sh with %s and no value ends with status 2" % opt, "%d %s" % (r.returncode, r.stderr))
+    d = os.path.join(tmp, "stale")
+    shutil.copytree(tmp, d, ignore=shutil.ignore_patterns("stale", "sm80", "empty", "cmp", "x", "y"))
+    put(os.path.join(d, "int_arith.got"), card_compare.words_of(os.path.join(d, "int_arith.exp")))
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(d, "int_arith.status"))
+    os.makedirs(os.path.join(d, "int_arith.status"))  # a status the runner can neither remove nor write
+    open(os.path.join(d, "int_arith.status", "keep"), "w").close()
+    r = subprocess.run([runner, "--libcuda", standin, d, "int_arith"], capture_output=True, text=True, timeout=120)
+    check(r.returncode == 2 and "not valid" in r.stderr, "a status that cannot be replaced ends the run with status 2", "%d %s" % (r.returncode, r.stderr))
+
+
+def limit_file_size():
+    """In the child: files larger than a few bytes cannot be written, and the signal that says so is ignored, so the write fails."""
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FSIZE_LIMIT, FSIZE_LIMIT))
+
+
+def test_answer_write_fails(tmp):
+    """The answer (.got) cannot be written while the small status can: the run ends with status 2 and says it is not valid."""
+    d = os.path.join(tmp, "toolarge")
+    shutil.copytree(tmp, d, ignore=shutil.ignore_patterns("stale", "sm80", "empty", "cmp", "x", "y", "toolarge"))
+    for suffix in (".got", ".status"):
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(d, "int_arith" + suffix))
+    r = subprocess.run([runner, "--libcuda", standin, d, "int_arith"], capture_output=True, text=True, timeout=120,
+                       preexec_fn=limit_file_size)
+    check(r.returncode == 2 and "not valid" in r.stderr, "an answer that cannot be written ends the run with status 2",
+          "%d %s" % (r.returncode, r.stderr))
+    check(open(os.path.join(d, "int_arith.status")).read().startswith("notrun"), "and its status says that the program did not run",
+          open(os.path.join(d, "int_arith.status")).read())
+
+
 def test_target(tmp, names):
     sm80 = os.path.join(tmp, "sm80")
     rc = card_gen.main(["card_gen.py", sm80, compiler, "--sm", "80"])
@@ -296,6 +362,8 @@ def main():
         test_not_run(tmp, names)
         test_selection(tmp, names)
         test_compare_interface(tmp)
+        test_run_sh_and_status(tmp, names)
+        test_answer_write_fails(tmp)
         test_target(tmp, names)
     print("%d checks passed, %d failed" % (ok, bad))
     return 0 if bad == 0 else 1

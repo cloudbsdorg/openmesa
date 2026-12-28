@@ -161,7 +161,13 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
 
    case PTX_OPERAND_SYMBOL: {
       uint64_t offset;
+      struct ptx_nir_symbol *obj = (struct ptx_nir_symbol *)ptx_nir_find_symbol(ctx, op->name);
 
+      if (obj && obj->is_param && obj->scalar) {
+         ptx_nir_fail_internal(ctx, line, "internal error: the .param object %s was decided to be a scalar of a call and its "
+                               "address is used here", op->name);
+         return NULL;
+      }
       if (!ptx_nir_symbol_offset(ctx, op->name, &offset)) {
          unsigned dline = ptx_nir_declared_line(ctx, op->name);
 

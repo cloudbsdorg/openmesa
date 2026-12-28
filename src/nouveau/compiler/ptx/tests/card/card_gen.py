@@ -19,8 +19,9 @@ import card_prog
 import card_progs_int
 import card_progs_float
 import card_progs_mem
+import card_progs_params
 
-MODULES = (card_progs_int, card_progs_float, card_progs_mem)
+MODULES = (card_progs_int, card_progs_float, card_progs_mem, card_progs_params)
 SEED = 20261228
 
 

@@ -53,12 +53,10 @@ test_calls(void)
    if (s) {
       check(count_functions(s) == 1, "a call is inlined: one function is left",
             "%u functions", count_functions(s));
-      check(count_intr(s, nir_intrinsic_store_scratch) >= 6 &&
-               count_intr(s, nir_intrinsic_load_scratch) >= 5,
-            "the arguments and the return values pass through memory of the "
-            "caller", "%u stores, %u loads",
-            count_intr(s, nir_intrinsic_store_scratch),
-            count_intr(s, nir_intrinsic_load_scratch));
+      /* the scalars of a call are variables of the caller (and so values the constants follow), not local memory */
+      check(count_intr(s, nir_intrinsic_store_scratch) == 0 && count_intr(s, nir_intrinsic_load_scratch) == 0,
+            "the arguments and the return values of a call are variables, not memory", "%u stores, %u loads",
+            count_intr(s, nir_intrinsic_store_scratch), count_intr(s, nir_intrinsic_load_scratch));
       /* k: param0 and retval0; pick: param0, param1, retval0 (4 bytes each). */
       check(s->scratch_size == 20, "each .param object of a call has its room",
             "scratch_size %u", s->scratch_size);
@@ -154,18 +152,34 @@ test_call_spaces(void)
    ralloc_free(ctx);
 }
 
+/* A brx after a call reads the .branchtargets of its own function, not those of the callee. */
+static void
+test_call_then_brx(void)
+{
+   void *ctx = ralloc_context(NULL);
+
+   accepted(ctx, "a brx.idx after a call finds the .branchtargets of the caller",
+            ".func f()\n{\n\t$LF: .branchtargets $LF1;\n\t.reg .b32 %r<2>;\n\tbrx.idx %r1, $LF;\n$LF1:\n\tret;\n}\n"
+            ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n\t.reg .b32 %r<3>;\n"
+            "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, 1;\n\tcall.uni f, ();\n"
+            "\t$L_brx_0: .branchtargets $LA, $LB;\n\tbrx.idx %r1, $L_brx_0;\n"
+            "$LA:\n\tmov.u32 %r2, 10;\n\tbra $LE;\n$LB:\n\tmov.u32 %r2, 20;\n"
+            "$LE:\n\tst.global.u32 [%rd1], %r2;\n\tret;\n}\n", "k");
+   ralloc_free(ctx);
+}
+
 static void
 test_call_errors(void)
 {
-   refused("recursion is refused",
+   refused("a call of itself with no end is refused",
            ".func f()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
            ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", "k",
-           "recursion is not supported: f calls f");
-   refused("mutual recursion is refused",
+           "the depth is not decided by constants");
+   refused("mutual recursion with no end is refused",
            ".func f()\n{\n\tcall.uni g, ();\n\tret;\n}\n"
            ".func g()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
            ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", "k",
-           "recursion is not supported");
+           "the depth is not decided by constants");
    {
       void *ctx = ralloc_context(NULL);
       struct ptx_diag diag;
@@ -175,8 +189,9 @@ test_call_errors(void)
       struct ptx_module *m = ptx_parse(ctx, text, strlen(text), &diag);
       nir_shader *whole = m ? ptx_to_nir(ctx, m, &diag) : NULL;
 
-      check(m && !whole && strstr(diag.msg, "recursion is not supported"),
-            "recursion in a module built whole is refused", "%s", diag.msg);
+      /* built whole, the copies and the marks are made; the refusal is that of the lowering, which folds the constants */
+      check(m && whole && !ptx_nir_lower(whole, m, &diag) && strstr(diag.msg, "the depth is not decided by constants"),
+            "recursion with no end in a module built whole is refused when it is lowered", "%s", diag.msg);
       ralloc_free(ctx);
    }
    refused("a call of a function that is not defined is refused",
@@ -453,6 +468,7 @@ run_calls(void)
 {
    test_calls();
    test_call_spaces();
+   test_call_then_brx();
    test_call_errors();
    test_call_arg_errors();
    test_dynamic_shared();

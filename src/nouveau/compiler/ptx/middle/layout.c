@@ -202,7 +202,7 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
 
 /* The declarations of a body of a function. */
 bool
-ptx_nir_layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+ptx_nir_layout_body(struct ptx_nir_ctx *ctx, struct hash_table *scope_of, const struct ptx_stmt *stmts,
                     unsigned nstmts, struct ptx_nir_scope *scope)
 {
    unsigned i;
@@ -214,13 +214,20 @@ ptx_nir_layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
       case PTX_STMT_DECL:
          if (!ptx_nir_layout_decl(ctx, &stmt->u.decl, stmt->line, scope))
             return false;
+         if (stmt->u.decl.space == PTX_SPACE_PARAM && ctx->nlayouts) {
+            struct ptx_nir_symbol *sym = ptx_nir_hash_find(scope->symbols, stmt->u.decl.name);
+
+            /* CloudBSD fork: a scalar of a call is decided from every access of it, before the build (paramscalar.c) */
+            sym->scalar = ptx_nir_param_object_is_scalar(ctx, ctx->layouts[ctx->nlayouts - 1].func, stmt->u.decl.name,
+                                                         sym->size, stmts + i + 1, nstmts - i - 1);
+         }
          break;
 
       case PTX_STMT_SCOPE: {
          struct ptx_nir_scope *inner = ptx_nir_scope_create(ctx, scope);
 
-         _mesa_hash_table_insert(ctx->scope_of, stmt, inner);
-         if (!ptx_nir_layout_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
+         _mesa_hash_table_insert(scope_of, stmt, inner);
+         if (!ptx_nir_layout_body(ctx, scope_of, stmt->u.scope.stmts, stmt->u.scope.nstmts,
                                   inner))
             return false;
          break;

@@ -41,6 +41,7 @@ struct ev {
    const nir_def *key[1024];
    uint64_t val[1024];
    unsigned n;
+   const nir_shader *shader; /* the shader the values are of: the model of the scratch reads its stores */
 };
 
 nir_shader *
@@ -107,6 +108,14 @@ bool
 eval_stored(void *ctx, const char *body, const char *entry,
             struct ptx_diag *diag, uint64_t *value);
 
+/* The value of a load of the scratch: the bytes the stores before it wrote (scratch_model.c). */
+uint64_t
+ev_scratch_load(struct ev *e, const nir_intrinsic_instr *load);
+
+/* The folding of the constants and of the branches they decide (cpasync.c). */
+void
+fold_all(nir_shader *s);
+
 /* True while a test models the unit of exp2 and log2 as one that flushes denormals (fixtures.c). */
 extern bool ev_mufu_flushes;
 
@@ -144,6 +153,6 @@ feature_group
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
    run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,
-   run_cvt_pack, run_cpasync, run_gates, run_sqrtrn;
+   run_cvt_pack, run_cpasync, run_gates, run_sqrtrn, run_recursion, run_recursion_safety, run_recursion_gen, run_paramwidth;
 
 #endif

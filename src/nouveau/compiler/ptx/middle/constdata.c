@@ -296,7 +296,7 @@ init_locals_in(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
              !init_local(ctx, decl, stmt->line, scope))
             return false;
       } else if (stmt->kind == PTX_STMT_SCOPE) {
-         struct hash_entry *entry = _mesa_hash_table_search(ctx->scope_of, stmt);
+         struct hash_entry *entry = _mesa_hash_table_search(ctx->layout->scope_of, stmt);
 
          if (!entry)
             continue;

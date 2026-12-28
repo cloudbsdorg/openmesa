@@ -271,7 +271,7 @@ refused("bar.arrive", ["--sm", "120"],
 refused("recursion", ["--sm", "120"],
         HEADER + ".func f()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
         ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", 1,
-        "recursion is not supported")
+        "the depth is not decided by constants")
 rc, out, err = run(["--sm", "120"], HEADER + ".visible .entry k()\n{\n"
                    "\tmembar.sys;\n\tfence.acquire.sys;\n\tret;\n}\n")
 check(rc == 0 and isinstance(parse_frame(out), list),

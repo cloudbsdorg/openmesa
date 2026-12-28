@@ -348,11 +348,29 @@ deref_left(nir_shader *shader)
    return false;
 }
 
+/* The folding of constants that decides which branches are dead. */
+static void
+fold_constants(nir_shader *shader)
+{
+   bool progress;
+
+   do {
+      progress = false;
+      NIR_PASS(progress, shader, nir_opt_constant_folding);
+      NIR_PASS(progress, shader, nir_opt_copy_prop);
+      NIR_PASS(progress, shader, nir_opt_if, 0);
+      NIR_PASS(progress, shader, nir_opt_dead_cf);
+      NIR_PASS(progress, shader, nir_opt_remove_phis);
+      NIR_PASS(progress, shader, nir_opt_dce);
+   } while (progress);
+}
+
 bool
 ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
               struct ptx_diag *diag)
 {
    struct lower_ctx ctx;
+   struct ptx_nir_mark_left left = { 0 };
    nir_function_impl *entry = NULL;
    unsigned nentries = 0;
 
@@ -409,6 +427,16 @@ ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
    nir_lower_vars_to_ssa(shader);
    nir_opt_copy_prop(shader);
    nir_opt_dce(shader);
+
+   /* A recursion deeper than the copies is allowed when the constants end it: fold them, and a mark left is a refusal. */
+   if (ptx_nir_recursion_mark_left(shader, module, NULL))
+      fold_constants(shader);
+   if (ptx_nir_recursion_mark_left(shader, module, &left)) {
+      lower_fail(&ctx, left.line, "%s calls %s here, and a function calls itself deeper than %u levels and the arguments of "
+                                   "the calls do not end it (the depth is not decided by constants): recursion on the input "
+                                   "is not supported", left.caller, left.callee, PTX_NIR_RECURSION_INSTANCES);
+      goto fail;
+   }
 
    nir_shader_intrinsics_pass(shader, lower_launch_values, nir_metadata_none,
                               NULL);

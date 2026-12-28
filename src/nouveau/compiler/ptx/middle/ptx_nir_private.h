@@ -125,6 +125,13 @@ struct ptx_nir_symbol {
    uint64_t size;  /* the bytes the object takes */
    bool is_param;  /* a .param object of a call: it lives in local memory */
    enum ptx_nir_space space; /* the state space the object lives in */
+   /*
+    * CloudBSD fork: a .param object that every access loads or stores whole (a scalar of a call) is a NIR variable and
+    * not local memory, so that the arguments of a call are values the constants can follow.  The layout decides it from
+    * all the accesses (paramscalar.c); `scalar` says the decision, `var` is made at the first access.
+    */
+   struct nir_variable *var;
+   bool scalar;
 };
 
 /*
@@ -173,7 +180,20 @@ struct ptx_nir_layout {
     * replaces them with the objects of the caller.
     */
    struct hash_table *formals;
+
+   /*
+    * CloudBSD fork: the blocks of the function (the statement of a block to its scope), and, for a function that is part of
+    * a recursion, the layouts of its copies: a copy is a call that is nested in a call of the same function, and it has
+    * objects of its own, as a call frame has (callgraph.c).  copies[k] is the layout of the call that has k + 1 calls of the
+    * function above it.
+    */
+   struct hash_table *scope_of;
+   struct ptx_nir_layout **copies;
+   unsigned ncopies;
 };
+
+/* The most functions that are inlined into one another. */
+#define PTX_NIR_MAX_CALL_DEPTH 64
 
 /* The state of the build. */
 struct ptx_nir_ctx {
@@ -220,6 +240,7 @@ struct ptx_nir_ctx {
    /* The layouts of the functions of the module. */
    struct ptx_nir_layout *layouts;
    unsigned nlayouts;
+   bool *recursive; /* for each function of the module: it is part of a recursion (callgraph.c) */
 
    /* The function being built. */
    const struct ptx_nir_layout *layout;
@@ -255,6 +276,8 @@ struct ptx_nir_ctx {
    struct hash_table *aliases;
    nir_block *ret_block;
    unsigned call_depth;
+   /* The functions being inlined, outermost first (call_depth of them): how deep a recursion is. */
+   const struct ptx_func *call_stack[PTX_NIR_MAX_CALL_DEPTH];
 
    /*
     * CloudBSD fork: the "extern .shared" arrays, whose size is set at launch.
@@ -337,9 +360,6 @@ struct ptx_nir_wg {
    enum ptx_nir_wg_kind kind;
    unsigned size[3];
 };
-
-/* The most functions that are inlined into one another. */
-#define PTX_NIR_MAX_CALL_DEPTH 64
 
 /* How the builder lowers an opcode: by a lowering of its own, by the end of
  * a function, or by the arithmetic table. */

@@ -84,12 +84,14 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/minmax3.c` | min and max of three f32 values (sm_100) |
 | `middle/f32x2.c` | add, sub, mul and fma of two f32 in a 64-bit register (sm_100), and the arithmetic forms that have a builder of their own |
 | `middle/cvtpack.c` | cvt.rn.f16x2.f32 and cvt.rn.bf16x2.f32: two f32 into the halves of a register |
+| `middle/recursion.c` | a function that calls itself (directly or through others), built as three copies of it, one inside the other, each with the .param objects of its own as a call frame has (the layout of every function of a recursion is made once for each copy, callgraph.c): a call that would be a fourth is a mark (a nanosleep of a 64-bit time, which no instruction of the ISA has, then a trap) that must be dead once the constants are folded, or the kernel is refused with the function, the call and its line; refused by name too: a function of a recursion with an object of memory of its own, or one that uses the address of a parameter or of an object of a call |
 | `middle/cpasync.c` | cp.async (sm_80; .cg and .ca differ only in the cache, a hint that changes no value) of 4, 8 and 16 bytes from global to shared with src-size and ignore-src: built finished at the instruction, so commit_group, wait_group and wait_all build to nothing; the bulk, mbarrier and cache-hint forms are refused by name |
 | `middle/constcarry.c` | the kind of the result of the instructions the carry list of `constslot.c` does not name: mad.lo of a plain index and stride plus an address, the width change of a shared address by an integer cvt, and the rest (MIXED with an address of constant data) |
 | `middle/cvt.c` | cvt: the conversions, the integer roundings, the extension of a narrow result |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
 | `middle/mem.c` | ld and st |
+| `middle/paramscalar.c` | which .param objects of a call are scalars (NIR variables): every access of the object, in the function that declares it and in every function it is passed to, loads or stores it whole; decided at the layout, before the build |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/nanosleep.c` | nanosleep |
@@ -124,6 +126,10 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/features/` | the feature test (ptx_features_test): barriers, atomics, division, fma, calls |
 | `tests/features/splitaddr.c` | an access through the selp of two addresses: two spaces (split behind the predicate) and one space (ordinary) |
 | `tests/features/refusals.c` | the helpers that check a refusal: of a module, of one instruction, a table of them, rows of text |
+| `tests/features/paramwidth.c` | a .param object of a call stored whole and read with another width or offset, in the function that declares it and in the function it is passed to: the value is the bytes stored; the objects accessed whole stay variables |
+| `tests/features/scratch_model.c` | the local memory of a straight-line kernel for the evaluator: a load reads the bytes the stores before it wrote, and a byte nobody wrote makes the value uncomputable |
+| `tests/features/recursion_safety.c` | what a recursion does with its objects and what is refused: an object read after the call, a store after the result, the address of an object, a cycle where one function is unsafe, the mark that no program has, the function and line of the refusal |
+| `tests/features/recursion_gen.c` | random recursive functions (objects of a call, loads and stores, whole and as halves, results stored at any place, calls) against an interpreter of the same program with a frame for every call: 2400 runs, none may differ; a copy that shares an object finds itself in it |
 | `tests/features/cpasync.c` | cp.async: the mask of src-size against a byte-by-byte host reference, the loads and stores of each form (a load that src-size may stop runs under a condition), the refusals |
 | `tests/features/gates.c` | the checks in front of a form: the target of f32x2 and of min and max of three inputs (sm_100), the modifiers cvta refuses |
 | `tests/features/sqrtrn.c` | sqrt.rn.f32 against the host root for every class of input, the hard cases near the midpoints, and the approximation of the unit off by up to its documented error either way |
@@ -478,7 +484,9 @@ SM it needs, and the dry run reports the form.
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the
   `.reqntid` size, `bar.warp.sync`, calls through a register, calls of
-  a function with no body, and recursion.
+  a function with no body, and recursion that is not decided by constants (a function
+  that calls itself or another, copies of it one inside the other, the argument of the inner call a
+  constant: `middle/recursion.c`).
 
 ## Slice 4: barriers, calls, atomics, division, dynamic shared memory
 
@@ -612,8 +620,9 @@ SM it needs, and the dry run reports the form.
 - `.func` calls are inlined where they stand.  The `.param` objects of the
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local
-  objects of a called function sit beside the kernel's.  Recursion is
-  refused before the build, with the names.
+  objects of a called function sit beside the kernel's.  A recursion
+  whose depth the constants decide is built as copies of the function, each with objects of its own;
+  any other is refused, with the names (`middle/recursion.c`).
 - `griddepcontrol.launch_dependents` and `griddepcontrol.wait` (sm_90) build to
   nothing: the first is a hint without a guarantee, and the second has nothing
   to wait for while the launch does not overlap grids (the contract is in
@@ -840,7 +849,7 @@ the reading of the files and the parsing of a file: that is
 Nothing this compiler makes has run on a card until `tests/card/` runs.  It holds small PTX kernels, one for each
 family of instructions the compiler builds (integer, float with and without `.ftz`, conversions, `f32x2`, min and
 max of three, `ex2`, `lg2`, `sqrt`, `rcp`, `div`, atomics, barriers and shared memory, shuffles and votes, local
-and constant memory, tables of addresses, `selp`, `cp.async`, calls, loops), each reading its inputs from a buffer and
+and constant memory, tables of addresses, `selp`, `cp.async`, calls, loops, recursion), each reading its inputs from a buffer and
 writing its results to another, with the inputs and the expected results made on the host (`card_fmt.py` and
 `card_fref.py` compute the floats from exact rational numbers; the specials come first: zeros, denormals, NaN,
 infinity, halfway cases of the roundings, then a dense sweep).

@@ -116,6 +116,23 @@ ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
 nir_def *
 ptx_nir_sqrt_rn_f32(nir_builder *b, nir_def *x, ptx_rcp_fn rsq, void *data);
 
+/*
+ * How many copies of one function may be built one inside the other (a recursion): a call that would be one more is the
+ * mark of a recursion that the arguments have not ended (middle/recursion.c), and a mark left after the constants are
+ * folded makes the kernel refused.
+ */
+#define PTX_NIR_RECURSION_INSTANCES 3
+
+/* The call of a mark that is left: its line, the function it is in and the function it calls. */
+struct ptx_nir_mark_left {
+   unsigned line;
+   const char *caller;
+   const char *callee;
+};
+
+bool
+ptx_nir_recursion_mark_left(nir_shader *shader, const struct ptx_module *module, struct ptx_nir_mark_left *left);
+
 /* The approximation of the reciprocal that NIR has (nir_frcp), for a callback. */
 nir_def *
 ptx_nir_default_rcp(nir_builder *b, nir_def *x, void *data);

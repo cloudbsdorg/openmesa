@@ -156,7 +156,7 @@ src_byte(uint64_t addr)
    return (uint8_t)(addr * MODEL_MUL + MODEL_ADD);
 }
 
-static void
+void
 fold_all(nir_shader *s)
 {
    bool progress;

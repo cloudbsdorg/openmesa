@@ -87,7 +87,35 @@ struct ptx_nir_walk {
    enum ptx_nir_visit *visit;
    unsigned *order;
    unsigned *norder;
+   unsigned path[PTX_NIR_MAX_CALL_DEPTH + 1]; /* the functions being walked, outermost first */
 };
+
+/*
+ * A call that comes back to a function being walked: the functions of the cycle may be built as copies of one another
+ * when each is safe to (recursion.c); the walk does not go into it again.
+ */
+static bool
+recursion_allowed(struct ptx_nir_ctx *ctx, const struct ptx_module *module, const struct ptx_nir_walk *walk,
+                  unsigned depth, unsigned target, unsigned line)
+{
+   unsigned from = depth;
+
+   while (from > 0 && walk->path[from] != target)
+      from--;
+   for (unsigned i = from; i <= depth; i++) {
+      const struct ptx_func *f = &module->funcs[walk->path[i]];
+      const char *why = NULL;
+
+      ctx->recursive[walk->path[i]] = true;
+      if (!ptx_nir_recursion_safe(f, &why)) {
+         ptx_nir_fail(ctx, line, "recursion is not supported: %s calls %s, which is already being called, and %s "
+                      "%s, so its copies could share a value", module->funcs[walk->path[depth]].name,
+                      module->funcs[target].name, f->name, why);
+         return false;
+      }
+   }
+   return true;
+}
 
 /*
  * Walk the calls of the statements of a function, depth first: the
@@ -110,6 +138,7 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
 
    unsigned i;
 
+   walk->path[depth] = fidx;
    for (i = 0; i < nstmts; i++) {
       const struct ptx_stmt *stmt = &stmts[i];
       struct ptx_nir_call call;
@@ -146,10 +175,9 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
          return false;
       }
       if (visit[target] == VISIT_ACTIVE) {
-         ptx_nir_fail(ctx, stmt->line, "recursion is not supported: %s calls %s, "
-                               "which is already being called",
-                      module->funcs[fidx].name, call.callee);
-         return false;
+         if (!recursion_allowed(ctx, module, walk, depth, target, stmt->line))
+            return false;
+         continue;
       }
       if (visit[target] == VISIT_NEW) {
          if (depth >= PTX_NIR_MAX_CALL_DEPTH) {
@@ -172,20 +200,56 @@ scan_calls(struct ptx_nir_ctx *ctx, const struct ptx_module *module,
    return true;
 }
 
-/* The layout of one function: its parameters and its objects. */
+/* The layout of one function (or of one copy of it): its parameters and its objects. */
 static bool
-layout_func(struct ptx_nir_ctx *ctx, const struct ptx_func *func)
+layout_into(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout, const struct ptx_func *func)
 {
-   struct ptx_nir_layout *layout = &ctx->layouts[ctx->nlayouts++];
-
    layout->func = func;
    layout->params = _mesa_string_hash_table_create(ctx->mem_ctx);
    layout->scope = ptx_nir_scope_create(ctx, ctx->symbols);
    layout->formals = NULL;
+   layout->scope_of = ctx->scope_of;
+   layout->copies = NULL;
+   layout->ncopies = 0;
 
    return ptx_nir_layout_params(ctx, layout) &&
-          ptx_nir_layout_body(ctx, func->stmts, func->nstmts, layout->scope) &&
+          ptx_nir_layout_body(ctx, layout->scope_of, func->stmts, func->nstmts, layout->scope) &&
           ptx_nir_check_room(ctx, func, func->line);
+}
+
+/*
+ * The copies of a function that is part of a recursion: a call nested in a call of the same function has objects of its own, as
+ * a call frame has, so that what a copy stores in its objects is never what another copy reads.  The copies are laid out with
+ * the function, one after the other, and the blocks of each copy have scopes of their own.
+ */
+static bool
+layout_copies(struct ptx_nir_ctx *ctx, struct ptx_nir_layout *layout, const struct ptx_func *func)
+{
+   layout->ncopies = PTX_NIR_RECURSION_INSTANCES - 1;
+   layout->copies = ralloc_array(ctx->mem_ctx, struct ptx_nir_layout *, layout->ncopies);
+   for (unsigned k = 0; k < layout->ncopies; k++) {
+      struct ptx_nir_layout *copy = rzalloc(ctx->mem_ctx, struct ptx_nir_layout);
+
+      layout->copies[k] = copy;
+      ctx->scope_of = _mesa_pointer_hash_table_create(ctx->mem_ctx);
+      if (!layout_into(ctx, copy, func))
+         return false;
+   }
+   return true;
+}
+
+static bool
+layout_func(struct ptx_nir_ctx *ctx, const struct ptx_module *module, const struct ptx_func *func)
+{
+   struct ptx_nir_layout *layout = &ctx->layouts[ctx->nlayouts++];
+   struct hash_table *scope_of = ctx->scope_of;
+
+   if (!layout_into(ctx, layout, func))
+      return false;
+   if (ctx->recursive[func - module->funcs] && !layout_copies(ctx, layout, func))
+      return false;
+   ctx->scope_of = scope_of;
+   return true;
 }
 
 /*
@@ -272,7 +336,7 @@ layout_entries(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
       for (s = 0; s < PTX_NIR_NSPACES; s++)
          ctx->arenas[s].used = base[s];
 
-      if (!layout_func(ctx, func))
+      if (!layout_func(ctx, module, func))
          return false;
 
       for (s = 0; s < PTX_NIR_NSPACES; s++)
@@ -305,6 +369,7 @@ ptx_nir_layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
    ctx->nlayouts = 0;
    ctx->layouts = ralloc_array(ctx->mem_ctx, struct ptx_nir_layout,
                                module->nfuncs ? module->nfuncs : 1);
+   ctx->recursive = rzalloc_array(ctx->mem_ctx, bool, module->nfuncs ? module->nfuncs : 1);
    visit = rzalloc_array(ctx->mem_ctx, enum ptx_nir_visit,
                          module->nfuncs ? module->nfuncs : 1);
    order = ralloc_array(ctx->mem_ctx, unsigned,
@@ -321,7 +386,7 @@ ptx_nir_layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
       return false;
 
    for (i = 0; i < norder; i++) {
-      if (!layout_func(ctx, &module->funcs[order[i]]))
+      if (!layout_func(ctx, module, &module->funcs[order[i]]))
          return false;
    }
 

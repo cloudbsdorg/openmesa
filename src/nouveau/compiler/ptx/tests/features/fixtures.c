@@ -203,6 +203,7 @@ eval_stored(void *ctx, const char *body, const char *entry,
    if (s) {
       e.cdata = s->constant_data;
       e.csize = s->constant_data_size;
+      e.shader = s;
    }
    if (!st) {
       if (!diag->msg[0])
@@ -450,6 +451,8 @@ ev_def_uncached(struct ev *e, nir_def *d)
 
       if (i->intrinsic == nir_intrinsic_load_subgroup_invocation)
          return e->lane;
+      if (i->intrinsic == nir_intrinsic_load_scratch && e->shader)
+         return ev_scratch_load(e, i);
       if (i->intrinsic == nir_intrinsic_ballot)
          return ev_ballot(e, i->src[0].ssa);
       if (i->intrinsic == nir_intrinsic_reduce)

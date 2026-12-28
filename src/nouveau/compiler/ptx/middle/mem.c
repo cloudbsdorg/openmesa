@@ -288,7 +288,7 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 static bool
 lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
            enum ptx_nir_space space, nir_def *addr, const void *base,
-           uint64_t offset, const struct ptx_nir_ty *ty)
+           uint64_t offset, const struct ptx_nir_ty *ty, nir_variable *var)
 {
    struct ptx_nir_ty dst_ty;
    unsigned bytes = (ty->bits + 7) / 8;
@@ -315,7 +315,8 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    else if (space == PTX_NIR_LOCAL)
       prov = ptx_nir_spill_lookup(ctx, base, offset, bytes);
 
-   value = nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty));
+   value = var ? nir_load_var(&ctx->b, var)
+               : nir_load_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty));
    if (dst_ty.bits > ty->bits)
       value = ptx_nir_widen(ctx, value, ty, dst_ty.bits);
 
@@ -340,7 +341,7 @@ lower_load(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 static bool
 lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
             enum ptx_nir_space space, nir_def *addr, const void *base,
-            uint64_t offset, const struct ptx_nir_ty *ty)
+            uint64_t offset, const struct ptx_nir_ty *ty, nir_variable *var)
 {
    unsigned bytes = (ty->bits + 7) / 8;
    nir_def *value;
@@ -362,7 +363,10 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
    }
 
-   nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
+   if (var)
+      nir_store_var(&ctx->b, var, value, 1);
+   else
+      nir_store_deref(&ctx->b, ptx_nir_deref_of_address(ctx, space, addr, ty), value, 1);
 
    if (space == PTX_NIR_LOCAL && ptx_nir_operand_conflicts(ctx, &insn->operands[1]))
       ptx_nir_spill_record_conflict(ctx, base, offset, bytes);
@@ -373,6 +377,54 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
+
+/*
+ * The variable of a .param object of a call that the layout decided is a scalar (paramscalar.c: every access of it loads
+ * or stores it whole, at its start, with its own width).  NULL for every other object, which is memory.
+ */
+static nir_variable *
+scalar_param_var(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr_op, const struct ptx_nir_ty *ty,
+                 unsigned nvec)
+{
+   struct ptx_nir_symbol *obj = (struct ptx_nir_symbol *)ptx_nir_param_object(ctx, addr_op->base);
+   const struct glsl_type *type;
+
+   if (!obj || !obj->scalar)
+      return NULL;
+   if (nvec != 1 || addr_op->offset != 0 || obj->size * 8 != ty->bits) {
+      ptx_nir_fail_internal(ctx, 0, "internal error: the .param object %s was decided to be a scalar of a call and is accessed "
+                                    "another way", addr_op->base->name);
+      return NULL;
+   }
+   if (obj->var)
+      return obj->var;
+   type = ty->bits == 8 ? glsl_uint8_t_type() : ty->bits == 16 ? glsl_uint16_t_type()
+        : ty->bits == 32 ? glsl_uint_type() : glsl_uint64_t_type();
+   obj->var = nir_local_variable_create(ctx->impl, type, "param");
+   return obj->var;
+}
+
+/* The access of a load or a store whose space and address operand are known: a variable of a call, or the address in its space. */
+static bool
+lower_access(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, enum ptx_nir_space space,
+             const struct ptx_operand *addr_op, const struct ptx_nir_ty *ty, unsigned nvec)
+{
+   bool is_load = !strcmp(insn->opcode, "ld");
+   nir_variable *var = scalar_param_var(ctx, addr_op, ty, nvec);
+   nir_def *addr = var ? NULL : ptx_nir_address_value(ctx, addr_op, insn);
+   const void *base = address_base(ctx, addr_op->base);
+   uint64_t offset = (uint64_t)addr_op->offset;
+
+   if (!var && !addr)
+      return false;
+   if (nvec > 1 && is_load)
+      return ptx_nir_lower_load_vec(ctx, insn, space, addr, base, offset, ty, nvec);
+   if (nvec > 1)
+      return ptx_nir_lower_store_vec(ctx, insn, space, addr, base, offset, ty, nvec);
+   if (is_load)
+      return lower_load(ctx, insn, space, addr, base, offset, ty, var);
+   return lower_store(ctx, insn, space, addr, base, offset, ty, var);
+}
 
 /*
  * ld: the read of a value.  st: the write of a value.
@@ -398,9 +450,6 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const struct ptx_operand *addr_op;
    const char *verb = is_load ? "read" : "write";
    const char *verbs = is_load ? "reads" : "writes";
-   const void *base;
-   uint64_t offset;
-   nir_def *addr;
    bool vec_ok;
    unsigned nvec = ptx_nir_vector_width(ctx, insn, &vec_ok);
 
@@ -428,20 +477,5 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (space == PTX_NIR_PARAM && ptx_nir_param_object(ctx, addr_op->base))
       space = PTX_NIR_LOCAL;
 
-   addr = ptx_nir_address_value(ctx, addr_op, insn);
-   if (!addr)
-      return false;
-
-   base = address_base(ctx, addr_op->base);
-   offset = (uint64_t)addr_op->offset;
-
-   if (nvec > 1 && is_load)
-      return ptx_nir_lower_load_vec(ctx, insn, space, addr, base, offset, &ty, nvec);
-   if (nvec > 1)
-      return ptx_nir_lower_store_vec(ctx, insn, space, addr, base, offset, &ty, nvec);
-
-   if (is_load)
-      return lower_load(ctx, insn, space, addr, base, offset, &ty);
-
-   return lower_store(ctx, insn, space, addr, base, offset, &ty);
+   return lower_access(ctx, insn, space, addr_op, &ty, nvec);
 }

@@ -19,11 +19,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 libcuda= compiler= runner= out= device=0
 while [ $# -gt 0 ]; do
 	case $1 in
-	--libcuda) libcuda=$2; shift 2 ;;
-	--compiler) compiler=$2; shift 2 ;;
-	--runner) runner=$2; shift 2 ;;
-	--out) out=$2; shift 2 ;;
-	--device) device=$2; shift 2 ;;
+	--libcuda|--compiler|--runner|--out|--device)
+		case ${2-} in
+		''|--*) echo "run.sh: no value for $1" >&2; exit 2 ;;
+		esac
+		case $1 in
+		--libcuda) libcuda=$2 ;;
+		--compiler) compiler=$2 ;;
+		--runner) runner=$2 ;;
+		--out) out=$2 ;;
+		--device) device=$2 ;;
+		esac
+		shift 2 ;;
 	--*) echo "run.sh: unknown option $1" >&2; exit 2 ;;
 	*) break ;;
 	esac

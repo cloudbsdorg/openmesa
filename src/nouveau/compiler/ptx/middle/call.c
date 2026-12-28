@@ -106,6 +106,14 @@ ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    }
    callee = &ctx->module->funcs[target];
 
+   /* CloudBSD fork: a call that would be one copy of a recursion too many has no layout: it is built as the mark of the recursion */
+   if (ptx_nir_active_instances(ctx, callee) >= PTX_NIR_RECURSION_INSTANCES) {
+      *callee_out = callee;
+      *layout_out = NULL;
+      *aliases_out = NULL;
+      return true;
+   }
+
    for (i = 0; i < ctx->nlayouts; i++) {
       if (ctx->layouts[i].func == callee)
          layout = &ctx->layouts[i];
@@ -114,6 +122,16 @@ ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       ptx_nir_fail_internal(ctx, insn->line, "internal error: the function %s has no layout",
                    call->callee);
       return false;
+   }
+   /* CloudBSD fork: a call nested in a call of the same function has the objects of a copy of its own (callgraph.c) */
+   if (ptx_nir_active_instances(ctx, callee) > 0) {
+      unsigned k = ptx_nir_active_instances(ctx, callee) - 1;
+
+      if (k >= layout->ncopies) {
+         ptx_nir_fail_internal(ctx, insn->line, "internal error: the function %s has no layout for a copy of its own", call->callee);
+         return false;
+      }
+      layout = layout->copies[k];
    }
    if (ctx->call_depth >= PTX_NIR_MAX_CALL_DEPTH) {
       ptx_nir_fail(ctx, insn->line, "the call of %s is nested too deep: the limit is "
@@ -141,7 +159,7 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const struct ptx_func *callee;
    const struct ptx_nir_layout *layout = NULL, *saved_layout = ctx->layout;
    const struct ptx_nir_scope *saved_scope = ctx->scope;
-   struct hash_table *saved_regs = ctx->regs, *saved_labels = ctx->labels;
+   struct hash_table *saved_regs = ctx->regs, *saved_labels = ctx->labels, *saved_targets = ctx->label_targets;
    struct hash_table *saved_spaces = ctx->label_spaces, *saved_live = ctx->live;
    struct hash_table *saved_aliases = ctx->aliases, *aliases;
    nir_block *saved_ret = ctx->ret_block, *cont;
@@ -150,11 +168,14 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!ptx_nir_bind_call(ctx, insn, &call, &callee, &layout, &aliases))
       return false;
 
+   if (!layout)
+      return ptx_nir_lower_recursion_mark(ctx, insn);
+
    cont = nir_block_create(ctx->impl);
    ctx->aliases = aliases;
    ctx->ret_block = cont;
    ctx->ret_spills = (struct ptx_nir_spill_set){ 0 };
-   ctx->call_depth++;
+   ctx->call_stack[ctx->call_depth++] = callee;
 
    if (!ptx_nir_lower_function_body(ctx, layout))
       return false;
@@ -176,6 +197,7 @@ ptx_nir_lower_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    ctx->scope = saved_scope;
    ctx->regs = saved_regs;
    ctx->labels = saved_labels;
+   ctx->label_targets = saved_targets; /* the .branchtargets of the caller: a brx after a call reads them */
    ctx->label_spaces = saved_spaces;
    ctx->live = saved_live;
    ctx->aliases = saved_aliases;

@@ -216,8 +216,10 @@ add_instances(struct ptx_nir_ctx *ctx, struct ptx_nir_kunit *ku,
       child = rzalloc(ku, struct ptx_nir_kinst);
       if (!ptx_nir_bind_call(ctx, insn, &call, &callee, &child->layout, &child->aliases))
          return false;
+      if (!child->layout)
+         continue; /* the mark of a recursion: no copy of the callee is built */
 
-      ctx->call_depth++;
+      ctx->call_stack[ctx->call_depth++] = callee;
       child->regs = _mesa_string_hash_table_create(ctx->mem_ctx);
       ctx->regs = child->regs;
       ctx->aliases = child->aliases;

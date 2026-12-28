@@ -109,7 +109,7 @@ count_flat(const struct ptx_stmt *stmts, unsigned nstmts)
 }
 
 static bool
-flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+flatten_body(struct ptx_nir_ctx *ctx, struct hash_table *scope_of, const struct ptx_stmt *stmts,
              unsigned nstmts, const struct ptx_nir_scope *scope,
              struct ptx_nir_flat *flat)
 {
@@ -119,8 +119,7 @@ flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
       const struct ptx_stmt *stmt = &stmts[i];
 
       if (stmt->kind == PTX_STMT_SCOPE) {
-         struct hash_entry *entry = _mesa_hash_table_search(ctx->scope_of,
-                                                            stmt);
+         struct hash_entry *entry = _mesa_hash_table_search(scope_of, stmt);
 
          /*
           * CloudBSD fork: the scope of a block is known when the body is
@@ -133,7 +132,7 @@ flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
             return false;
          }
 
-         if (!flatten_body(ctx, stmt->u.scope.stmts, stmt->u.scope.nstmts,
+         if (!flatten_body(ctx, scope_of, stmt->u.scope.stmts, stmt->u.scope.nstmts,
                            entry->data, flat))
             return false;
          continue;
@@ -247,7 +246,7 @@ ptx_nir_declare_light(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
    flat->stmts = ralloc_array(ctx->mem_ctx, const struct ptx_stmt *, n ? n : 1);
    flat->scopes = ralloc_array(ctx->mem_ctx, const struct ptx_nir_scope *, n ? n : 1);
    flat->nstmts = 0;
-   return flatten_body(ctx, func->stmts, func->nstmts, layout->scope, flat);
+   return flatten_body(ctx, layout->scope_of, func->stmts, func->nstmts, layout->scope, flat);
 }
 
 /*
@@ -279,7 +278,7 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
    flat.scopes = ralloc_array(ctx->mem_ctx, const struct ptx_nir_scope *,
                               n ? n : 1);
    flat.nstmts = 0;
-   flatten_body(ctx, func->stmts, func->nstmts, layout->scope, &flat);
+   flatten_body(ctx, layout->scope_of, func->stmts, func->nstmts, layout->scope, &flat);
    if (ctx->failed)
       return false;
 

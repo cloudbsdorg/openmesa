@@ -18,10 +18,11 @@
  * The libcuda is opened with dlopen, so that nothing is linked and the same runner goes against the driver
  * of the card and against the stand-in of the test (card_standin.c), which computes nothing.
  *
- * Exit status: 0 every program ran, 1 a program did not run, 2 a wrong command line.
+ * Exit status: 0 every program ran, 1 a program did not run, 2 a wrong command line or a result that could not be written.
  */
 
 #include <dlfcn.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,9 @@ read_file(const char *dir, const char *name, const char *suffix, size_t *len)
    }
    return data;
 }
+
+/* Set when an answer or a status could not be written: the run then ends with status 2, whatever the programs did. */
+static int write_failed;
 
 static int
 write_file(const char *dir, const char *name, const char *suffix, const void *data, size_t len)
@@ -289,8 +293,10 @@ run_program(const struct driver *d, const char *dir, const struct spec *s, char 
          step_failed(d, why, "cuMemcpyDtoH", res);
       ok = res == CARD_SUCCESS &&
            write_file(dir, s->name, ".got", r.got, r.out_bytes + r.scratch_bytes);
-      if (res == CARD_SUCCESS && !ok)
+      if (res == CARD_SUCCESS && !ok) {
+         write_failed = 1; /* an answer that cannot be written is no program that did not run: the run is not valid */
          snprintf(why, MAX_REASON, "cannot write %s.got", s->name);
+      }
    }
    if (r.module && d->module_unload)
       d->module_unload(r.module);
@@ -348,6 +354,20 @@ program_names(const char *dir, int argc, char **argv, unsigned *count)
    return names;
 }
 
+/* The files of an earlier run of the program go before it starts: a result that cannot be written never passes as an old one. */
+static void
+forget_old(const char *dir, const char *name)
+{
+   static const char *const suffixes[] = { ".got", ".status" };
+   char path[MAX_LINE * 2];
+
+   for (unsigned i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+      snprintf(path, sizeof(path), "%s/%s%s", dir, name, suffixes[i]);
+      if (remove(path) != 0 && access(path, F_OK) == 0)
+         write_failed = 1;
+   }
+}
+
 /* A program for a newer target than the run's: it is not run and it is not "not run". */
 static void
 report_skip(const char *dir, const struct spec *s)
@@ -356,7 +376,7 @@ report_skip(const char *dir, const struct spec *s)
    int n = snprintf(text, sizeof(text), "skip not for this target: needs sm_%u, the target is sm_%u\n", s->needs_sm,
                     s->sm);
 
-   write_file(dir, s->name, ".status", text, (size_t)n);
+   write_failed |= !write_file(dir, s->name, ".status", text, (size_t)n);
    printf("skipped  %s: %s", s->name, text + 5);
 }
 
@@ -366,7 +386,7 @@ report(const char *dir, const char *name, int ran, const char *why)
    char text[MAX_REASON + 16];
    int n = ran ? snprintf(text, sizeof(text), "ran\n") : snprintf(text, sizeof(text), "notrun %s\n", why);
 
-   write_file(dir, name, ".status", text, (size_t)n);
+   write_failed |= !write_file(dir, name, ".status", text, (size_t)n);
    if (ran)
       printf("ran      %s\n", name);
    else
@@ -408,6 +428,7 @@ run_all(const struct driver *d, const char *dir, char **names, unsigned count)
       int ran;
 
       why[0] = '\0';
+      forget_old(dir, names[k]);
       if (read_spec(dir, names[k], &s) && s.needs_sm > s.sm) {
          report_skip(dir, &s);
          continue;
@@ -443,11 +464,15 @@ main(int argc, char **argv)
    memset(&d, 0, sizeof(d));
    why[0] = '\0';
    if (!load_driver(&d, libcuda, why, sizeof(why)) || !start_driver(&d, device, why)) {
-      for (unsigned k = 0; k < count; k++)
+      for (unsigned k = 0; k < count; k++) {
+         forget_old(dir, names[k]);
          report(dir, names[k], 0, why);
-      return 1;
+      }
+      return write_failed ? 2 : 1;
    }
    not_run = run_all(&d, dir, names, count);
    free(names);
-   return not_run ? 1 : 0;
+   if (write_failed)
+      fprintf(stderr, "card_runner: a result or a status could not be written or an old one removed: the run is not valid\n");
+   return write_failed ? 2 : not_run ? 1 : 0;
 }

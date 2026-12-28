@@ -298,6 +298,11 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 const struct ptx_nir_symbol *
 ptx_nir_param_object(struct ptx_nir_ctx *ctx, const struct ptx_operand *base);
 
+/* Is the .param object declared in these statements only loaded and stored whole, by them and by what it is passed to? */
+bool
+ptx_nir_param_object_is_scalar(struct ptx_nir_ctx *ctx, const struct ptx_func *owner, const char *name, uint64_t size,
+                               const struct ptx_stmt *stmts, unsigned nstmts);
+
 /*
  * The state space of an access: the modifier the instruction names, or the
  * space the address names.
@@ -335,6 +340,16 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
 bool
 ptx_nir_lower_func(struct ptx_nir_ctx *ctx, const struct ptx_nir_layout *layout);
 
+/* A function that calls itself, built as copies of itself (recursion.c). */
+bool
+ptx_nir_recursion_safe(const struct ptx_func *f, const char **why);
+
+unsigned
+ptx_nir_active_instances(const struct ptx_nir_ctx *ctx, const struct ptx_func *callee);
+
+bool
+ptx_nir_lower_recursion_mark(struct ptx_nir_ctx *ctx, const struct ptx_insn *call);
+
 bool
 ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                   struct ptx_nir_call *call, const struct ptx_func **callee,
@@ -350,7 +365,7 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
                     struct ptx_nir_scope *scope);
 
 bool
-ptx_nir_layout_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
+ptx_nir_layout_body(struct ptx_nir_ctx *ctx, struct hash_table *scope_of, const struct ptx_stmt *stmts,
                     unsigned nstmts, struct ptx_nir_scope *scope);
 
 bool

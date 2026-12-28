@@ -336,4 +336,114 @@ DONE:
     return Program("loops", body, 2, 2, random_rows(2), ref, ["int"] * 2, note="Euclid's loop with data dependent exits")
 
 
-PROGRAMS = [atomics, shared_reverse, shared_reduce, warp_shuffle, local_with_decl, const_tables, cp_async, calls, loops]
+def recursion():
+    """A function that calls itself with a constant argument (clang's cn_ph_bitsi, a recursion of depth two), and two functions
+    that call one another with constants (depth three): built as copies of one another, never on a stack."""
+    funcs = """
+.func (.param .b64 rv) f(.param .b32 x)
+{
+\t.reg .pred %t<4>;
+\t.reg .b32 %u<9>;
+\t.reg .b64 %w<11>;
+\tld.param.b32 %u1, [x];
+\tsetp.gt.s32 %t1, %u1, 0;
+\t@%t1 bra POS;
+\tsetp.gt.s32 %t3, %u1, -63;
+\tmov.b64 %w10, 0;
+\t@!%t3 bra OUT;
+\tsub.s32 %u7, 1, %u1;
+\tcvt.u64.u32 %w1, %u7;
+\t{
+\t.param .b32 q0;
+\t.param .b64 qr;
+\tst.param.b32 [q0], 1;
+\tcall.uni (qr), f, (q0);
+\tld.param.b64 %w9, [qr];
+\t}
+\tcvt.u32.u64 %u8, %w1;
+\tshr.u64 %w10, %w9, %u8;
+\tbra OUT;
+POS:
+\tcvt.u64.u32 %w10, %u1;
+\tmul.lo.u64 %w10, %w10, 3;
+OUT:
+\tst.param.b64 [rv], %w10;
+\tret;
+}
+.func (.param .b32 rv) g(.param .b32 k)
+{
+\t.reg .pred %t<2>;
+\t.reg .b32 %u<6>;
+\tld.param.b32 %u1, [k];
+\tsetp.eq.s32 %t1, %u1, 0;
+\t@%t1 bra BASE;
+\tsub.s32 %u2, %u1, 1;
+\t{
+\t.param .b32 a0;
+\t.param .b32 ar;
+\tst.param.b32 [a0], %u2;
+\tcall.uni (ar), h, (a0);
+\tld.param.b32 %u3, [ar];
+\t}
+\tst.param.b32 [rv], %u3;
+\tret;
+BASE:
+\tmov.b32 %u4, 1;
+\tst.param.b32 [rv], %u4;
+\tret;
+}
+.func (.param .b32 rv) h(.param .b32 k)
+{
+\t.reg .pred %t<2>;
+\t.reg .b32 %u<6>;
+\tld.param.b32 %u1, [k];
+\tsetp.eq.s32 %t1, %u1, 0;
+\t@%t1 bra BASE;
+\tsub.s32 %u2, %u1, 1;
+\t{
+\t.param .b32 a0;
+\t.param .b32 ar;
+\tst.param.b32 [a0], %u2;
+\tcall.uni (ar), g, (a0);
+\tld.param.b32 %u3, [ar];
+\t}
+\tst.param.b32 [rv], %u3;
+\tret;
+BASE:
+\tmov.b32 %u4, 0;
+\tst.param.b32 [rv], %u4;
+\tret;
+}
+"""
+    body = """\t{
+\t.param .b32 p0;
+\t.param .b64 pr;
+\tst.param.b32 [p0], %a0;
+\tcall.uni (pr), f, (p0);
+\tld.param.b64 %rd8, [pr];
+\t}
+\tmov.b64 {%o0, %o1}, %rd8;
+\t{
+\t.param .b32 p1;
+\t.param .b32 p1r;
+\tmov.b32 %r8, 2;
+\tst.param.b32 [p1], %r8;
+\tcall.uni (p1r), g, (p1);
+\tld.param.b32 %r9, [p1r];
+\t}
+\tadd.u32 %o2, %r9, %a0;
+"""
+
+    def rows(rng, n):
+        small = [[x & MASK32] for x in range(-80, 81)]
+        return (small + [[rng.getrandbits(32)] for _ in range(n)])[:n]
+
+    def ref(r):
+        x = r[0] - (1 << 32) if r[0] >> 31 else r[0]
+        f = 3 * r[0] if x > 0 else ((3 >> (1 - x)) if x > -63 else 0)
+        return [f & MASK32, f >> 32, (1 + r[0]) & MASK32]
+    return Program("recursion", body, 1, 3, rows, ref, ["int"] * 3, funcs=funcs,
+                   note="a recursion of depth two (constant inner argument) and two functions that call one another, built as copies")
+
+
+PROGRAMS = [atomics, shared_reverse, shared_reduce, warp_shuffle, local_with_decl, const_tables, cp_async, calls, loops, recursion]
