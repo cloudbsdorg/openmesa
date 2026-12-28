@@ -20,7 +20,6 @@ ptx_nir_slot_find(struct ptx_nir_kstate *ks, const struct ptx_nir_symbol *obj, i
 
    for (i = 0; i < ks->nslots; i++) {
       struct ptx_nir_slot *s = &ks->slots[i];
-
       if (s->obj == obj && s->offset == off && s->bytes == bytes)
          return s;
    }
@@ -407,7 +406,6 @@ struct ptx_nir_kval
 ptx_nir_def_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
 {
    struct ptx_nir_kval r = ptx_nir_kv(PTX_KIND_NONE, NULL);
-   unsigned i;
 
    if (ptx_nir_is_op(insn, "mov") || ptx_nir_is_op(insn, "cvta"))
       return insn->noperands >= 2 ? copy_kval(ks, insn) : r;
@@ -422,18 +420,7 @@ ptx_nir_def_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn)
    if (ptx_nir_is_op(insn, "atom") || ptx_nir_is_op(insn, "ldmatrix"))
       return memory_kval(ks); /* what memory holds */
 
-   /* every other instruction: an input that is an address of constant data makes the result MIXED */
-   for (i = 1; i < insn->noperands; i++) {
-      struct ptx_nir_kval s = ptx_nir_operand_kval(ks->ctx, &insn->operands[i]);
-
-      if (s.kind == PTX_KIND_UNSET)
-         return s;
-      if (is_address_kind(s.kind) || ptx_nir_kind_is_constdata(s.kind))
-         r = ptx_nir_kv(PTX_KIND_MIXED, NULL);
-      else if (s.kind == PTX_KIND_UNKNOWN && r.kind != PTX_KIND_MIXED)
-         r = ptx_nir_kv(PTX_KIND_UNKNOWN, NULL);
-   }
-   return r;
+   return ptx_nir_other_kval(ks, insn); /* CloudBSD fork: constcarry.c */
 }
 
 /* Rule d: a store through an address inside a frame: the value may be in any slot

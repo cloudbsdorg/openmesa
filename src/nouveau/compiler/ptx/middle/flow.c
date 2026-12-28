@@ -143,6 +143,7 @@ static const struct {
    { { "setp" }, ptx_nir_lower_setp },
    { { "cvt" }, ptx_nir_lower_cvt },
    { { "ld", "st" }, ptx_nir_lower_mem },
+   { { "cp" }, ptx_nir_lower_cp },
    { { "bra" }, lower_branch },
    { { "bar", "barrier" }, ptx_nir_lower_bar },
    { { "membar", "fence" }, ptx_nir_lower_fence },

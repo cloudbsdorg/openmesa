@@ -84,6 +84,8 @@ struct ptx_nir_kval ptx_nir_kv(enum ptx_nir_kind kind, const struct ptx_nir_symb
 struct ptx_nir_kval ptx_nir_kjoin(struct ptx_nir_kval a, struct ptx_nir_kval b);
 bool ptx_nir_is_op(const struct ptx_insn *insn, const char *name);
 bool ptx_nir_note_flag(struct ptx_nir_kstate *ks, bool *flag);
+/* The kind of the result of an instruction that is on no other list (constcarry.c): mad.lo, cvt, and the rest. */
+struct ptx_nir_kval ptx_nir_other_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
 struct ptx_nir_kval ptx_nir_def_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);
 struct ptx_nir_kval ptx_nir_load_elem_kval(struct ptx_nir_kstate *ks, const struct ptx_insn *insn, unsigned i);
 bool ptx_nir_store_slot(struct ptx_nir_kstate *ks, const struct ptx_insn *insn);

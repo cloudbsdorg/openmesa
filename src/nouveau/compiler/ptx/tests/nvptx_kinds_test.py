@@ -121,6 +121,39 @@ builds("the difference of two addresses of one table is data",
 builds("a compare of two table addresses is a truth value",
        kernel("\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n\tsetp.eq.u64 %p2, %rd2, %rd3;\n"
               "\tselp.u32 %r2, 1, 0, %p2;\n"), reads_constant=False)
+# mad.lo of a plain index and stride plus an address is the address moved (an element of a
+# table of structs), and the width of a shared address may change (clang's cvt.u32.u64)
+builds("mad.lo of an index, a stride and a table address",
+       kernel("\tmov.u64 %rd2, ta;\n\tmad.lo.s64 %rd5, %rd9, 4, %rd2;\n\tld.global.u32 %r2, [%rd5];\n"))
+builds("mad.lo of an index, a stride and a table address, read at an offset",
+       kernel("\tmov.u64 %rd2, ta;\n\tmad.lo.s64 %rd5, %rd9, 4, %rd2;\n\tld.global.u32 %r2, [%rd5+4];\n"))
+refused("mad.lo with the address as a factor", kernel("\tmov.u64 %rd2, ta;\n\tmad.lo.s64 %rd5, %rd2, 4, %rd9;\n"
+                                                       "\tld.global.u32 %r2, [%rd5];\n"), MIXED)
+refused("mad.hi of a table address", kernel("\tmov.u64 %rd2, ta;\n\tmad.hi.s64 %rd5, %rd9, 4, %rd2;\n"
+                                             "\tld.global.u32 %r2, [%rd5];\n"), MIXED)
+refused("mad.lo of two table addresses", kernel("\tmov.u64 %rd2, ta;\n\tmov.u64 %rd3, tb;\n"
+                                                 "\tmad.lo.s64 %rd5, %rd9, 4, %rd2;\n\tadd.s64 %rd6, %rd5, %rd3;\n"
+                                                 "\tld.global.u32 %r2, [%rd6];\n"), MIXED)
+SHARED = ".shared .align 16 .b8 sh[256];\n"
+SHARED_NARROW = ("\tmov.u64 %rd2, sh;\n\tmad.lo.s64 %rd5, %rd9, 4, %rd2;\n\tcvt.u32.u64 %r4, %rd5;\n"
+                 "\tcvt.u64.u32 %rd6, %r4;\n\tld.u32 %r2, [%rd6];\n")
+builds("a shared address moved by mad.lo, read", kernel(SHARED_NARROW, decls="\t" + SHARED), reads_constant=False)
+refused("a table address narrowed by cvt and read through the 64-bit copy",
+        kernel("\tmov.u64 %rd2, ta;\n\tcvt.u32.u64 %r4, %rd2;\n\tcvt.u64.u32 %rd5, %r4;\n"
+               "\tld.global.u32 %r2, [%rd5];\n"), MIXED)
+# only the 32 and 64 bit conversions of a shared address keep it: a narrower one loses the bits
+# (an address of 0x10000 or more is 0 as 16 bits) and a sign extension is not the same value
+HALF = "\t.reg .b16 %h<3>;\n"
+SHARED_BIG = "\tmov.u64 %rd2, sh;\n\tadd.u64 %rd5, %rd2, 65536;\n"
+for name, narrow, widen in (("cvt.u16.u64 and back", "cvt.u16.u64 %h1, %rd5;", "cvt.u64.u16 %rd6, %h1;"),
+                            ("cvt.u16.u64 and cvt.u32.u16", "cvt.u16.u64 %h1, %rd5;", "cvt.u32.u16 %r4, %h1;\n\tcvt.u64.u32 %rd6, %r4;"),
+                            ("cvt.s32.s64 and cvt.s64.s32", "cvt.s32.s64 %r4, %rd5;", "cvt.s64.s32 %rd6, %r4;")):
+    refused("a shared address through " + name,
+            kernel(SHARED_BIG + "\t" + narrow + "\n\t" + widen + "\n\tld.u32 %r2, [%rd6];\n",
+                   decls="\t" + SHARED, extra_regs=HALF), MIXED)
+builds("a shared address through cvt.u32.u64 and cvt.u64.u32",
+       kernel(SHARED_BIG + "\tcvt.u32.u64 %r4, %rd5;\n\tcvt.u64.u32 %rd6, %r4;\n\tld.u32 %r2, [%rd6];\n",
+              decls="\t" + SHARED), reads_constant=False)
 # -O0: the address through a local slot named directly (the frame), and a lookup whose
 # loaded value is data and is stored in a slot as well
 FRAME = ".local .align 8 .b8 dep[32];\n"

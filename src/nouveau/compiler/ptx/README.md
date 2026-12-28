@@ -83,6 +83,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/minmax3.c` | min and max of three f32 values (sm_100) |
 | `middle/f32x2.c` | add, sub, mul and fma of two f32 in a 64-bit register (sm_100), and the arithmetic forms that have a builder of their own |
 | `middle/cvtpack.c` | cvt.rn.f16x2.f32 and cvt.rn.bf16x2.f32: two f32 into the halves of a register |
+| `middle/cpasync.c` | cp.async (sm_80; .cg and .ca differ only in the cache, a hint that changes no value) of 4, 8 and 16 bytes from global to shared with src-size and ignore-src: built finished at the instruction, so commit_group, wait_group and wait_all build to nothing; the bulk, mbarrier and cache-hint forms are refused by name |
+| `middle/constcarry.c` | the kind of the result of the instructions the carry list of `constslot.c` does not name: mad.lo of a plain index and stride plus an address, the width change of a shared address by an integer cvt, and the rest (MIXED with an address of constant data) |
 | `middle/cvt.c` | cvt: the conversions, the integer roundings, the extension of a narrow result |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
@@ -120,6 +122,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/features/` | the feature test (ptx_features_test): barriers, atomics, division, fma, calls |
 | `tests/features/splitaddr.c` | an access through the selp of two addresses: two spaces (split behind the predicate) and one space (ordinary) |
 | `tests/features/refusals.c` | the helpers that check a refusal: of a module, of one instruction, a table of them, rows of text |
+| `tests/features/cpasync.c` | cp.async: the mask of src-size against a byte-by-byte host reference, the loads and stores of each form (a load that src-size may stop runs under a condition), the refusals |
+| `tests/features/gates.c` | the checks in front of a form: the target of f32x2 and of min and max of three inputs (sm_100), the modifiers cvta refuses |
 | `tests/ptx_layout_test.c` | the layout test |
 | `tests/ptx_chips_test.c` | the SM registry test |
 | `tests/ptx_chips_fixture.c`, `tests/ptx_chips_fixture.h` | a made-up SM family for the SM registry test: it registers through the same mechanism as the real ones |

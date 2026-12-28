@@ -155,6 +155,13 @@ ptx_nir_f64_to_bf16(nir_builder *b, nir_def *f64);
 bool
 ptx_nir_lower_match(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/* cp.async and its group instructions (cpasync.c); the mask of the bytes src-size covers in a word. */
+bool
+ptx_nir_lower_cp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+nir_def *
+ptx_nir_cp_zfill_mask(nir_builder *b, nir_def *src_size, unsigned word);
+
 /* nanosleep.u32 (nanosleep.c). */
 bool
 ptx_nir_lower_nanosleep(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);

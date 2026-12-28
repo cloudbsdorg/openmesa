@@ -247,6 +247,10 @@ check_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    unsigned i;
    bool slot = false;
 
+   /* CloudBSD fork: cp.async names both of its spaces and checks its addresses itself (cpasync.c) */
+   if (ptx_nir_is_op(insn, "cp"))
+      return true;
+
    for (i = 0; i < insn->noperands; i++) {
       const struct ptx_operand *op = &insn->operands[i];
 

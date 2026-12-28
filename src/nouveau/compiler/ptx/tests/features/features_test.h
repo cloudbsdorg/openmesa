@@ -58,6 +58,18 @@ refused(const char *name, const char *body, const char *entry, const char *msg);
 void
 refused_insn(const char *name, const char *insn, const char *msg);
 
+/* The same in a module that also names the target (".target sm_90"). */
+void
+refused_insn_on(const char *target, const char *name, const char *insn, const char *msg);
+
+/* The same rows in a module that also names the target. */
+void
+refused_rows_on(const char *target, const char *const *rows, unsigned n);
+
+/* The same for rows of whole kernels: "name<TAB>body<TAB>message", the wrap builds the kernel of a body. */
+void
+refused_kernel_rows(char *(*wrap)(void *ctx, const char *body), const char *const *rows, unsigned n);
+
 /* One row of a table of refusals: the check, the instruction and the message. */
 struct ptx_refusal {
    const char *name;
@@ -129,6 +141,6 @@ feature_group
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
    run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,
-   run_cvt_pack;
+   run_cvt_pack, run_cpasync, run_gates;
 
 #endif
