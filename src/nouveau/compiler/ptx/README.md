@@ -79,6 +79,10 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/bitwise.c` | and, or, xor, not, shifts and setp |
 | `middle/modifiers.c` | the modifiers that have no meaning in the builder (refused by name), and one rounding at most |
 | `middle/rcp64.c` | rcp.rn.f64 |
+| `middle/ex2.c` | ex2.approx and lg2.approx of an f32 (the hardware approximations) |
+| `middle/minmax3.c` | min and max of three f32 values (sm_100) |
+| `middle/f32x2.c` | add, sub, mul and fma of two f32 in a 64-bit register (sm_100), and the arithmetic forms that have a builder of their own |
+| `middle/cvtpack.c` | cvt.rn.f16x2.f32 and cvt.rn.bf16x2.f32: two f32 into the halves of a register |
 | `middle/cvt.c` | cvt: the conversions, the integer roundings, the extension of a narrow result |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
@@ -114,6 +118,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/parse/` | the parser test (nvptx_parse_test), one file per concern; `ptx_parse_test.c` is main |
 | `tests/nir/` | the NIR builder test (ptx_nir_test), one file per concern |
 | `tests/features/` | the feature test (ptx_features_test): barriers, atomics, division, fma, calls |
+| `tests/features/splitaddr.c` | an access through the selp of two addresses: two spaces (split behind the predicate) and one space (ordinary) |
+| `tests/features/refusals.c` | the helpers that check a refusal: of a module, of one instruction, a table of them, rows of text |
 | `tests/ptx_layout_test.c` | the layout test |
 | `tests/ptx_chips_test.c` | the SM registry test |
 | `tests/ptx_chips_fixture.c`, `tests/ptx_chips_fixture.h` | a made-up SM family for the SM registry test: it registers through the same mechanism as the real ones |
@@ -562,8 +568,9 @@ SM it needs, and the dry run reports the form.
   `.rs`, `.rni`, `.rzi`, `.rmi`, `.rpi`): the same word twice (`rcp.rn.rn.f64`)
   or two of them is refused, for every instruction.  A modifier the builder
   does not give a meaning (`.rzi` outside cvt, `.rna`, `.rs`, `.satfinite`,
-  `.pzo`, `.shiftamt`, `.sat`) is refused by name, and cvt refuses every word
-  that is not a type, a rounding it builds or `.ftz`.  An internal error
+  `.pzo`, `.shiftamt`, `.sat`) is refused by name by the arithmetic, cvt, ld,
+  st, mov and cvta (the other instructions have checks of their own), and cvt
+  refuses every word that is not a type, a rounding it builds or `.ftz`.  An internal error
   (the builder reached what cannot happen, NAK failing on a module the
   builder accepted) is exit status 3, never a refusal.
 - `rcp.rn.f64`: the reciprocal rounded to nearest even for every input

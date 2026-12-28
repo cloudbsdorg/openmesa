@@ -59,6 +59,10 @@ main(void)
    run_fence();
    run_nanosleep();
    run_griddep();
+   run_minmax3();
+   run_f32x2();
+   run_exp_log();
+   run_cvt_pack();
    run_splitaddr();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);

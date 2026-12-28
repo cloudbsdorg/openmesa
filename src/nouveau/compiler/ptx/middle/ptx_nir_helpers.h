@@ -238,6 +238,20 @@ bool
 ptx_nir_refuse_modifiers_but(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                              bool allow_sat, bool allow_integer_rounding);
 
+/* min and max of three f32 values (middle/minmax3.c). */
+bool
+ptx_nir_lower_minmax3(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_cvt_pack(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+bool
+ptx_nir_is_minmax3(const struct ptx_insn *insn);
+
+/* A form with a builder of its own: true when it is one, and then *result is the build. */
+bool
+ptx_nir_lower_special_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, bool *result);
+
 /* rcp.rn.f64 (middle/rcp64.c). */
 bool
 ptx_nir_lower_rcp_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -251,7 +265,7 @@ typedef bool ptx_nir_lower_fn(struct ptx_nir_ctx *ctx,
 ptx_nir_lower_fn
    ptx_nir_lower_atom, ptx_nir_lower_bar, ptx_nir_lower_bfe,
    ptx_nir_lower_bitwise, ptx_nir_lower_brx_idx, ptx_nir_lower_call,
-   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_dot, ptx_nir_lower_griddepcontrol,
+   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_exp_log, ptx_nir_lower_dot, ptx_nir_lower_griddepcontrol,
    ptx_nir_lower_fence, ptx_nir_lower_insn, ptx_nir_lower_ldmatrix,
    ptx_nir_lower_mem, ptx_nir_lower_mma, ptx_nir_lower_mov,
    ptx_nir_lower_neg, ptx_nir_lower_prmt, ptx_nir_lower_rcp,

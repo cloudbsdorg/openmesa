@@ -163,6 +163,7 @@ static const struct {
    { { "dp4a" }, ptx_nir_lower_dot },
    { { "rcp" }, ptx_nir_lower_rcp },
    { { "sqrt" }, ptx_nir_lower_sqrt },
+   { { "ex2", "lg2" }, ptx_nir_lower_exp_log },
    { { "copysign" }, ptx_nir_lower_copysign },
    { { "trap", "brkpt" }, lower_trap },
    { { "mapa" }, ptx_nir_lower_mapa },
@@ -195,8 +196,14 @@ lower_unguarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return lowering.insn(ctx, insn);
    case PTX_NIR_LOWERING_RET:
       return lower_return(ctx);
-   case PTX_NIR_LOWERING_ARITH:
+   case PTX_NIR_LOWERING_ARITH: {
+      bool done;
+
+      /* the packed f32 forms and min or max of three inputs have builders of their own (f32x2.c) */
+      if (ptx_nir_lower_special_arith(ctx, insn, &done))
+         return done;
       return ptx_nir_lower_arith(ctx, insn, lowering.arith);
+   }
    }
 
    /* Every kind has a case above; a new kind without one is a bug of the table. */
@@ -416,6 +423,11 @@ lower_guarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 bool
 ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
+   /* CloudBSD fork: a modifier that ld, st, mov and cvta give no meaning (.rzi, .rna, .sat) is refused, not dropped. */
+   if ((ptx_nir_is_op(insn, "ld") || ptx_nir_is_op(insn, "st") || ptx_nir_is_op(insn, "mov") ||
+        ptx_nir_is_op(insn, "cvta")) && !ptx_nir_refuse_modifiers(ctx, insn, false))
+      return false;
+
    /* An instruction that has no .ftz form is refused when it names one. */
    if (!ptx_nir_refuse_ftz(ctx, insn))
       return false;

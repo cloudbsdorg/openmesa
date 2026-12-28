@@ -309,6 +309,9 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *value, *r;
    bool ftz;
 
+   /* two f32 into the halves of a register (cvtpack.c) */
+   if (insn->noperands == 3)
+      return ptx_nir_lower_cvt_pack(ctx, insn);
    if (!ptx_nir_check_form(ctx, insn, 2, true) ||
        !ptx_nir_refuse_modifiers_but(ctx, insn, false, true))
       return false;

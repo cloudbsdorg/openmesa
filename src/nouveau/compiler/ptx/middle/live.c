@@ -49,7 +49,7 @@ static bool (*const writes_first[])(struct ptx_nir_ctx *, const struct ptx_insn 
    ptx_nir_lower_mov, ptx_nir_lower_bitwise, ptx_nir_lower_cvt,
    ptx_nir_lower_setp, ptx_nir_lower_selp, ptx_nir_lower_count,
    ptx_nir_lower_prmt, ptx_nir_lower_neg, ptx_nir_lower_abs,
-   ptx_nir_lower_bfe, ptx_nir_lower_sqrt, ptx_nir_lower_rcp,
+   ptx_nir_lower_bfe, ptx_nir_lower_sqrt, ptx_nir_lower_rcp, ptx_nir_lower_exp_log,
    ptx_nir_lower_copysign,
 };
 
