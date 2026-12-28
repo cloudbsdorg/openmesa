@@ -349,6 +349,8 @@ struct ptx_diag {
    unsigned line;
    unsigned col;
    char msg[256];
+   /* A fault of the compiler, not a refusal of the PTX: nvptx-compile exits 3. */
+   bool internal;
 };
 
 /*

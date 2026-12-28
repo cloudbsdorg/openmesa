@@ -57,6 +57,17 @@ struct ptx_nir_ty {
    enum ptx_type type; /* the type the name of the type gave */
 };
 
+struct ptx_nir_reg;
+
+/* What a selp of two addresses chose from, while it is true (splitaddr.c). */
+struct ptx_nir_split {
+   bool valid;
+   struct ptx_operand pred;
+   const char *a_name, *b_name;
+   struct ptx_nir_reg *a, *b, *p;
+   unsigned writes_a, writes_b, writes_pred, writes_dst;
+};
+
 /* One register of the function being built. */
 struct ptx_nir_reg {
    nir_variable *var;
@@ -77,6 +88,15 @@ struct ptx_nir_reg {
 
    /* The index of the register in the bit sets of the liveness (live.c). */
    unsigned live_index;
+
+   /* Some access, store, call or atomic of the function uses its value as an address (addruse.c). */
+   bool address_used;
+
+   /* Every definition is a selp of two 64-bit registers (splitaddr.c), the count of the writes, and the record. */
+   bool split_ok, split_seen, split_bad;
+   const char *split_names[2]; /* the registers the one selp chose from */
+   unsigned writes;
+   struct ptx_nir_split split;
 
    /*
     * A label the register is not live at forgot it (joins.c): nothing is

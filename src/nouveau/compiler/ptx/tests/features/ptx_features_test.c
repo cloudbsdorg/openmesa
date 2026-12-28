@@ -58,6 +58,8 @@ main(void)
    run_match();
    run_fence();
    run_nanosleep();
+   run_griddep();
+   run_splitaddr();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);
    glsl_type_singleton_decref();

@@ -280,6 +280,61 @@ test_live_loop(void)
    ralloc_free(ctx);
 }
 
+/*
+ * CloudBSD fork: only an address has a space to keep at a loop.  A register
+ * that holds data written in two ways (a pointer before the loop, a number in
+ * it) is no constraint when no access goes through it, and is one when one does.
+ */
+static void
+test_address_use(void)
+{
+   static const struct {
+      const char *name, *body, *error;
+   } cases[] = {
+      { "data written two ways in a loop",
+        "mov.u64 %rd2, %rd1; L: cvt.u32.u64 %r2, %rd2; cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
+        NULL },
+      { "data that a conversion narrows is no address",
+        "mov.u64 %rd2, %rd1; L: cvt.u32.u64 %r2, %rd2; add.u64 %rd3, %rd1, %rd2; "
+        "cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
+        NULL },
+      { "the same register used as an address",
+        "mov.u64 %rd2, %rd1; L: ld.u32 %r2, [%rd2]; cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
+        "jump back" },
+      { "the same register added to an address",
+        "mov.u64 %rd2, %rd1; L: add.u64 %rd3, %rd2, 4; ld.u32 %r2, [%rd3]; "
+        "cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
+        "jump back" },
+      /* an add of two registers: either may be the pointer, so both count as addresses (addruse.c) */
+      { "an offset that is added to an address counts as an address",
+        "mov.u64 %rd2, %rd1; L: add.u64 %rd3, %rd1, %rd2; ld.u32 %r2, [%rd3]; "
+        "cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
+        "jump back" },
+      { "the predicate of a selp is no address",
+        "mov.u64 %rd2, %rd1; L: selp.b64 %rd3, %rd1, %rd2, %p1; "
+        "ld.u32 %r2, [%rd3]; @%p1 bra L;",
+        NULL },
+      /* the register an atomic writes holds the old value: a number, not an address */
+      { "the result register of an atomic is no address",
+        "mov.u64 %rd2, %rd1; L: cvt.u32.u64 %r2, %rd2; atom.global.add.u64 %rd2, [%rd1], 1; @%p1 bra L;",
+        NULL },
+      { "the same register stored for a later read",
+        "mov.u64 %rd2, %rd1; L: st.global.u64 [%rd1], %rd2; cvt.u64.u32 %rd2, %r1; @%p1 bra L;",
+        "jump back" },
+   };
+   void *ctx = ralloc_context(NULL);
+
+   for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+      char *src = join_kernel(ctx, cases[i].body);
+
+      if (cases[i].error)
+         refused(cases[i].name, src, "k", cases[i].error);
+      else
+         accepted(ctx, cases[i].name, src, "k");
+   }
+   ralloc_free(ctx);
+}
+
 void
 run_joins(void)
 {
@@ -287,5 +342,6 @@ run_joins(void)
    test_join_disagree();
    test_join_loop();
    test_live_loop();
+   test_address_use();
    test_join_call();
 }

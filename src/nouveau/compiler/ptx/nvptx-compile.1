@@ -156,12 +156,16 @@ SM than
 .Ar N ,
 uses an instruction the device has no encoding for
 .Pq trap and brkpt need SM 7.0 or newer ,
-has parameters that do not fit, or NAK could not compile it.
+or has parameters that do not fit.
 The first lines of standard error are the diagnostic, with line and column
 when the PTX is at fault.
 Nothing is written on standard output.
 .It 2
 The command line is wrong.
+.It 3
+A fault of the compiler itself (an internal error, NAK failing on a module the
+builder accepted among them): the PTX may be right.
+The diagnostic says what failed.
 .El
 .Pp
 A dry run that reports forms the builder has no lowering for exits 0: the

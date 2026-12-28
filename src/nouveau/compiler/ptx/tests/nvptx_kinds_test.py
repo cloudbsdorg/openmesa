@@ -319,8 +319,10 @@ refused("the address in a loop that also takes a global pointer",
                "\tmov.u64 %rd4, %rd8;\n\tadd.u32 %r3, %r3, 1;\n\tsetp.lt.u32 %p2, %r3, 3;\n\t@%p2 bra LOOP;\n"), MIXED)
 # an address of a local object and a pointer of another kind (the guess of the space of a pointer, #2965)
 LOCAL_SEL = ("\tmov.u64 %rd10, dep;\n\tcvta.local.u64 %rd11, %rd10;\n")
-refused("an address of a local object and a global pointer selected, read with a generic load",
-        kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd8, %p1;\n\tld.u32 %r2, [%rd4];\n", decls="\t" + FRAME), MIXED)
+# the access that follows the selp is built twice, one copy for each address (middle/splitaddr.c)
+builds("an address of a local object and a global pointer selected, read with a generic load",
+       kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd8, %p1;\n\tld.u32 %r2, [%rd4];\n", decls="\t" + FRAME),
+       reads_constant=False, global_load=True)
 refused("an address of a local object and a global pointer, selected, then offset by a 64-bit parameter",
         kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd8, %p1;\n\tadd.s64 %rd5, %rd4, %rd9;\n\tld.u32 %r2, [%rd5];\n",
                decls="\t" + FRAME), MIXED)

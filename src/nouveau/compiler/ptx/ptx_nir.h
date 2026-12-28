@@ -108,6 +108,18 @@ nir_def *
 ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
                    void *data);
 
+/* The approximation of the reciprocal that NIR has (nir_frcp), for a callback. */
+nir_def *
+ptx_nir_default_rcp(nir_builder *b, nir_def *x, void *data);
+
+/*
+ * rcp.rn.f64 as NIR: the reciprocal of x (the bits of an f64), correctly
+ * rounded to nearest even for every input.  rcp is the approximation of the
+ * reciprocal of a value in [1, 2); NULL takes nir_frcp.
+ */
+nir_def *
+ptx_nir_rcp_rn_f64(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data);
+
 /*
  * Lower the NIR of the builder so that NAK can take it: the memory spaces
  * become explicit memory operations (global, shared, scratch and constant

@@ -289,6 +289,9 @@ check_jump_back(struct ptx_nir_ctx *ctx, const struct label_state *st,
       struct hash_entry *had = _mesa_hash_table_search(st->header, reg);
       uintptr_t now = way_state(reg);
 
+      /* a register that is never an address has no space to keep (addruse.c) */
+      if (!reg->address_used)
+         continue;
       if (!had || !way_is_space((uintptr_t)had->data) ||
           now == (uintptr_t)had->data)
          continue;
@@ -384,6 +387,8 @@ ptx_nir_enter_label(struct ptx_nir_ctx *ctx, const char *label, bool falls_in)
 {
    struct label_state *st = label_state_of(ctx, label);
    bool ways = falls_in || _mesa_hash_table_num_entries(st->jumps) > 0;
+
+   ptx_nir_split_forget(ctx);
 
    /*
     * Without a way in from the code above, what it knew is not true here:

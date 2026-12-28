@@ -17,6 +17,10 @@ extern const char *const ptx_nir_space_names[PTX_NIR_NSPACES];
 void
 ptx_nir_fail(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...);
 
+/* The same for a fault of the compiler itself: nvptx-compile exits 3, not 1. */
+void
+ptx_nir_fail_internal(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...);
+
 bool
 ptx_nir_ty_of_ptx_type(enum ptx_type type, struct ptx_nir_ty *ty);
 
@@ -66,6 +70,9 @@ ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 /* The instruction has no .ftz form: it names one, and is refused. */
 bool
 ptx_nir_refuse_ftz(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
+/* The first target of griddepcontrol (the PTX ISA: sm_90). */
+#define PTX_NIR_SM_GRIDDEP 90
 
 /* The first target of nanosleep (the PTX ISA: sm_70). */
 #define PTX_NIR_SM_NANOSLEEP 70
@@ -226,6 +233,16 @@ bool
 ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                          bool allow_sat);
 
+/* The same, but the integer rounding modifiers (.rni, .rmi, .rpi) may pass: cvt. */
+bool
+ptx_nir_refuse_modifiers_but(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                             bool allow_sat, bool allow_integer_rounding);
+
+/* rcp.rn.f64 (middle/rcp64.c). */
+bool
+ptx_nir_lower_rcp_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                      const struct ptx_nir_ty *ty);
+
 /* The builders of one instruction: false when it is refused, with the reason
  * in the diagnostic of the context. */
 typedef bool ptx_nir_lower_fn(struct ptx_nir_ctx *ctx,
@@ -234,7 +251,7 @@ typedef bool ptx_nir_lower_fn(struct ptx_nir_ctx *ctx,
 ptx_nir_lower_fn
    ptx_nir_lower_atom, ptx_nir_lower_bar, ptx_nir_lower_bfe,
    ptx_nir_lower_bitwise, ptx_nir_lower_brx_idx, ptx_nir_lower_call,
-   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_dot,
+   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_dot, ptx_nir_lower_griddepcontrol,
    ptx_nir_lower_fence, ptx_nir_lower_insn, ptx_nir_lower_ldmatrix,
    ptx_nir_lower_mem, ptx_nir_lower_mma, ptx_nir_lower_mov,
    ptx_nir_lower_neg, ptx_nir_lower_prmt, ptx_nir_lower_rcp,

@@ -32,6 +32,22 @@ unsigned
 ptx_nir_live(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat,
              unsigned *blocks);
 
+/* The selp of two addresses and the accesses through its result (splitaddr.c). */
+void
+ptx_nir_find_split_regs(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat);
+void
+ptx_nir_split_note(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+void
+ptx_nir_split_forget(struct ptx_nir_ctx *ctx);
+bool
+ptx_nir_split_access(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, bool *handled,
+                     bool (*lower)(struct ptx_nir_ctx *, const struct ptx_insn *));
+
+/* Which registers of the function are used as an address (addruse.c); nregs is their number. */
+void
+ptx_nir_mark_address_use(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat,
+                         unsigned nregs);
+
 bool
 ptx_nir_live_at(struct ptx_nir_ctx *ctx, const char *label,
                 const struct ptx_nir_reg *reg);

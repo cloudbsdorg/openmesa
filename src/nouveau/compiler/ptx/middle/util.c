@@ -11,20 +11,37 @@
 #include "ptx_nir_private.h"
 
 /* Report the first error of the build and stop. */
-void
-ptx_nir_fail(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...)
+static void
+vfail(struct ptx_nir_ctx *ctx, unsigned line, bool internal, const char *fmt, va_list ap)
 {
-   va_list ap;
-
    if (ctx->failed)
       return;
 
    ctx->failed = true;
    ctx->diag.line = line;
    ctx->diag.col = 1;
+   ctx->diag.internal = internal;
+
+   vsnprintf(ctx->diag.msg, sizeof(ctx->diag.msg), fmt, ap);
+}
+
+void
+ptx_nir_fail(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...)
+{
+   va_list ap;
 
    va_start(ap, fmt);
-   vsnprintf(ctx->diag.msg, sizeof(ctx->diag.msg), fmt, ap);
+   vfail(ctx, line, false, fmt, ap);
+   va_end(ap);
+}
+
+void
+ptx_nir_fail_internal(struct ptx_nir_ctx *ctx, unsigned line, const char *fmt, ...)
+{
+   va_list ap;
+
+   va_start(ap, fmt);
+   vfail(ctx, line, true, fmt, ap);
    va_end(ap);
 }
 

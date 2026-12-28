@@ -18,7 +18,10 @@ struct stats {
 };
 
 /* The line the dump prints for a function whose sets were not solved. */
-#define NOT_ANALYSED "not-analysed"
+#define NOT_ANALYSED "# not-analysed"
+
+/* The first line of a dump: the labels of the kernel the sets were solved for. */
+#define ANALYSED_HEADER "# analysed %u labels\n"
 
 /* The function of the module that has the index, or the first kernel for UINT_MAX. */
 static bool
@@ -148,7 +151,8 @@ read_input(struct ptx_nir_ctx *ctx)
    return text;
 }
 
-/* The registers that are dead at each label of the first kernel, one label a line. */
+/* The registers that are dead at each label of the first kernel, one label a line,
+ * after a header that says how many labels were analysed (or that none was). */
 static bool
 dump(void)
 {
@@ -161,6 +165,11 @@ dump(void)
       fprintf(stderr, "%s\n", ctx.diag.msg);
    if (ok && !ctx.live)
       puts(NOT_ANALYSED); /* the sets were not solved: no label can be dead */
+   unsigned labels = 0;
+   for (unsigned i = 0; ok && ctx.live && i < flat.nstmts; i++)
+      labels += flat.stmts[i]->kind == PTX_STMT_LABEL;
+   if (ok && ctx.live)
+      printf(ANALYSED_HEADER, labels);
    for (unsigned i = 0; ok && ctx.live && i < flat.nstmts; i++) {
       const struct ptx_stmt *s = flat.stmts[i];
       if (s->kind != PTX_STMT_LABEL)

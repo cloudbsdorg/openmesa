@@ -161,7 +161,7 @@ struct err_case {
 static const struct err_case err_cases[] = {
    { "rem.f32 %f1, %f2, %f3;", "the instruction rem has no form for floats" },
    { "mul.lo.f32 %f1, %f2, %f3;", "the instruction mul with .lo needs an integer type" },
-   { "cvt.rzi.f32.f32 %f1, %f2;", "the modifier rzi of the instruction cvt is not supported yet for a float result" },
+   { "cvt.rzi.f32.s32 %f1, %r2;", "an integer rounding (.rni, .rzi, .rmi, .rpi) of cvt goes with a float source that is converted to an integer or to a float of the same type, not f32 from s32" },
    { "mul.hi.f32 %f1, %f2, %f3;", "the instruction mul with .hi needs an integer type" },
    { "add.hi.s32 %r1, %r2, %r3;", "the instruction add has no .hi form" },
    { "mul.hi.wide.s32 %rd1, %r2, %r3;", "the instruction mul names both .hi and .wide" },

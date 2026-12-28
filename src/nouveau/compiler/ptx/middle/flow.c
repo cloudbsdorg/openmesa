@@ -169,6 +169,7 @@ static const struct {
    { { "getctarank" }, ptx_nir_lower_getctarank },
    { { "match" }, ptx_nir_lower_match },
    { { "nanosleep" }, ptx_nir_lower_nanosleep },
+   { { "griddepcontrol" }, ptx_nir_lower_griddepcontrol },
 };
 
 /* The instruction of a statement, without its guard. */
@@ -176,6 +177,12 @@ static bool
 lower_unguarded(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_lowering lowering;
+   bool split;
+   bool done = ptx_nir_split_access(ctx, insn, &split, lower_unguarded);
+
+   /* CloudBSD fork: an access through the selp of two addresses is built twice (splitaddr.c). */
+   if (split)
+      return done;
 
    if (!ptx_nir_find_lowering(insn->opcode, &lowering)) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s is not supported yet",
