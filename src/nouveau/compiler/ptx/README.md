@@ -71,6 +71,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constbytes.c` | the bytes of a frame: what an access of another width, or at another offset, may have done to a slot that holds an address, and what a load of them may read |
 | `middle/count.c` | the counts of the bits of a value: clz, popc and bfind |
 | `middle/sqrt.c` | sqrt, the square root of the ISA |
+| `middle/sqrtrn.c` | sqrt.rn.f32 correctly rounded: the approximation of 1/sqrt of the unit, fused multiply-add steps, and an exact integer decision of the last ulp (right for an approximation off by many ulps; the test prints the margin) |
 | `middle/copysign.c` | copysign, the sign of one float on the value of another |
 | `middle/prmt.c` | prmt, the permutation of the bytes of two registers |
 | `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
@@ -124,6 +125,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/features/refusals.c` | the helpers that check a refusal: of a module, of one instruction, a table of them, rows of text |
 | `tests/features/cpasync.c` | cp.async: the mask of src-size against a byte-by-byte host reference, the loads and stores of each form (a load that src-size may stop runs under a condition), the refusals |
 | `tests/features/gates.c` | the checks in front of a form: the target of f32x2 and of min and max of three inputs (sm_100), the modifiers cvta refuses |
+| `tests/features/sqrtrn.c` | sqrt.rn.f32 against the host root for every class of input, the hard cases near the midpoints, and the approximation of the unit off by up to its documented error either way |
 | `tests/ptx_layout_test.c` | the layout test |
 | `tests/ptx_chips_test.c` | the SM registry test |
 | `tests/ptx_chips_fixture.c`, `tests/ptx_chips_fixture.h` | a made-up SM family for the SM registry test: it registers through the same mechanism as the real ones |
@@ -344,8 +346,12 @@ The builder turns the tree of a module into NIR.  The model:
   that names two forms), are refused rather than compiled with the flush
   dropped.  Without `.ftz` the denormals are kept: the shader states
   `float_controls_execution_mode` as denormals preserved at 16, 32 and 64 bits
-  (middle/build.c), because NAK sets FTZ on every f32 instruction when the
-  shader says nothing; `tests/nvptx_ftz_test.py` reads the final instructions.
+  (middle/build.c).  Only the 32-bit bit changes the code: NAK sets FTZ on every
+  f32 instruction when the shader says nothing, and flushes neither f16 nor f64
+  by default (a double instruction has no FTZ bit at all), so the other two are
+  stated and not observable; `tests/nvptx_ftz_test.py` reads the final
+  instructions of the f32 operations, of sqrt, div, rcp, ex2 and lg2, and
+  of an f16 and an f64 operation, and tests its own detector.
   `ex2.approx` and `lg2.approx` without `.ftz` scale the range around the unit
   of the hardware (a result or an input below 2^-126 goes through 2^(x/2) squared,
   or 2^24 times the input less 24), so a denormal is not flushed by the unit;

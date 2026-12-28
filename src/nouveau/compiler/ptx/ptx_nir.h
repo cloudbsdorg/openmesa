@@ -108,6 +108,14 @@ nir_def *
 ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
                    void *data);
 
+/*
+ * sqrt.rn.f32 as NIR (middle/sqrtrn.c): the square root of x (the bits of an f32),
+ * correctly rounded to nearest even for every input.  rsq is the approximation of
+ * 1/sqrt of a value in [1, 4) (the unit of the hardware); NULL takes nir_frsq.
+ */
+nir_def *
+ptx_nir_sqrt_rn_f32(nir_builder *b, nir_def *x, ptx_rcp_fn rsq, void *data);
+
 /* The approximation of the reciprocal that NIR has (nir_frcp), for a callback. */
 nir_def *
 ptx_nir_default_rcp(nir_builder *b, nir_def *x, void *data);

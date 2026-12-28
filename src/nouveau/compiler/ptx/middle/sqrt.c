@@ -12,7 +12,8 @@
 
 /*
  * sqrt.  The ISA has two forms: .rn is the square root rounded to nearest
- * even, which is the correctly rounded square root (NIR's fsqrt), and .approx
+ * even: for f32 the unit of the hardware gives an approximation only (NIR's
+ * fsqrt is MUFU.SQRT), so the rounded root is built from it (sqrtrn.c), and .approx
  * is the square root the hardware gives, which has no operation in NIR and is
  * refused; .ftz is a form of both: it flushes the denormals of the operand
  * and of the result, before and after.  The square root of a negative number
@@ -60,7 +61,8 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (ftz)
       x = ptx_nir_flush_denormal(ctx, x, &ty);
 
-   r = nir_fsqrt(&ctx->b, x);
+   /* CloudBSD fork: the unit gives an approximation: the rounded root is built from it (sqrtrn.c) */
+   r = ty.type == PTX_TYPE_F32 ? ptx_nir_sqrt_rn_f32(&ctx->b, x, NULL, NULL) : nir_fsqrt(&ctx->b, x);
 
    if (ftz)
       r = ptx_nir_flush_denormal(ctx, r, &ty);

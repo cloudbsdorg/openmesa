@@ -65,6 +65,7 @@ main(void)
    run_cvt_pack();
    run_cpasync();
    run_gates();
+   run_sqrtrn();
    run_splitaddr();
 
    printf("%u checks passed, %u failed\n", ok_count, bad_count);

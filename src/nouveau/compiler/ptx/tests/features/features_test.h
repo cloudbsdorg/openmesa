@@ -144,6 +144,6 @@ feature_group
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
    run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,
-   run_cvt_pack, run_cpasync, run_gates;
+   run_cvt_pack, run_cpasync, run_gates, run_sqrtrn;
 
 #endif

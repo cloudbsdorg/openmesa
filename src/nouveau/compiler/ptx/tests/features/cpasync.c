@@ -107,7 +107,9 @@ test_cp_copies(void)
    check_cp("cp.async.ca of 4 bytes", "\tcp.async.ca.shared.global [%rd2], [%rd1], 4;\n", 1, 1, 0);
    check_cp("cp.async.ca of 8 bytes", "\tcp.async.ca.shared.global [%rd2+8], [%rd1+8], 8;\n", 2, 2, 0);
    check_cp("cp.async.cg of 16 bytes", "\tcp.async.cg.shared.global [%rd2], [%rd1], 16;\n", 4, 4, 0);
-   check_cp("cp.async.cg with an L2 prefetch hint", "\tcp.async.cg.shared.global.L2::128B [%rd2], [%rd1], 16;\n", 4, 4, 0);
+   check_cp("cp.async.cg with the L2 prefetch hint 64B", "\tcp.async.cg.shared.global.L2::64B [%rd2], [%rd1], 16;\n", 4, 4, 0);
+   check_cp("cp.async.cg with the L2 prefetch hint 128B", "\tcp.async.cg.shared.global.L2::128B [%rd2], [%rd1], 16;\n", 4, 4, 0);
+   check_cp("cp.async.cg with the L2 prefetch hint 256B", "\tcp.async.cg.shared.global.L2::256B [%rd2], [%rd1], 16;\n", 4, 4, 0);
    check_cp("cp.async.cg with shared::cta", "\tcp.async.cg.shared::cta.global [%rd2], [%rd1], 16;\n", 4, 4, 0);
    check_cp("cp.async.cg with src-size", "\tcp.async.cg.shared.global [%rd2], [%rd1], 16, %r1;\n", 4, 4, 4);
    check_cp("cp.async.ca with a constant src-size", "\tcp.async.ca.shared.global [%rd2], [%rd1], 8, 3;\n", 2, 2, 2);
@@ -225,18 +227,27 @@ collect_stores(nir_shader *s, uint8_t *mem)
 }
 
 /*
- * One copy of cp bytes: pre is the code that sets the registers the last operand names, operand the text of
- * the last operand (", 3" for none left out), want how many bytes of the source reach the destination.
- * The whole destination and the reads are compared.
+ * One copy: pre is the code that sets the registers the last operand names, operand the text of the last
+ * operand (nothing when src-size is left out), cp the size of the copy and want how many bytes of the source
+ * reach the destination.  The whole destination and the reads are compared.
  */
+struct cp_run {
+   const char *label, *form, *hint, *pre, *operand;
+   unsigned cp, want;
+};
+
+/* How many copies were run and how many were wrong. */
+struct cp_count {
+   unsigned n, bad;
+};
+
 static void
-check_run_text(const char *label, const char *form, unsigned cp, const char *pre, const char *operand,
-               unsigned want, unsigned *n, unsigned *bad)
+check_run_text(const struct cp_run *r, struct cp_count *count)
 {
    void *ctx = ralloc_context(NULL);
    char *text = ralloc_asprintf(ctx, "mov.u64 %%rd1, %d;\nmov.u64 %%rd2, sh;\n%s"
-                                     "cp.async.%s.shared.global [%%rd2+%d], [%%rd1], %u%s;\n",
-                                SRC_BASE, pre, form, DST_BASE, cp, operand);
+                                     "cp.async.%s.shared.global%s [%%rd2+%d], [%%rd1], %u%s;\n",
+                                SRC_BASE, r->pre, r->form, r->hint, DST_BASE, r->cp, r->operand);
    struct ptx_diag diag;
    nir_shader *s = lower_full(ctx, cp_kernel(ctx, text), "k", NULL, &diag);
    unsigned offsets[MAX_LOADS], nloads = 0;
@@ -254,48 +265,51 @@ check_run_text(const char *label, const char *form, unsigned cp, const char *pre
       ok = collect_stores(s, mem);
    }
    for (unsigned j = 0; ok && j < WINDOW; j++) {
-      bool inside = j >= DST_BASE && j < DST_BASE + cp;
-      uint8_t expect = !inside ? UNTOUCHED : (j - DST_BASE < want ? src_byte(SRC_BASE + j - DST_BASE) : 0);
+      bool inside = j >= DST_BASE && j < DST_BASE + r->cp;
+      uint8_t expect = !inside ? UNTOUCHED : (j - DST_BASE < r->want ? src_byte(SRC_BASE + j - DST_BASE) : 0);
 
       ok = mem[j] == expect;
    }
    for (unsigned i = 0; ok && i < nloads; i++)
-      ok = offsets[i] < want; /* a word that src-size does not reach is not read */
-   ok = ok && nloads == (want + WORD_BYTES - 1) / WORD_BYTES;
-   check(ok, ralloc_asprintf(ctx, "cp.async.%s of %u bytes, %s, copies the bytes", form, cp, label),
+      ok = offsets[i] < r->want; /* a word that src-size does not reach is not read */
+   ok = ok && nloads == (r->want + WORD_BYTES - 1) / WORD_BYTES;
+   check(ok, ralloc_asprintf(ctx, "cp.async.%s of %u bytes, %s, copies the bytes", r->form, r->cp, r->label),
          "%s", s ? "a byte of the destination or a read is wrong" : diag.msg);
-   (*n)++;
-   *bad += !ok;
+   count->n++;
+   count->bad += !ok;
    ralloc_free(ctx);
 }
 
 /* One copy with the src-size as a number (-1: none). */
 static void
-check_run(const char *form, unsigned cp, int size, unsigned *n, unsigned *bad)
+check_run(const char *form, unsigned cp, int size, struct cp_count *count)
 {
    void *ctx = ralloc_context(NULL);
+   struct cp_run r = { ralloc_asprintf(ctx, "src-size %d", size), form, "", "",
+                       size < 0 ? "" : ralloc_asprintf(ctx, ", %d", size), cp, size < 0 ? cp : (unsigned)size };
 
-   check_run_text(ralloc_asprintf(ctx, "src-size %d", size), form, cp, "",
-                  size < 0 ? "" : ralloc_asprintf(ctx, ", %d", size), size < 0 ? cp : (unsigned)size, n, bad);
+   check_run_text(&r, count);
    ralloc_free(ctx);
 }
 
-/* The forms that name a register: src-size in a register, and ignore-src true and false. */
+/* The forms that name a register or carry a hint: src-size in a register, ignore-src, the prefetch sizes. */
 static void
-check_run_registers(unsigned *n, unsigned *bad)
+check_run_registers(struct cp_count *count)
 {
-   static const unsigned sizes[] = { 3, 5 };
+   static const struct cp_run runs[] = {
+      { "src-size 3 in a register", "cg", "", "mov.u32 %r2, 3;\n", ", %r2", 16, 3 },
+      { "src-size 5 in a register", "cg", "", "mov.u32 %r2, 5;\n", ", %r2", 16, 5 },
+      /* the prefetch size is a hint: the bytes are those of the copy without it */
+      { "the L2 hint 64B", "cg", ".L2::64B", "", "", 16, 16 },
+      { "the L2 hint 128B", "ca", ".L2::128B", "", ", 5", 8, 5 },
+      { "the L2 hint 256B", "cg", ".L2::256B", "", "", 16, 16 },
+      { "ignore-src true", "cg", "", "mov.u32 %r2, 1;\nsetp.ne.u32 %p2, %r2, 0;\n", ", %p2", 16, 0 },
+      { "ignore-src false", "cg", "", "mov.u32 %r2, 0;\nsetp.ne.u32 %p2, %r2, 0;\n", ", %p2", 16, 16 },
+      { "ignore-src not true", "ca", "", "mov.u32 %r2, 1;\nsetp.ne.u32 %p2, %r2, 0;\n", ", !%p2", 8, 8 },
+   };
 
-   for (unsigned i = 0; i < ARRAY_SIZE(sizes); i++) {
-      void *ctx = ralloc_context(NULL);
-
-      check_run_text(ralloc_asprintf(ctx, "src-size %u in a register", sizes[i]), "cg", 16,
-                     ralloc_asprintf(ctx, "mov.u32 %%r2, %u;\n", sizes[i]), ", %r2", sizes[i], n, bad);
-      ralloc_free(ctx);
-   }
-   check_run_text("ignore-src true", "cg", 16, "mov.u32 %r2, 1;\nsetp.ne.u32 %p2, %r2, 0;\n", ", %p2", 0, n, bad);
-   check_run_text("ignore-src false", "cg", 16, "mov.u32 %r2, 0;\nsetp.ne.u32 %p2, %r2, 0;\n", ", %p2", 16, n, bad);
-   check_run_text("ignore-src not true", "ca", 8, "mov.u32 %r2, 1;\nsetp.ne.u32 %p2, %r2, 0;\n", ", !%p2", 8, n, bad);
+   for (unsigned i = 0; i < ARRAY_SIZE(runs); i++)
+      check_run_text(&runs[i], count);
 }
 
 static void
@@ -303,17 +317,17 @@ test_cp_runs(void)
 {
    static const int sizes[] = { -1, 0, 1, 3, 4, 5, 8, 15, 16 };
    static const struct { const char *form; unsigned bytes; } copies[] = { { "ca", 4 }, { "ca", 8 }, { "ca", 16 }, { "cg", 16 } };
-   unsigned n = 0, bad = 0;
+   struct cp_count count = { 0, 0 };
 
    for (unsigned c = 0; c < ARRAY_SIZE(copies); c++) {
       for (unsigned k = 0; k < ARRAY_SIZE(sizes); k++) {
          if (sizes[k] <= (int)copies[c].bytes)
-            check_run(copies[c].form, copies[c].bytes, sizes[k], &n, &bad);
+            check_run(copies[c].form, copies[c].bytes, sizes[k], &count);
       }
    }
-   check_run_registers(&n, &bad);
-   check(bad == 0, "the copies hold the source bytes, zero past src-size, and read only what src-size reaches",
-         "%u of %u copies are wrong", bad, n);
+   check_run_registers(&count);
+   check(count.bad == 0, "the copies hold the source bytes, zero past src-size, and read only what src-size reaches",
+         "%u of %u copies are wrong", count.bad, count.n);
 }
 
 /* Refusals of whole kernels: rows "name<TAB>body<TAB>message", the body of cp_kernel with newlines in it. */
