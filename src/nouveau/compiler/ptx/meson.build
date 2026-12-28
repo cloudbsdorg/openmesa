@@ -31,6 +31,8 @@ libnvptx_nir = static_library(
   'nvptx_nir',
   files(
     'middle/abs.c',
+    'middle/addruse.c',
+    'middle/splitaddr.c',
     'middle/arith.c',
     'middle/bf16.c',
     'middle/atomic.c',
@@ -56,6 +58,7 @@ libnvptx_nir = static_library(
     'middle/flow.c',
     'middle/griddep.c',
     'middle/layout.c',
+    'middle/modifiers.c',
     'middle/link.c',
     'middle/matrix.c',
     'middle/mma.c',

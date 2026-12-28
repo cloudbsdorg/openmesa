@@ -28,8 +28,10 @@ TIMEOUT_SECONDS = 60
 EXIT_BUILT = 0
 EXIT_REFUSED = 1
 # Exit status 3 is a fault of the compiler (nvptx-compile(1)): the test reads the
-# status and not the words.
+# status, and also refuses a refusal (status 1) that calls itself an internal error.
 EXIT_INTERNAL = 3
+# A refusal that says it is an internal error is a fault of ours with the wrong status.
+INTERNAL_WORDS = re.compile(r"internal (compiler )?error|assertion", re.IGNORECASE)
 
 # type -> (the register declaration, the registers of the type)
 TYPES = {
@@ -126,7 +128,7 @@ def run_one(compiler, insn):
     err = r.stderr.decode(errors="replace").strip()
     if r.returncode == EXIT_BUILT:
         return None
-    if r.returncode == EXIT_REFUSED and err:
+    if r.returncode == EXIT_REFUSED and err and not INTERNAL_WORDS.search(err):
         return None
     if r.returncode == EXIT_INTERNAL:
         return "%s: a fault of the compiler (exit status %d)" % (insn, EXIT_INTERNAL)

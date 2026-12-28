@@ -131,6 +131,50 @@ check_const_buffer(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return false;
 }
 
+/*
+ * The two addresses a selp chose from may be built as two accesses when each is
+ * a local or a shared address, or a pointer of no special kind: not the address of a
+ * table or of a parameter (a constant buffer, read only), and not a value that was lost.
+ */
+static bool
+split_sources_ok(struct ptx_nir_ctx *ctx, const struct ptx_nir_reg *reg)
+{
+   for (unsigned i = 0; i < ARRAY_SIZE(reg->split_names); i++) {
+      struct ptx_operand op = { .kind = PTX_OPERAND_REG, .name = reg->split_names[i] };
+      enum ptx_nir_kind k = ptx_nir_operand_kval(ctx, &op).kind;
+
+      if (k != PTX_KIND_NONE && k != PTX_KIND_LOCAL && k != PTX_KIND_LOCALX && k != PTX_KIND_SHARED)
+         return false;
+   }
+   return true;
+}
+
+/* CloudBSD fork: the result of a selp of two addresses is built as two accesses (splitaddr.c). */
+static bool
+is_split_address(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr,
+                 const struct ptx_nir_kval *b)
+{
+   const struct ptx_nir_reg *reg;
+
+   if (b->kind != PTX_KIND_MIXED || addr->base->kind != PTX_OPERAND_REG)
+      return false;
+   reg = ptx_nir_find_reg(ctx, addr->base->name);
+   return reg && reg->split_ok && split_sources_ok(ctx, reg);
+}
+
+/* An address of a shared or a local object, in a register or as a name: it may name its own space or none. */
+static bool
+names_own_space(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr,
+                const struct ptx_nir_kval *b)
+{
+   bool shared = b->kind == PTX_KIND_SHARED, local = b->kind == PTX_KIND_LOCAL;
+
+   if (addr->base->kind == PTX_OPERAND_REG)
+      return shared || local || b->kind == PTX_KIND_LOCALX;
+   return addr->base->kind == PTX_OPERAND_SYMBOL && !is_call_object(ctx, addr->base) &&
+          (shared || local);
+}
+
 /* An access through an address: the refusals of the kind of its base. */
 static bool
 check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -150,12 +194,11 @@ check_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                    base_name(addr));
       return false;
    }
+   if (is_split_address(ctx, addr, &b))
+      return true;
    if (b.kind == PTX_KIND_UNKNOWN || b.kind == PTX_KIND_MIXED)
       return check_lost(ctx, insn, addr, b.kind == PTX_KIND_UNKNOWN);
-   if ((addr->base->kind == PTX_OPERAND_REG &&
-        (b.kind == PTX_KIND_SHARED || b.kind == PTX_KIND_LOCAL || b.kind == PTX_KIND_LOCALX)) ||
-       (addr->base->kind == PTX_OPERAND_SYMBOL && !is_call_object(ctx, addr->base) &&
-        (b.kind == PTX_KIND_SHARED || b.kind == PTX_KIND_LOCAL)))
+   if (names_own_space(ctx, addr, &b))
       return check_own_space(ctx, insn, addr, b.kind == PTX_KIND_SHARED);
    if (b.kind != PTX_KIND_TABLE && b.kind != PTX_KIND_PARAM)
       return true;

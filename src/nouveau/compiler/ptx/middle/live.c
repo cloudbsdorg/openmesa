@@ -309,6 +309,7 @@ ptx_nir_live(struct ptx_nir_ctx *ctx, const struct ptx_nir_flat *flat,
       struct ptx_nir_reg *r = e->data;
       r->live_index = n++;
    }
+   ptx_nir_mark_address_use(ctx, flat, n);
    g->words = MAX2(1, BITSET_WORDS(n));
    g->labels = _mesa_string_hash_table_create(g);
    split(ctx, g, flat);

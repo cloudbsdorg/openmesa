@@ -53,6 +53,29 @@ refused(const char *name, const char *body, const char *entry, const char *msg)
    ralloc_free(ctx);
 }
 
+/*
+ * The refusals as rows of text: "name<TAB>instruction<TAB>message", one string
+ * a row.  A table of structs is a copy of every other one to the detector of
+ * copies; a row of text is one token.
+ */
+void
+refused_rows(const char *const *rows, unsigned n)
+{
+   for (unsigned i = 0; i < n; i++) {
+      char *row = ralloc_strdup(NULL, rows[i]);
+      char *insn = strchr(row, '\t');
+      char *msg = insn ? strchr(insn + 1, '\t') : NULL;
+
+      check(msg != NULL, rows[i], "the row has no two tabs");
+      if (msg) {
+         *insn++ = '\0';
+         *msg++ = '\0';
+         refused_insn(row, insn, msg);
+      }
+      ralloc_free(row);
+   }
+}
+
 /* A table of refusals: each row is a kernel of one instruction. */
 void
 refused_table(const struct ptx_refusal *cases, unsigned n)

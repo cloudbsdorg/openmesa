@@ -128,8 +128,8 @@ flatten_body(struct ptx_nir_ctx *ctx, const struct ptx_stmt *stmts,
           * builder, and it must be a diagnostic and not a crash.
           */
          if (!entry || !entry->data) {
-            ptx_nir_fail(ctx, stmt->line, "the scope of the block at line %u is not "
-                  "known", stmt->line);
+            ptx_nir_fail_internal(ctx, stmt->line, "internal error: the scope of the "
+                  "block at line %u is not known", stmt->line);
             return false;
          }
 
@@ -287,6 +287,7 @@ ptx_nir_lower_function_body(struct ptx_nir_ctx *ctx,
       ptx_nir_find_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts);
    else
       ptx_nir_install_kinds(ctx);
+   ptx_nir_find_split_regs(ctx, &flat);
    if (ctx->kunit_active && !ptx_nir_check_kinds(ctx, flat.stmts, flat.scopes, flat.nstmts))
       return false;
 

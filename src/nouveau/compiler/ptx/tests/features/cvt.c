@@ -294,33 +294,39 @@ test_cvt_integer_rounding(void)
 static void
 test_cvt_integer_rounding_refused(void)
 {
-   static const struct ptx_refusal cases[] = {
-      { "rni of an integer source", "cvt.rni.s32.s32 %r1, %r2;", "an integer rounding" },
-      { "rni of an integer to a float", "cvt.rni.f32.s32 %f1, %r2;", "an integer rounding" },
-      { "rni of a float to another float", "cvt.rni.f32.f64 %f1, %d1;", "an integer rounding" },
-      { "two integer roundings", "cvt.rni.rmi.s32.f32 %r1, %f1;", "cvt names 2 roundings" },
-      { "two roundings of a float", "cvt.rn.rzi.f32.f32 %f1, %f2;", "cvt names 2 roundings" },
-      { "a float and an integer rounding", "cvt.rn.rni.s32.f32 %r1, %f1;", "cvt names 2 roundings" },
-      { "rna is not built", "cvt.rna.f32.f64 %f1, %d1;", "the rounding .rna and .rs of cvt is not supported yet" },
+   static const char *const cases[] = {
+      "rni of an integer source\tcvt.rni.s32.s32 %r1, %r2;\tan integer rounding",
+      "rni of an integer to a float\tcvt.rni.f32.s32 %f1, %r2;\tan integer rounding",
+      "rni of a float to another float\tcvt.rni.f32.f64 %f1, %d1;\tan integer rounding",
+      "two integer roundings\tcvt.rni.rmi.s32.f32 %r1, %f1;\tthe instruction cvt names 2 roundings",
+      "the same integer rounding twice\tcvt.rni.rni.s32.f32 %r1, %f1;\tthe instruction cvt names 2 roundings",
+      "two roundings of a float\tcvt.rn.rzi.f32.f32 %f1, %f2;\tthe instruction cvt names 2 roundings",
+      "a float and an integer rounding\tcvt.rn.rni.s32.f32 %r1, %f1;\tthe instruction cvt names 2 roundings",
+      "rna is not built\tcvt.rna.f32.f64 %f1, %d1;\tthe modifier rna of the instruction cvt is not supported yet",
+      "rs is not built\tcvt.rs.f32.f64 %f1, %d1;\tthe modifier rs of the instruction cvt is not supported yet",
+      "relu is not dropped\tcvt.rn.relu.f32.f64 %f1, %d1;\tthe modifier relu of the instruction cvt is not supported yet",
+      "satfinite is not dropped\tcvt.rn.satfinite.f32.f64 %f1, %d1;\tthe modifier satfinite of the instruction cvt is not supported yet",
+      "a modifier cvt does not know\tcvt.rn.scaled.f32.f64 %f1, %d1;\tthe modifier scaled of the instruction cvt is not supported yet",
+      "two roundings of an add\tadd.rn.rn.f32 %f1, %f2, %f3;\tthe instruction add names 2 roundings",
+      "two different roundings of an add\tadd.rn.rz.f32 %f1, %f2, %f3;\tthe instruction add names 2 roundings",
+      "an integer rounding on an add\tadd.rzi.s32 %r1, %r2, %r3;\tthe modifier rzi of the instruction add is not supported yet",
+      "a rounding of the other family on an add\tadd.rni.f32 %f1, %f2, %f3;\tthe modifier rni of the instruction add is not supported yet",
    };
 
-   refused_table(cases, ARRAY_SIZE(cases));
+   refused_rows(cases, ARRAY_SIZE(cases));
 }
 
 /* cvt has no bit types, and a result wider than its register is refused. */
 static void
 test_cvt_refusals(void)
 {
-   static const struct ptx_refusal cases[] = {
-      { "cvt.b8.b16 has no bit types", "cvt.b8.b16 %r1, %r2;",
-        "cvt has no bit types (.b8 to .b64): write the .u or .s type of the same width" },
-      { "cvt.u32.b32 has no bit types", "cvt.u32.b32 %r1, %r2;",
-        "cvt has no bit types (.b8 to .b64): write the .u or .s type of the same width" },
-      { "a 64-bit result in a 32-bit register", "cvt.u64.u32 %r1, %r2;",
-        "a result of 64 bits does not fit the register %r1 of 32 bits" },
+   static const char *const cases[] = {
+      "cvt.b8.b16 has no bit types\tcvt.b8.b16 %r1, %r2;\tcvt has no bit types (.b8 to .b64): write the .u or .s type of the same width",
+      "cvt.u32.b32 has no bit types\tcvt.u32.b32 %r1, %r2;\tcvt has no bit types (.b8 to .b64): write the .u or .s type of the same width",
+      "a 64-bit result in a 32-bit register\tcvt.u64.u32 %r1, %r2;\ta result of 64 bits does not fit the register %r1 of 32 bits",
    };
 
-   refused_table(cases, ARRAY_SIZE(cases));
+   refused_rows(cases, ARRAY_SIZE(cases));
 }
 
 void

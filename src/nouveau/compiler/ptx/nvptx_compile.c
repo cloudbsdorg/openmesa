@@ -261,8 +261,9 @@ compile_kernel(void *ctx, const struct ptx_module *m,
 
       k->bin = nak_compile_shader(nir, false, nak, 0, NULL, false);
       if (!k->bin) {
-         rc = refuse("NAK could not compile the kernel %s for sm_%u",
-                     fn->name, sm);
+         refuse("internal error: NAK could not compile the kernel %s for sm_%u",
+                fn->name, sm);
+         rc = NVPTX_EXIT_INTERNAL;
       } else {
          k->gprs = k->bin->info.num_gprs;
          k->local = k->bin->info.slm_size;

@@ -64,6 +64,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/ftz.c` | the flush of the denormals that `.ftz` asks for, by width |
 | `middle/vecmov.c` | mov of a vector: the pack, the unpack and the sink `_` |
 | `middle/abs.c` | abs |
+| `middle/splitaddr.c` | an access through the selp of two addresses (a local object and a pointer): built twice behind the predicate, one copy for each address |
+| `middle/addruse.c` | which registers of a function are ever used as an address (a loop keeps the space of those only) |
 | `middle/constmark.c` | the kind of a register or an operand, the join of two kinds, the frame object of a direct slot |
 | `middle/constslot.c` | the kinds the instructions that carry a kind give (`mov`, `cvta`, `add`, `sub`, `selp`, `min`, `max`, and `ld` from a local slot named directly), and the local slots a value of a kind is stored to |
 | `middle/constbytes.c` | the bytes of a frame: what an access of another width, or at another offset, may have done to a slot that holds an address, and what a load of them may read |
@@ -75,6 +77,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
 | `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
 | `middle/bitwise.c` | and, or, xor, not, shifts and setp |
+| `middle/modifiers.c` | the modifiers that have no meaning in the builder (refused by name), and one rounding at most |
 | `middle/rcp64.c` | rcp.rn.f64 |
 | `middle/cvt.c` | cvt: the conversions, the integer roundings, the extension of a narrow result |
 | `middle/selpbfe.c` | selp and bfe |
@@ -539,6 +542,15 @@ SM it needs, and the dry run reports the form.
   for `.s32` and `.u32`, 0x8000000000000000 for `.s64` and `.u64`, 0x8000 for
   `.s16` and `.u16`, and 0x80 for `.s8` and `.u8`.  A result narrower than its register (`cvt.s8.s32` into a `.b16`) is sign- or
   zero-extended to the register by the signedness of the type.
+- An access (`ld`, `st`, `atom`, `red`) through the result of a `selp.b64` of two addresses (clang's `p == null ? &local : p`) is built twice behind the predicate of the `selp`, each copy in the space of its address; the access must follow the `selp` in the same run of instructions (no label, no write of what it chose from), or it is refused.  The register must have that selp as its only write, and the selp must not be under a predicate (a guarded selp may leave the old address in it): else the access is refused.  An atomic through such a selp takes the space of each address (shared or global); local memory has no atomics, so a selp with a local address is refused for an atom or a red.  A register that holds data (a double, a count) keeps no space at a loop: only a register an access, a store or a call uses as an address does.  An add or a sub of two registers makes both of them addresses, because either may be the pointer, so a loop that adds an offset that it also writes with another space is refused (the test in `tests/features/joins.c` pins it); the predicate of a selp is no address.
+- An instruction names one rounding at most (`.rn`, `.rna`, `.rz`, `.rm`, `.rp`,
+  `.rs`, `.rni`, `.rzi`, `.rmi`, `.rpi`): the same word twice (`rcp.rn.rn.f64`)
+  or two of them is refused, for every instruction.  A modifier the builder
+  does not give a meaning (`.rzi` outside cvt, `.rna`, `.rs`, `.satfinite`,
+  `.pzo`, `.shiftamt`, `.sat`) is refused by name, and cvt refuses every word
+  that is not a type, a rounding it builds or `.ftz`.  An internal error
+  (the builder reached what cannot happen, NAK failing on a module the
+  builder accepted) is exit status 3, never a refusal.
 - `rcp.rn.f64`: the reciprocal rounded to nearest even for every input
   (middle/rcp64.c: the mantissa by fused Newton steps and a last check of
   half an ulp, the exponent by an integer add, a result in the denormal grid

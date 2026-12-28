@@ -307,6 +307,7 @@ ptx_nir_store_to_reg(struct ptx_nir_ctx *ctx, const char *name, nir_def *value,
    if (value->bit_size < reg->ty.bits)
       value = nir_u2uN(&ctx->b, value, reg->ty.bits);
 
+   reg->writes++;
    nir_store_var(&ctx->b, reg->var, value, 1);
 
    /*
@@ -424,54 +425,6 @@ ptx_nir_check_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    }
 
    return true;
-}
-
-/*
- * The modifiers whose meaning the builder cannot give an operation: a
- * saturation, a rounding mode other than the default round to nearest and a
- * carry.  An operation that carries one is refused: ignoring it would
- * compute another value.
- */
-static const char *const ptx_nir_unsupported_mods[] = {
-   "sat", "rz", "rm", "rp", "rni", "rmi", "rpi", "cc",
-};
-
-/* The integer rounding modifiers of cvt: .rzi and the three more. */
-static bool
-is_integer_rounding(const char *name)
-{
-   return !strcmp(name, "rni") || !strcmp(name, "rmi") || !strcmp(name, "rpi");
-}
-
-bool
-ptx_nir_refuse_modifiers_but(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                             bool allow_sat, bool allow_integer_rounding)
-{
-   unsigned i;
-
-   for (i = 0; i < ARRAY_SIZE(ptx_nir_unsupported_mods); i++) {
-      const char *mod = ptx_nir_unsupported_mods[i];
-
-      if (allow_sat && !strcmp(mod, "sat"))
-         continue;
-      if (allow_integer_rounding && is_integer_rounding(mod))
-         continue;
-      if (ptx_nir_has_modifier(insn, mod)) {
-         ptx_nir_fail(ctx, insn->line,
-                      "the modifier %s of the instruction %s is not "
-                      "supported yet", mod, insn->opcode);
-         return false;
-      }
-   }
-
-   return true;
-}
-
-bool
-ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                         bool allow_sat)
-{
-   return ptx_nir_refuse_modifiers_but(ctx, insn, allow_sat, false);
 }
 
 /* The operation of the module that a name names. */

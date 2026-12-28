@@ -32,7 +32,7 @@ extern const char test_header[46];
 /* ---- the evaluator ------------------------------------------------------ */
 
 struct ev {
-   uint32_t in[8]; /* the words of constant buffer 0 the NIR reads */
+   uint32_t in[16]; /* the words of constant buffer 0 the NIR reads (the parameters start at word 8) */
    unsigned lane;
    const uint8_t *cdata; /* the constant data of the shader */
    unsigned csize;
@@ -67,6 +67,10 @@ struct ptx_refusal {
 
 void
 refused_table(const struct ptx_refusal *cases, unsigned n);
+
+/* The same with rows of text "name<TAB>instruction<TAB>message". */
+void
+refused_rows(const char *const *rows, unsigned n);
 
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);

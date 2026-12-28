@@ -193,6 +193,10 @@ test_rcp64_refused(void)
    };
 
    refused_table(cases, ARRAY_SIZE(cases));
+   refused_insn("rcp.rn.rn.f64 names two roundings", "rcp.rn.rn.f64 %d1, %d2;",
+                "the instruction rcp names 2 roundings");
+   refused_insn("rcp.rn.rna.f64 names two roundings", "rcp.rn.rna.f64 %d1, %d2;",
+                "the instruction rcp names 2 roundings");
    refused_insn("rcp.rn.ftz.bf16x2 is not an f32", "rcp.rn.ftz.bf16x2 %r1, %r2;",
                 "the instruction rcp is supported for f32 and f64 only");
    refused_insn("rcp.rn.f16x2 is not an f32", "rcp.rn.f16x2 %r1, %r2;",

@@ -37,7 +37,10 @@ ptx_nir_lower_selp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
 
    r = nir_build_alu3(&ctx->b, nir_op_bcsel, p, a, b);
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+   if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line))
+      return false;
+   ptx_nir_split_note(ctx, insn);
+   return true;
 }
 
 /*

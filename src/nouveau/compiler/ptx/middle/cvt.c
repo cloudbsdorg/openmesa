@@ -145,32 +145,30 @@ cvt_irnd_of(const struct ptx_insn *insn)
    return CVT_IRND_NONE;
 }
 
-/* The rounding modifiers of cvt: the float ones (.rn, .rna, .rs) and the integer ones. */
-static const char *const cvt_roundings[] = {
-   "rn", "rna", "rs", "rni", "rzi", "rmi", "rpi",
-};
+/* The modifiers cvt understands besides its types: the roundings it builds, and .ftz. */
+static const char *const cvt_modifiers[] = { "rn", "rni", "rzi", "rmi", "rpi", "ftz" };
 
 /*
- * One rounding at most: an instruction that names two (cvt.rni.rmi.s32.f32,
- * cvt.rn.rzi.f32.f32) has no meaning in the ISA, and one of them would be
- * dropped silently.  .rna and .rs (away from zero, stochastic) are not built.
+ * Every modifier of cvt is a type or one it builds: a word it does not know
+ * (a scale, a relu, a saturation to finite) changes the value, and is refused
+ * instead of being dropped.  The roundings are counted for every instruction
+ * in ptx_nir_refuse_modifiers_but.
  */
 static bool
-cvt_one_rounding(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+cvt_modifiers_known(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   unsigned named = 0;
+   struct ptx_nir_ty ty;
 
-   for (unsigned i = 0; i < ARRAY_SIZE(cvt_roundings); i++)
-      named += ptx_nir_has_modifier(insn, cvt_roundings[i]);
-   if (named > 1) {
-      ptx_nir_fail(ctx, insn->line, "cvt names %u roundings: write one of .rn, "
-                            ".rni, .rzi, .rmi or .rpi", named);
-      return false;
-   }
-   if (ptx_nir_has_modifier(insn, "rna") || ptx_nir_has_modifier(insn, "rs")) {
-      ptx_nir_fail(ctx, insn->line, "the rounding .rna and .rs of cvt is not "
-                            "supported yet: write .rn");
-      return false;
+   for (unsigned i = 0; i < insn->nmodifiers; i++) {
+      bool known = ptx_nir_ty_of_modifier(insn->modifiers[i], &ty);
+
+      for (unsigned k = 0; !known && k < ARRAY_SIZE(cvt_modifiers); k++)
+         known = !strcmp(insn->modifiers[i], cvt_modifiers[k]);
+      if (!known) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction cvt is not "
+                               "supported yet", insn->modifiers[i]);
+         return false;
+      }
    }
    return true;
 }
@@ -235,7 +233,7 @@ cvt_forms_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
    }
 
-   if (!cvt_one_rounding(ctx, insn) || !cvt_rounding_ok(ctx, insn, dst, src))
+   if (!cvt_modifiers_known(ctx, insn) || !cvt_rounding_ok(ctx, insn, dst, src))
       return false;
 
    /* CloudBSD fork: a 64-bit integer to bf16 would round twice (bf16.c). */
