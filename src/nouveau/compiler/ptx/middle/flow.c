@@ -169,6 +169,7 @@ static const struct {
    { { "getctarank" }, ptx_nir_lower_getctarank },
    { { "match" }, ptx_nir_lower_match },
    { { "nanosleep" }, ptx_nir_lower_nanosleep },
+   { { "griddepcontrol" }, ptx_nir_lower_griddepcontrol },
 };
 
 /* The instruction of a statement, without its guard. */

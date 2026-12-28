@@ -53,6 +53,14 @@ refused(const char *name, const char *body, const char *entry, const char *msg)
    ralloc_free(ctx);
 }
 
+/* A table of refusals: each row is a kernel of one instruction. */
+void
+refused_table(const struct ptx_refusal *cases, unsigned n)
+{
+   for (unsigned i = 0; i < n; i++)
+      refused_insn(cases[i].name, cases[i].insn, cases[i].msg);
+}
+
 /* A refusal of a kernel of one instruction, with the registers the tests use. */
 void
 refused_insn(const char *name, const char *insn, const char *msg)

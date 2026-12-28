@@ -58,7 +58,7 @@ usage(FILE *f)
            "--dry the calls that are neither in the module nor in the libdevice\n"
            "are reported on standard error.  Exit status 0 is success, 1 a\n"
            "refusal (the diagnostic is on standard error), 2 a wrong command\n"
-           "line.\n",
+           "line, 3 a fault of the compiler.\n",
            NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION);
 }
 
@@ -154,6 +154,13 @@ report_params(void *ctx, const struct ptx_func *fn, struct nvptx_kernel *k,
    return true;
 }
 
+/* The exit statuses: a refusal and a fault of the compiler are told apart. */
+enum nvptx_exit {
+   NVPTX_EXIT_REFUSED = 1,
+   NVPTX_EXIT_USAGE = 2,
+   NVPTX_EXIT_INTERNAL = 3,
+};
+
 static int
 refuse(const char *fmt, ...)
 {
@@ -164,7 +171,7 @@ refuse(const char *fmt, ...)
    vfprintf(stderr, fmt, ap);
    va_end(ap);
    fprintf(stderr, "\n");
-   return 1;
+   return NVPTX_EXIT_REFUSED;
 }
 
 /* The block of a kernel the register limit is computed for. */
@@ -226,6 +233,8 @@ compile_kernel(void *ctx, const struct ptx_module *m,
          rc = refuse("%u:%u: %s", diag.line, diag.col, diag.msg);
       else
          rc = refuse("%s", diag.msg);
+      if (diag.internal)
+         rc = NVPTX_EXIT_INTERNAL;
    } else if (nir->info.shared_size > UINT16_MAX) {
       rc = refuse("the kernel %s holds %u bytes of shared memory: the limit "
                   "is %u", fn->name, nir->info.shared_size, UINT16_MAX);
@@ -298,18 +307,18 @@ parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
          if (!parse_sm(argv[++i], sm)) {
             fprintf(stderr, "nvptx-compile: '%s' is not an SM number\n",
                     argv[i]);
-            return 2;
+            return NVPTX_EXIT_USAGE;
          }
          have_sm = true;
       } else {
          usage(stderr);
-         return 2;
+         return NVPTX_EXIT_USAGE;
       }
    }
 
    if (!have_sm) {
       usage(stderr);
-      return 2;
+      return NVPTX_EXIT_USAGE;
    }
    return 0;
 }

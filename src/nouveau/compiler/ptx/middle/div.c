@@ -43,8 +43,8 @@
 
 #include "nir_builder.h"
 
-static nir_def *
-default_rcp(nir_builder *b, nir_def *x, void *data)
+nir_def *
+ptx_nir_default_rcp(nir_builder *b, nir_def *x, void *data)
 {
    return nir_frcp(b, x);
 }
@@ -76,7 +76,7 @@ ptx_nir_div_rn_f32(nir_builder *b, nir_def *a, nir_def *d, ptx_rcp_fn rcp,
    nir_def *inc, *n, *res;
 
    if (!rcp)
-      rcp = default_rcp;
+      rcp = ptx_nir_default_rcp;
 
    /* Every operation is exact: nothing may be reassociated or fused. */
    b->fp_math_ctrl = nir_fp_no_fast_math;

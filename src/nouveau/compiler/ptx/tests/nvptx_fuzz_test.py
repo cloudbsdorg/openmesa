@@ -101,7 +101,8 @@ def interpret(g, dead):
     return seen
 
 
-NOT_ANALYSED = "not-analysed"
+NOT_ANALYSED = "# not-analysed"
+ANALYSED_HEADER = re.compile(r"# analysed (\d+) labels$", re.ASCII)
 
 
 class HelperFailed(Exception):
@@ -118,7 +119,11 @@ def dead_registers(live, text):
     lines = [line for line in r.stdout.decode().splitlines() if line]
     if lines == [NOT_ANALYSED]:
         return None
-    return {line.split()[0]: line.split()[1:] for line in lines}
+    head = ANALYSED_HEADER.match(lines[0]) if lines else None
+    if not head or int(head.group(1)) != len(lines) - 1:
+        raise HelperFailed("the helper ended well and did not say how many labels it analysed (%d lines)"
+                           % len(lines))
+    return {line.split()[0]: line.split()[1:] for line in lines[1:]}
 
 
 def dead_changes_a_read(g, dead, seen):

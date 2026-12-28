@@ -65,6 +65,9 @@ struct ptx_refusal {
    const char *msg;
 };
 
+void
+refused_table(const struct ptx_refusal *cases, unsigned n);
+
 nir_shader *
 accepted(void *ctx, const char *name, const char *body, const char *entry);
 
@@ -121,6 +124,6 @@ feature_group
    run_rcp, run_mem, run_constdata, run_localinit, run_joins, run_spills,
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
-   run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep;
+   run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_griddep;
 
 #endif

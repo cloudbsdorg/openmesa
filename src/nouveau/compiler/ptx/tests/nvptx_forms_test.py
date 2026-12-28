@@ -27,9 +27,9 @@ JOBS = 6
 TIMEOUT_SECONDS = 60
 EXIT_BUILT = 0
 EXIT_REFUSED = 1
-MESSAGE_MARK = "nvptx-compile:"
-# A message of this kind is a fault of ours and no refusal.
-INTERNAL = re.compile("assertion|internal|unreachable|validation", re.IGNORECASE)
+# Exit status 3 is a fault of the compiler (nvptx-compile(1)): the test reads the
+# status and not the words.
+EXIT_INTERNAL = 3
 
 # type -> (the register declaration, the registers of the type)
 TYPES = {
@@ -126,8 +126,10 @@ def run_one(compiler, insn):
     err = r.stderr.decode(errors="replace").strip()
     if r.returncode == EXIT_BUILT:
         return None
-    if r.returncode == EXIT_REFUSED and MESSAGE_MARK in err and not INTERNAL.search(err):
+    if r.returncode == EXIT_REFUSED and err:
         return None
+    if r.returncode == EXIT_INTERNAL:
+        return "%s: a fault of the compiler (exit status %d)" % (insn, EXIT_INTERNAL)
     return "%s: exit status %d: %s" % (insn, r.returncode, err.splitlines()[0][:160] if err else "no message")
 
 

@@ -130,6 +130,32 @@ static const struct sqrt_group sqrt_groups[] = {
    GROUP("sqrt.rn.ftz.f32", 32, "sqrt.rn.ftz.f32", true, sqrt_ftz32),
 };
 
+/* Whether the bits are a NaN of the width. */
+static bool
+is_nan_bits(uint64_t bits, unsigned width)
+{
+   if (width == 32) {
+      float f = u2f((uint32_t)bits);
+
+      return isnan(f);
+   }
+   {
+      double d;
+
+      memcpy(&d, &bits, 8);
+      return isnan(d);
+   }
+}
+
+/* The result is the one wanted; where a NaN is right, any NaN is. */
+static bool
+sqrt_same(uint64_t got, uint64_t want, unsigned width)
+{
+   if (is_nan_bits(want, width))
+      return is_nan_bits(got, width);
+   return got == want;
+}
+
 /* The runner of the cases: it builds the kernel of the case, evaluates it and
  * compares the value with the reference. */
 static void
@@ -140,13 +166,20 @@ run_sqrt_group(const struct sqrt_group *g)
    for (i = 0; i < g->nvalues; i++) {
       void *ctx = ralloc_context(NULL);
       struct sqrt_input in = { g->values[i], g->bits, g->ftz };
-      uint64_t want = ref_sqrt(&in);
+      uint64_t want = ref_sqrt(&in), got = 0;
+      struct ptx_diag diag = { 0 };
       const char *src = ralloc_asprintf(ctx, g->body, (unsigned long long)in.value);
-      bool (*eval)(const char *, const char *, uint64_t, unsigned *, const char *, ...) =
-         g->bits == 64 ? eval_case64 : eval_case;
+      bool built = eval_stored(ctx, src, "k", &diag, &got);
 
-      if (!eval(src, "k", want, &shown, "%s of %llx", g->what, (unsigned long long)in.value))
+      if (g->bits == 32)
+         got &= 0xffffffffull;
+      if (!built || !sqrt_same(got, want, g->bits)) {
          bad++;
+         if (shown++ < PTX_TEST_MAX_FAILURES)
+            printf("# %s of %llx: got %#llx want %#llx (%s)\n", g->what,
+                   (unsigned long long)in.value, (unsigned long long)got,
+                   (unsigned long long)want, built ? "wrong value" : diag.msg);
+      }
       ralloc_free(ctx);
    }
 

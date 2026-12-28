@@ -74,13 +74,16 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constframe.c` | the frame rule: the escapes of a frame's address and of an address stored by an atomic |
 | `middle/constunit.c` | the kinds of a whole unit: an entry kernel and the calls it inlines, one instance of the callee for each call, the `.param` objects of the calls as slots, the frame rule |
 | `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
-| `middle/bitwise.c` | and, or, xor, not, shifts, setp and cvt |
+| `middle/bitwise.c` | and, or, xor, not, shifts and setp |
+| `middle/rcp64.c` | rcp.rn.f64 |
+| `middle/cvt.c` | cvt: the conversions, the integer roundings, the extension of a narrow result |
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
 | `middle/mem.c` | ld and st |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/nanosleep.c` | nanosleep |
+| `middle/griddep.c` | griddepcontrol, built to nothing (the launch contract) |
 | `middle/sync.c` | bar, membar and fence |
 | `middle/warp.c` | shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
@@ -110,6 +113,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/features/` | the feature test (ptx_features_test): barriers, atomics, division, fma, calls |
 | `tests/ptx_layout_test.c` | the layout test |
 | `tests/ptx_chips_test.c` | the SM registry test |
+| `tests/ptx_chips_fixture.c`, `tests/ptx_chips_fixture.h` | a made-up SM family for the SM registry test: it registers through the same mechanism as the real ones |
 | `tests/ptx_test_util.h` | the counters and helpers every test program shares (and `ptx_test_util.c`) |
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
 | `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
@@ -522,6 +526,24 @@ SM it needs, and the dry run reports the form.
   mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%r1,%r2}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2};
   mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%r1,%r2,%r3,%r4}, {%r5,%r6,%r7,%r8}, {%r9,%r10}, {%r1,%r2,%r3,%r4};
   ```
+- `cvt` with an integer rounding (`.rni`, `.rzi`, `.rmi`, `.rpi`): a float is
+  rounded to an integer and converted to an integer type, or rounded to an
+  integer and kept as the float of the same type (`cvt.rni.f32.f32`).  Any
+  other use of an integer rounding is refused, and so is an instruction that
+  names two roundings (`cvt.rni.rmi.s32.f32`, `cvt.rn.rzi.f32.f32`) or the
+  roundings `.rna` and `.rs`.  A float to an integer is clamped to the range
+  of the type (the largest value above it, the smallest below it, and the
+  infinities likewise).  A NaN gives 0 when the source is not f64 and the
+  result is at most 32 bits wide; in every other case (an f64 source, or a
+  64-bit result) it gives the most significant bit of the result: 0x80000000
+  for `.s32` and `.u32`, 0x8000000000000000 for `.s64` and `.u64`, 0x8000 for
+  `.s16` and `.u16`, and 0x80 for `.s8` and `.u8`.  A result narrower than its register (`cvt.s8.s32` into a `.b16`) is sign- or
+  zero-extended to the register by the signedness of the type.
+- `rcp.rn.f64`: the reciprocal rounded to nearest even for every input
+  (middle/rcp64.c: the mantissa by fused Newton steps and a last check of
+  half an ulp, the exponent by an integer add, a result in the denormal grid
+  rounded once with the ties settled by the sign of the exact residual).
+  `rcp.approx.ftz.f64` and the other roundings are refused.
 - the half types: a `.f16` register holds a half, a `.bf16` register holds
   its 16 bits, and a `.f16x2` register holds two halves.  `cvt.rn.f16.f32`,
   `cvt.f32.f16`, `cvt.rn.bf16.f32` and `cvt.f32.bf16` round to nearest even
@@ -540,6 +562,10 @@ SM it needs, and the dry run reports the form.
   objects.  A function nothing calls takes no room, and the shared and local
   objects of a called function sit beside the kernel's.  Recursion is
   refused before the build, with the names.
+- `griddepcontrol.launch_dependents` and `griddepcontrol.wait` (sm_90) build to
+  nothing: the first is a hint without a guarantee, and the second has nothing
+  to wait for while the launch does not overlap grids (the contract is in
+  `ptx_launch.h`).  Any other action, a type or an operand is refused.
 - `nanosleep.u32 t` suspends the thread for about `t` nanoseconds (the NIR
   intrinsic `nanosleep_nv`, NAK's `NANOSLEEP`, sm_70 and later);
 - `div.rn.f32` is IEEE division, correctly rounded for every input
@@ -599,7 +625,9 @@ and the parameters of the kernel, laid out as its `.param` list says, at 0x20
 
 `nvptx-compile --sm N` is the helper libcuda starts: PTX on standard input,
 the answer of `lib/libcuda/cuda_compiler.c` (`NVPTXIMG 1`) on standard
-output, a refusal as exit status 1 with the diagnostic on standard error.
+output, a refusal as exit status 1 with the diagnostic on standard error (a
+wrong command line is 2, and a fault of the compiler itself, an internal error,
+is 3).
 `--json` describes the kernels instead (`nvptx-compile.schema.json`).  See
 `nvptx-compile.1`.  It refuses: bad PTX, an instruction or a form that is not
 supported yet, a `.target` newer than the SM, an SM it does not know,

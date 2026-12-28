@@ -436,25 +436,42 @@ static const char *const ptx_nir_unsupported_mods[] = {
    "sat", "rz", "rm", "rp", "rni", "rmi", "rpi", "cc",
 };
 
+/* The integer rounding modifiers of cvt: .rzi and the three more. */
+static bool
+is_integer_rounding(const char *name)
+{
+   return !strcmp(name, "rni") || !strcmp(name, "rmi") || !strcmp(name, "rpi");
+}
+
 bool
-ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-                         bool allow_sat)
+ptx_nir_refuse_modifiers_but(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                             bool allow_sat, bool allow_integer_rounding)
 {
    unsigned i;
 
    for (i = 0; i < ARRAY_SIZE(ptx_nir_unsupported_mods); i++) {
-      if (allow_sat && !strcmp(ptx_nir_unsupported_mods[i], "sat"))
+      const char *mod = ptx_nir_unsupported_mods[i];
+
+      if (allow_sat && !strcmp(mod, "sat"))
          continue;
-      if (ptx_nir_has_modifier(insn, ptx_nir_unsupported_mods[i])) {
+      if (allow_integer_rounding && is_integer_rounding(mod))
+         continue;
+      if (ptx_nir_has_modifier(insn, mod)) {
          ptx_nir_fail(ctx, insn->line,
                       "the modifier %s of the instruction %s is not "
-                      "supported yet", ptx_nir_unsupported_mods[i],
-                      insn->opcode);
+                      "supported yet", mod, insn->opcode);
          return false;
       }
    }
 
    return true;
+}
+
+bool
+ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                         bool allow_sat)
+{
+   return ptx_nir_refuse_modifiers_but(ctx, insn, allow_sat, false);
 }
 
 /* The operation of the module that a name names. */

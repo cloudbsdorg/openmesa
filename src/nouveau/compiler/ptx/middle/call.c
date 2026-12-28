@@ -111,7 +111,7 @@ ptx_nir_bind_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
          layout = &ctx->layouts[i];
    }
    if (!layout) {
-      ptx_nir_fail(ctx, insn->line, "internal error: the function %s has no layout",
+      ptx_nir_fail_internal(ctx, insn->line, "internal error: the function %s has no layout",
                    call->callee);
       return false;
    }

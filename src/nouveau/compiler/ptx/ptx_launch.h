@@ -31,6 +31,25 @@
  * cuda_compiler.c) and needs no other field.
  */
 
+/*
+ * Programmatic dependent launch (griddepcontrol, sm_90): the compiler builds
+ * griddepcontrol.launch_dependents and griddepcontrol.wait to nothing.  That is
+ * right when no grid starts before the grids it depends on have completed and
+ * their memory is visible: .launch_dependents is a hint the ISA does not
+ * guarantee, and .wait has nothing to wait for.  The CUDA library holds that
+ * contract today: every launch is synchronous, it waits for the queue to
+ * finish before it returns (lib/libcuda/cuda_nvrm_launch.c, "Synchronous: wait
+ * for the queue"), so a launch never overlaps its predecessor, and
+ * cuLaunchKernelEx takes CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
+ * only as advice that changes nothing (lib/libcuda/cuda_launch_ex.c, rule
+ * RULE_IGNORE; the test is tests/libcuda/kernel_launch_test.c, which launches
+ * with the attribute and expects CUDA_SUCCESS).  The attribute that signals
+ * an event (CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_EVENT) is refused by name.  A
+ * launch path that ever overlaps grids must refuse a module with
+ * griddepcontrol first, or NAK must emit the hardware wait (ACQBULK and
+ * PREEXIT are not modelled there yet).
+ */
+
 #ifndef PTX_LAUNCH_H
 #define PTX_LAUNCH_H
 
