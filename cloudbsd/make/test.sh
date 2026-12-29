@@ -67,6 +67,27 @@ do_test() {
 	check "nvkmd nvrm backend unit tests ran their checks" \
 	    grep -Eq 'nvkmd_nvrm_test: [1-9][0-9]* checks, 0 failed' "$out/nvkmd-nvrm-test.log"
 
+	# CloudBSD fork: the tests of the suite cloudbsd are not Mesa's own tests
+	# (build-tests is off): they are registered not to be built by default, so
+	# they are built here by name and run by suite.  A test that cannot run
+	# here says "skipped" and why (status 77); the count is in the log.
+	ninja -C "$(mesa_dir)" src/util/os_available_memory_test \
+	    src/nouveau/vulkan/nvkmd_nvrm_options_test \
+	    >"$out/cloudbsd-tests-build.log" 2>&1 && cb_build=0 || cb_build=$?
+	check "the cloudbsd unit tests were built" test "$cb_build" -eq 0
+	TMPDIR="$work/tmp" meson test -v -C "$(mesa_dir)" --no-rebuild --suite cloudbsd \
+	    >"$out/cloudbsd-tests.log" 2>&1 && cb_status=0 || cb_status=$?
+	check "the cloudbsd unit tests pass (os_available_memory, nvkmd_nvrm_options)" \
+	    test "$cb_status" -eq 0
+	# a skipped test passes for meson: each of these two must have run, so
+	# each is looked for by name with its own status (a later test that needs
+	# a fake libnvrm may skip, and says why; it is not in this list)
+	check "cloudbsd test os_available_memory ran and is OK" \
+	    grep -Eq 'cloudbsd - mesa:os_available_memory +OK' "$out/cloudbsd-tests.log"
+	check "cloudbsd test nvkmd_nvrm_options ran and is OK" \
+	    grep -Eq 'cloudbsd - mesa:nvkmd_nvrm_options +OK' "$out/cloudbsd-tests.log"
+	grep -E '^(Ok|Skipped|Fail):|skip - ' "$out/cloudbsd-tests.log" || :
+
 	# CloudBSD fork: the parser tests of libnvptx, the PTX front end of
 	# native CUDA (Track #2426).
 	check "libnvptx parser tests" \

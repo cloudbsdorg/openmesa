@@ -571,18 +571,23 @@ if with_tests
     ]
   )
 
-  test(
-    'os_available_memory',
-    executable(
-      'os_available_memory_test',
-      files('tests/os_available_memory_test.c'),
-      dependencies : idep_mesautil,
-      c_args : [c_msvc_compat_args],
-    ),
-    suite : ['util'],
-  )
-
   subdir('tests/hash_table')
   subdir('tests/vma')
   subdir('tests/format')
 endif
+
+# CloudBSD fork: build-tests is off in the CloudBSD build, so this test is
+# registered outside with_tests, and `make test` (cloudbsd/make/test.sh) builds
+# and runs it by the suite cloudbsd.  With build-tests it is built by default and
+# stays in the suite util too, as before.
+test(
+  'os_available_memory',
+  executable(
+    'os_available_memory_test',
+    files('tests/os_available_memory_test.c'),
+    dependencies : idep_mesautil,
+    c_args : [c_msvc_compat_args],
+    build_by_default : with_tests,
+  ),
+  suite : with_tests ? ['util', 'cloudbsd'] : ['cloudbsd'],
+)

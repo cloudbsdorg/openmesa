@@ -416,17 +416,22 @@ _dev_icd = custom_target(
 
 devenv.append('VK_DRIVER_FILES', _dev_icd.full_path())
 
-if with_tests and not with_platform_android
-  test(
-    'nvkmd_nvrm_options',
-    executable(
-      'nvkmd_nvrm_options_test',
-      files('nvkmd/nvrm/tests/nvkmd_nvrm_options_test.c'),
-      dependencies : [idep_mesautil],
-    ),
-    suite : ['nouveau'],
-  )
+# CloudBSD fork: build-tests is off in the CloudBSD build, so this test is
+# registered outside with_tests, and `make test` (cloudbsd/make/test.sh) builds
+# and runs it by the suite cloudbsd.  With build-tests it is built by default and
+# stays in the suite nouveau too, as before.
+test(
+  'nvkmd_nvrm_options',
+  executable(
+    'nvkmd_nvrm_options_test',
+    files('nvkmd/nvrm/tests/nvkmd_nvrm_options_test.c'),
+    dependencies : [idep_mesautil],
+    build_by_default : with_tests and not with_platform_android,
+  ),
+  suite : with_tests and not with_platform_android ? ['nouveau', 'cloudbsd'] : ['cloudbsd'],
+)
 
+if with_tests and not with_platform_android
   test(
     'nvk_mme',
     executable(
