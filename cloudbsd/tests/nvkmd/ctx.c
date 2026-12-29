@@ -155,9 +155,20 @@ test_ctx(void)
 	CHECK(nvkmd_nvrm_ctx(ctx)->engines & NVKMD_ENGINE_COPY);
 	nvkmd_ctx_destroy(ctx);
 	unsetenv("NVRM_FAKE_FAIL");
-	/* with the engine bound, the context keeps it */
+	/* without the injection the fake answers as the backend it stands for:
+	 * the older fakes let a graphics channel bind the copy class, and the
+	 * context keeps the engine (its class is bound when the context is made,
+	 * ctx_bind_copy_class); the fake that refuses it by default, as the RM
+	 * does, takes the engine out of the mask and says so.  Either way the
+	 * context is made and the engines the RM does bind are kept. */
 	CHECK_VK(nvkmd_dev_create_ctx(dev, DEVOBJ, NVKMD_ENGINE_3D |
 	    NVKMD_ENGINE_COMPUTE | NVKMD_ENGINE_COPY, &ctx), VK_SUCCESS);
+	CHECK(nvkmd_nvrm_ctx(ctx)->engines & NVKMD_ENGINE_3D);
+	CHECK(nvkmd_nvrm_ctx(ctx)->engines & NVKMD_ENGINE_COMPUTE);
+	nvkmd_ctx_destroy(ctx);
+	/* the copy engine on its own channel: always bound, and kept */
+	CHECK_VK(nvkmd_dev_create_ctx(dev, DEVOBJ, NVKMD_ENGINE_COPY, &ctx),
+	    VK_SUCCESS);
 	CHECK(nvkmd_nvrm_ctx(ctx)->engines & NVKMD_ENGINE_COPY);
 	nvkmd_ctx_destroy(ctx);
 

@@ -13,6 +13,8 @@
  */
 #include "nvkmd_nvrm_priv.h"
 
+#include "nv_push.h"
+
 #include "util/log.h"
 #include "util/u_memory.h"
 
@@ -260,6 +262,53 @@ engines_to_nvrm(enum nvkmd_engines engines)
    return e;
 }
 
+/* The method that binds a class on a subchannel: every channel has it. */
+#define SET_OBJECT_MTHD 0x0000
+
+/* Bind the copy class on its subchannel.  NVK's push code sets the 3D and the
+ * compute class itself and leaves the copy class to the kernel driver; libnvrm
+ * hands the channel over with nothing bound.  An unbound subchannel faults the
+ * channel at its first method, so this runs before the context is given out.
+ */
+static VkResult
+ctx_bind_copy_class(struct nvkmd_nvrm_ctx *ctx, struct vk_object_base *log_obj)
+{
+   const uint32_t cls_copy = ctx->dev->base.pdev->dev_info.cls_copy;
+   struct nvkmd_mem *mem = NULL;
+   struct nv_push push;
+
+   VkResult result =
+      nvkmd_dev_alloc_mapped_mem(&ctx->dev->base, log_obj, 4096, 0,
+                                 NVKMD_MEM_GART, NVKMD_MEM_MAP_WR, &mem);
+   if (result != VK_SUCCESS)
+      return result;
+
+   nv_push_init(&push, mem->map, 2, BITFIELD_BIT(SUBC_NV90B5));
+   __push_mthd(&push, SUBC_NV90B5, SET_OBJECT_MTHD);
+   nv_push_val(&push, SET_OBJECT_MTHD, cls_copy);
+
+   const struct nvkmd_ctx_exec exec = {
+      .addr = mem->va->addr,
+      .size_B = nv_push_dw_count(&push) * 4,
+   };
+   result = nvkmd_nvrm_ctx_exec(&ctx->base, log_obj, 1, &exec);
+   if (result == VK_SUCCESS)
+      result = nvkmd_nvrm_ctx_sync(&ctx->base, log_obj);
+
+   /* CloudBSD fork: a submit that is reported as failed may have been
+    * accepted (its point is recorded), and a sync that timed out leaves the
+    * work on the channel: the channel may still read the push.  The channel
+    * goes first, then the memory, so that the memory is never freed under a
+    * live channel.
+    */
+   if (result != VK_SUCCESS && ctx->ch != NULL) {
+      nvrm_chan_destroy(ctx->ch);
+      ctx->ch = NULL;
+   }
+   nvkmd_mem_unref(mem);
+   return result;
+}
+
 VkResult
 nvkmd_nvrm_ctx_create(struct nvkmd_nvrm_dev *dev,
                       struct vk_object_base *log_obj,
@@ -331,6 +380,14 @@ nvkmd_nvrm_ctx_create(struct nvkmd_nvrm_dev *dev,
    ctx->vk = container_of(log_obj, struct vk_device, base);
    ctx->engines = engines;
    simple_mtx_init(&ctx->lock, mtx_plain);
+
+   if (engines & NVKMD_ENGINE_COPY) {
+      VkResult result = ctx_bind_copy_class(ctx, log_obj);
+      if (result != VK_SUCCESS) {
+         nvkmd_nvrm_ctx_destroy(&ctx->base);
+         return result;
+      }
+   }
 
    *ctx_out = &ctx->base;
 
