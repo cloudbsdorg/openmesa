@@ -445,8 +445,8 @@ os_get_available_system_memory(uint64_t *size)
    free(meminfo);
    return false;
 #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
-   struct rlimit rl;
 #if DETECT_OS_OPENBSD
+   struct rlimit rl;
    int mib[] = { CTL_HW, HW_USERMEM64 };
 #elif DETECT_OS_FREEBSD
    int mib[] = { CTL_HW, HW_USERMEM };
@@ -458,11 +458,21 @@ os_get_available_system_memory(uint64_t *size)
    if (sysctl(mib, 2, &mem_available, &len, NULL, 0) == -1)
       return false;
 
+#if DETECT_OS_FREEBSD
+   /* CloudBSD fork: RLIMIT_DATA bounds only the heap that brk() extends
+    * (sys/vm/vm_unix.c kern_break).  FreeBSD's allocator takes its memory
+    * from mmap(), and the kernel checks a mapping against RLIMIT_VMEM alone
+    * (sys/vm/vm_mmap.c kern_mmap_racct_check), so the figure does not follow
+    * the data limit.
+    */
+   *size = mem_available;
+#elif DETECT_OS_OPENBSD
    /* static login.conf limit */
    if (getrlimit(RLIMIT_DATA, &rl) == -1)
       return false;
 
    *size = MIN2(mem_available, rl.rlim_cur);
+#endif
    return true;
 #elif DETECT_OS_WINDOWS
    MEMORYSTATUSEX status;

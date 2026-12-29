@@ -571,6 +571,17 @@ if with_tests
     ]
   )
 
+  test(
+    'os_available_memory',
+    executable(
+      'os_available_memory_test',
+      files('tests/os_available_memory_test.c'),
+      dependencies : idep_mesautil,
+      c_args : [c_msvc_compat_args],
+    ),
+    suite : ['util'],
+  )
+
   subdir('tests/hash_table')
   subdir('tests/vma')
   subdir('tests/format')
