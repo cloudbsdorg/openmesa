@@ -92,6 +92,15 @@ specific to NVK:
    ``video``
       Enable video support
 
+.. envvar:: NVK_NVRM_NO_TRANSFER_QUEUE
+
+   (CloudBSD fork, the libnvrm backend) When set to ``1`` (or ``y``, ``yes``,
+   ``t``, ``true``), the queue family of the copy engine is not offered: the
+   device reports the one graphics and compute family and every copy goes
+   through it.  It is a diagnostic, to tell a fault of one queue from a fault
+   of the other.  Any other value, ``0`` included, leaves the family as it
+   is.
+
 .. envvar:: NVK_I_WANT_A_BROKEN_VULKAN_DRIVER
 
    If defined to ``1`` or ``true``, this will enable enumeration of all

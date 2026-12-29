@@ -418,6 +418,16 @@ devenv.append('VK_DRIVER_FILES', _dev_icd.full_path())
 
 if with_tests and not with_platform_android
   test(
+    'nvkmd_nvrm_options',
+    executable(
+      'nvkmd_nvrm_options_test',
+      files('nvkmd/nvrm/tests/nvkmd_nvrm_options_test.c'),
+      dependencies : [idep_mesautil],
+    ),
+    suite : ['nouveau'],
+  )
+
+  test(
     'nvk_mme',
     executable(
       'test_nvk_mme',

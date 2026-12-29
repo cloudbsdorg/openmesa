@@ -7,6 +7,7 @@
  * nvkmd "nvrm" backend, physical device.
  */
 #include "nvkmd_nvrm_priv.h"
+#include "nvkmd_nvrm_options.h"
 #include "platform/platform.h"
 
 #include "util/cache_ops.h"
@@ -253,7 +254,8 @@ nvkmd_nvrm_fill_classes_bar(const nvrm_device_info *info,
    }
    out->cls_vdec = NVRM_HAVE(info->cls_vdec) ? info->cls_vdec.value : 0;
 
-   out->has_transfer_queue = out->cls_copy != 0;
+   /* The option NVK_NVRM_NO_TRANSFER_QUEUE hides the family of the copy engine (nvkmd_nvrm_options.h). */
+   out->has_transfer_queue = nvkmd_nvrm_has_transfer_queue(out->cls_copy);
    out->has_video = false;
 
    out->nc_atom_size_B = NVRM_HAVE(info->nc_flush_granularity) ?
