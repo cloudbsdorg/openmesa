@@ -21,6 +21,7 @@ import os
 import struct
 import sys
 
+import card_f8 as f8
 import card_fmt as fmt
 
 MIN_NORMAL = 0x00800000
@@ -60,6 +61,15 @@ def same_half2(got, exp, row, kind):
                for g, e in (((got >> 16) & 0xffff, (exp >> 16) & 0xffff), (got & 0xffff, exp & 0xffff)))
 
 
+def same_f8x2(got, exp, row, kind):
+    """The two lanes of cvt to e4m3x2, e5m2x2 or e2m1x2: equal, or both a NaN of the format (any of them)."""
+    name = kind.split(":")[1]
+    lane = f8.FORMATS[name][3]
+    mask = (1 << lane) - 1
+    return all(g == e or (f8.is_nan_code(g, name) and f8.is_nan_code(e, name))
+               for g, e in (((got >> lane) & mask, (exp >> lane) & mask), (got & mask, exp & mask))) and got >> (2 * lane) == 0
+
+
 def within_ulps(got, exp, limit):
     if nan32(got) or nan32(exp):
         return nan32(got) and nan32(exp)
@@ -90,7 +100,7 @@ def log2_bound(got, exp, row, kind):
     return err <= LG2_BOUND if 0.5 < xv < 2.0 else err <= abs(want) * LG2_BOUND
 
 
-COMPARES = {"int": same_int, "bits": same_bits, "half2": same_half2, "ulp": same_ulp, "ulpf": same_ulp,
+COMPARES = {"int": same_int, "bits": same_bits, "half2": same_half2, "f8x2": same_f8x2, "ulp": same_ulp, "ulpf": same_ulp,
             "lg2": log2_bound, "lg2f": log2_bound}
 
 

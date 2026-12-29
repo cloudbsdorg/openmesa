@@ -245,6 +245,13 @@ ptx_nir_lower_minmax3(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 bool
 ptx_nir_lower_cvt_pack(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
+/* cvt.rn.satfinite to e4m3x2, e5m2x2 or e2m1x2 (middle/cvtf8.c). */
+bool
+ptx_nir_is_cvt_f8(const struct ptx_insn *insn);
+
+bool
+ptx_nir_lower_cvt_f8(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 bool
 ptx_nir_is_minmax3(const struct ptx_insn *insn);
 

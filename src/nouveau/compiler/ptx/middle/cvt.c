@@ -309,6 +309,9 @@ ptx_nir_lower_cvt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *value, *r;
    bool ftz;
 
+   /* CloudBSD fork: the 8-bit and 4-bit float formats (cvtf8.c) */
+   if (ptx_nir_is_cvt_f8(insn))
+      return ptx_nir_lower_cvt_f8(ctx, insn);
    /* two f32 into the halves of a register (cvtpack.c) */
    if (insn->noperands == 3)
       return ptx_nir_lower_cvt_pack(ctx, insn);

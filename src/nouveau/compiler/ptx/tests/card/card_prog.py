@@ -44,11 +44,12 @@ class Program:
     decls: str = ""                     # module scope declarations
     funcs: str = ""                     # device functions
     needs_sm: int = 80                  # the first target of the instructions used
+    target_suffix: str = ""             # "a" for the instructions of an architecture-specific target (sm_120a)
     note: str = ""
 
 
 def prologue(p, sm):
-    lines = [".version 9.0", f".target sm_{sm}", ".address_size 64", p.decls, p.funcs,
+    lines = [".version 9.0", f".target sm_{sm}{p.target_suffix}", ".address_size 64", p.decls, p.funcs,
              ".visible .entry k(.param .u64 pin, .param .u64 pout, .param .u32 pn)", "{",
              "\t.reg .pred %p<8>;", "\t.reg .b32 %r<40>;", "\t.reg .b64 %rd<20>;", "\t.reg .f32 %f<16>;",
              "\t.reg .f64 %fd<8>;", "\t.reg .b16 %h<8>;", "\t.reg .f16 %hf<8>;", "\t.reg .b8 %hb<8>;",

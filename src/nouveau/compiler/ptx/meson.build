@@ -50,6 +50,7 @@ libnvptx_nir = static_library(
     'middle/count.c',
     'middle/cvt.c',
     'middle/cvtpack.c',
+    'middle/cvtf8.c',
     'middle/sqrtrn.c',
     'middle/cpasync.c',
     'middle/recursion.c',
@@ -175,6 +176,7 @@ nvptx_features_test = executable(
     files('tests/features/f32x2.c'),
     files('tests/features/exp_log.c'),
     files('tests/features/cvt_pack.c'),
+    files('tests/features/cvt_f8.c'),
     files('tests/features/cpasync.c'),
     files('tests/features/gates.c'),
     files('tests/features/recursion.c'),
@@ -405,6 +407,13 @@ test(
   'nvptx_ftz',
   prog_python,
   args : [files('tests/nvptx_ftz_test.py'), nvptx_compile],
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_cvtf8',
+  prog_python,
+  args : [files('tests/nvptx_cvtf8_test.py'), nvptx_compile],
   suite : ['nvptx'],
 )
 

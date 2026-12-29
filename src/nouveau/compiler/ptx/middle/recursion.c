@@ -181,6 +181,27 @@ ptx_nir_lower_recursion_mark(struct ptx_nir_ctx *ctx, const struct ptx_insn *cal
    return true;
 }
 
+/*
+ * Does nothing that the program computes at run time stand between the start of the kernel and the block?  The mark is a loop of
+ * its own (the nanosleep, the trap and the jump back), which is skipped; a branch, or a loop that holds more, is a condition.
+ */
+static bool
+unconditional(nir_block *block)
+{
+   nir_cf_node *node = &block->cf_node;
+
+   while (node->parent->type != nir_cf_node_function) {
+      nir_cf_node *parent = node->parent;
+
+      if (parent->type == nir_cf_node_if)
+         return false;
+      if (parent->type == nir_cf_node_loop && exec_list_length(&nir_cf_node_as_loop(parent)->body) != 1)
+         return false;
+      node = parent;
+   }
+   return true;
+}
+
 /* Is a mark left in the shader (after the folding of the constants)?  The line and the functions of the first one. */
 bool
 ptx_nir_recursion_mark_left(nir_shader *shader, const struct ptx_module *module, struct ptx_nir_mark_left *left)
@@ -194,6 +215,7 @@ ptx_nir_recursion_mark_left(nir_shader *shader, const struct ptx_module *module,
                struct call_walk w = walk_module_calls(module, NULL, nir_src_is_const(i->src[0]) ? nir_src_as_uint(i->src[0]) : 0);
 
                if (left && w.found) {
+                  left->unconditional = unconditional(block);
                   left->line = w.found->line;
                   left->caller = w.func->name;
                   left->callee = callee_name(w.found);

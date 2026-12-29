@@ -79,8 +79,8 @@ test_recursion_refused(void)
    /* f(2) ends in three copies (f(2), f(1), f(0)); f(3) would need a fourth */
    check(accepted(ctx, "a recursion of three copies built from a constant", kernel_of(ctx, on_input, "\tmov.b32 %r1, 2;\n"), "k") != NULL,
          "the constant 2 ends the recursion in three copies", "");
-   refused("a recursion that needs a fourth copy is refused", kernel_of(ctx, on_input, "\tmov.b32 %r1, 3;\n"), "k",
-           "the depth is not decided by constants");
+   refused("a recursion that needs a fourth copy is refused, with the limit", kernel_of(ctx, on_input, "\tmov.b32 %r1, 3;\n"), "k",
+           "deeper than the 3 copies of a function that this compiler builds (the limit is 3)");
    ralloc_free(ctx);
 }
 

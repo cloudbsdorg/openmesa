@@ -114,11 +114,8 @@ test_cvt_pack_refused(void)
       "cvt.rz.f16x2.f32 is not built\tcvt.rz.f16x2.f32 %r1, %f1, %f2;\tthe modifier rz of the instruction cvt is not supported yet",
       "cvt.rn.relu.f16x2.f32 is not built\tcvt.rn.relu.f16x2.f32 %r1, %f1, %f2;\tthe modifier relu of the packed cvt is not supported yet",
       "cvt.rn.satfinite.f16x2.f32 is not built\tcvt.rn.satfinite.f16x2.f32 %r1, %f1, %f2;\tthe modifier satfinite of the instruction cvt is not supported yet",
-      "the e4m3x2 pack is not built\tcvt.rn.e4m3x2.f32 %r1, %f1, %f2;\tthe modifier e4m3x2 of the packed cvt is not supported yet",
-      "the e4m3x2 pack with satfinite is not built\tcvt.rn.satfinite.e4m3x2.f32 %r1, %f1, %f2;\tthe modifier satfinite of the instruction cvt is not supported yet",
       "cvt.f16x2.f32 without .rn is refused\tcvt.f16x2.f32 %r1, %f1, %f2;\tthe packed cvt needs .rn",
       "cvt.bf16x2.f32 without .rn is refused\tcvt.bf16x2.f32 %r1, %f1, %f2;\tthe packed cvt needs .rn",
-      "the e5m2x2 pack is not built\tcvt.rn.e5m2x2.f32 %r1, %f1, %f2;\tthe modifier e5m2x2 of the packed cvt is not supported yet",
       "a pack of two f64 is not built\tcvt.rn.f16x2.f64 %r1, %d1, %d2;\tthe packed cvt of three operands is cvt.rn.f16x2.f32",
    };
 

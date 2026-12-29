@@ -125,6 +125,7 @@ ptx_nir_sqrt_rn_f32(nir_builder *b, nir_def *x, ptx_rcp_fn rsq, void *data);
 
 /* The call of a mark that is left: its line, the function it is in and the function it calls. */
 struct ptx_nir_mark_left {
+   bool unconditional; /* nothing the program computes at run time stands between the entry and the mark */
    unsigned line;
    const char *caller;
    const char *callee;

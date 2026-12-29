@@ -190,15 +190,24 @@ bool
 eval_stored(void *ctx, const char *body, const char *entry,
             struct ptx_diag *diag, uint64_t *value)
 {
-   nir_shader *s;
+   return eval_stored_text(ctx, ralloc_asprintf(ctx, "%s%s", test_header, body), entry, diag, value);
+}
+
+/* The same for a whole module: the text names its own version and targets. */
+bool
+eval_stored_text(void *ctx, const char *text, const char *entry,
+                 struct ptx_diag *diag, uint64_t *value)
+{
+   nir_shader *s = NULL;
+   struct ptx_module *m;
    nir_intrinsic_instr *st;
    struct ev e = { 0 };
 
-   /* The failure print of a caller reads diag.msg: it is never left as it
-    * was found. */
+   /* A caller's failure print reads diag.msg: never leave it as found. */
    memset(diag, 0, sizeof(*diag));
-
-   s = lower_full(ctx, body, entry, NULL, diag);
+   m = ptx_parse(ctx, text, strlen(text), diag);
+   if (m)
+      s = ptx_to_nak_nir(ctx, m, entry, NULL, NULL, diag);
    st = s ? find_intr(s, nir_intrinsic_store_global, 0) : NULL;
    if (s) {
       e.cdata = s->constant_data;
@@ -207,8 +216,7 @@ eval_stored(void *ctx, const char *body, const char *entry,
    }
    if (!st) {
       if (!diag->msg[0])
-         snprintf(diag->msg, sizeof(diag->msg),
-                  "no store to the parameter of the kernel");
+         snprintf(diag->msg, sizeof(diag->msg), "no store to the parameter of the kernel");
       return false;
    }
 

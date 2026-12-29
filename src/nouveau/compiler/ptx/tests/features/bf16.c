@@ -13,110 +13,118 @@
 
 #include "features_test.h"
 
-/* The input and the bf16 the ISA gives for it. */
-struct bf16_case64 {
+/*
+ * The cases: one row for each, "form input expected" in hexadecimal.  The form is f64, f32 or s32 (the type converted to bf16); the
+ * rows of f64 are the traps of a double rounding.  A table of rows in one string is data: nothing repeats in the code.
+ */
+static const char bf16_cases[] =
+   "f64 3ff0000000000000 3f80\n"
+   "f64 c004000000000000 c020\n"
+   "f64 3ff0100000001000 3f81\n"
+   "f64 3ff00ffffffff000 3f80\n"
+   "f64 3ff02ffffffff000 3f81\n"
+   "f64 3ff0300000001000 3f82\n"
+   "f64 bff02ffffffff000 bf81\n"
+   "f64 7ff0000000000000 7f80\n"
+   "f64 fff0000000000000 ff80\n"
+   "f64 fff8000000000001 ffc0\n"
+   "f64 7e37e43c8800759c 7f80\n"
+   "f64 fe37e43c8800759c ff80\n"
+   "f64 47efffffe0000000 7f80\n"
+   "f64 37a0000000000000 0001\n"
+   "f64 3790000000000000 0000\n"
+   "f64 3780000000000000 0000\n"
+   "f64 3810000000000000 0080\n"
+   "f64 3808000000000000 0060\n"
+   "f64 0000000000000000 0000\n"
+   "f64 8000000000000000 8000\n"
+   "f64 00000000000007e8 0000\n"
+   "f64 3eaf2a7452e6b438 3579\n"
+   "f64 3e4a6a3a6513270e 3253\n"
+   "f64 403d23f0128b2f33 41e9\n"
+   "f64 4065d9dc1818e811 432f\n"
+   "f64 401e8e250ed90475 40f4\n"
+   "f64 3e60999536f675cc 3305\n"
+   "f64 3e56b0d56f03675a 32b6\n"
+   "f64 4041738f3d9c1724 420c\n"
+   "f64 4150f21d6cad4a26 4a88\n"
+   "f64 41d1fb1790c192cf 4e90\n"
+   "f64 3ff0100000000000 3f80\n"
+   "f64 4009300000000000 404a\n"
+   "f64 47efd00000000000 7f7e\n"
+   "f64 37a8000000000000 0002\n"
+   "f64 3810100000000000 0080\n"
+   "f64 7ff8000000000001 7fc0\n"
+   "f32 3f800000 3f80\n"
+   "f32 c0200000 c020\n"
+   "f32 7f61b1e6 7f62\n"
+   "f32 7f7fc99e 7f80\n"
+   "f32 000116c2 0001\n"
+   "f32 3f808000 3f80\n"
+   "f32 3f818000 3f82\n"
+   "f32 3f820000 3f82\n"
+   "f32 1f767c45 1f76\n"
+   "f32 4164d839 4165\n"
+   "f32 3d65c099 3d66\n"
+   "f32 5b48fbbc 5b49\n"
+   "f32 4b11ce37 4b12\n"
+   "f32 30411fde 3041\n"
+   "f32 71446bea 7144\n"
+   "f32 576d4330 576d\n"
+   "f32 3d69fe29 3d6a\n"
+   "f32 266b8c9e 266c\n"
+   "s32 00000000 0000\n"
+   "s32 00000001 3f80\n"
+   "s32 ffffffff bf80\n"
+   "s32 0000007f 42fe\n"
+   "s32 00000080 4300\n"
+   "s32 000000ff 437f\n"
+   "s32 00000101 4380\n"
+   "s32 7fffffff 4f00\n"
+   "s32 80000000 cf00\n"
+   "s32 01000001 4b80\n"
+   "s32 02000001 4c00\n"
+   "s32 01800001 4bc0\n"
+   "s32 fe7fffff cbc0\n"
+   "s32 00ffffff 4b80\n"
+   "s32 40ffffff 4e82\n"
+   "s32 0b529b4a 4d35\n"
+   "s32 1a9a80fd 4dd5\n"
+   "s32 56645fa9 4ead\n"
+   "s32 bbfd1d33 ce88\n"
+   "s32 f9f248b0 ccc2\n"
+   "s32 a68ecc45 ceb3\n"
+   "s32 22863a7f 4e0a\n"
+   "s32 05ef3430 4cbe\n";
+
+/* The rows of one form: its input and the bf16 it gives. */
+struct bf16_case {
    uint64_t in;
    uint16_t want;
 };
 
-struct bf16_case32 {
-   uint32_t in;
-   uint16_t want;
-};
+/* The cases of a form (a copy of the rows read from the table), and how many. */
+static unsigned
+cases_of(const char *form, struct bf16_case *out, unsigned max)
+{
+   const char *line = bf16_cases;
+   unsigned n = 0;
 
-/* The cases of f64 (the traps of a double rounding are among them). */
-/* CPD-OFF -- the rows of a table of cases are data, not repeated code */
-static const struct bf16_case64 f64_cases[] = {
-   { 0x3ff0000000000000ull, 0x3f80 },
-   { 0xc004000000000000ull, 0xc020 },
-   { 0x3ff0100000001000ull, 0x3f81 },
-   { 0x3ff00ffffffff000ull, 0x3f80 },
-   { 0x3ff02ffffffff000ull, 0x3f81 },
-   { 0x3ff0300000001000ull, 0x3f82 },
-   { 0xbff02ffffffff000ull, 0xbf81 },
-   { 0x7ff0000000000000ull, 0x7f80 },
-   { 0xfff0000000000000ull, 0xff80 },
-   { 0xfff8000000000001ull, 0xffc0 },
-   { 0x7e37e43c8800759cull, 0x7f80 },
-   { 0xfe37e43c8800759cull, 0xff80 },
-   { 0x47efffffe0000000ull, 0x7f80 },
-   { 0x37a0000000000000ull, 0x0001 },
-   { 0x3790000000000000ull, 0x0000 },
-   { 0x3780000000000000ull, 0x0000 },
-   { 0x3810000000000000ull, 0x0080 },
-   { 0x3808000000000000ull, 0x0060 },
-   { 0x0000000000000000ull, 0x0000 },
-   { 0x8000000000000000ull, 0x8000 },
-   { 0x00000000000007e8ull, 0x0000 },
-   { 0x3eaf2a7452e6b438ull, 0x3579 },
-   { 0x3e4a6a3a6513270eull, 0x3253 },
-   { 0x403d23f0128b2f33ull, 0x41e9 },
-   { 0x4065d9dc1818e811ull, 0x432f },
-   { 0x401e8e250ed90475ull, 0x40f4 },
-   { 0x3e60999536f675ccull, 0x3305 },
-   { 0x3e56b0d56f03675aull, 0x32b6 },
-   { 0x4041738f3d9c1724ull, 0x420c },
-   { 0x4150f21d6cad4a26ull, 0x4a88 },
-   { 0x41d1fb1790c192cfull, 0x4e90 },
-   { 0x3ff0100000000000ull, 0x3f80 },
-   { 0x4009300000000000ull, 0x404a },
-   { 0x47efd00000000000ull, 0x7f7e },
-   { 0x37a8000000000000ull, 0x0002 },
-   { 0x3810100000000000ull, 0x0080 },
-   { 0x7ff8000000000001ull, 0x7fc0 }, /* NaN */
-};
-/* CPD-ON */
+   while (*line && n < max) {
+      char kind[8];
+      unsigned long long in;
+      unsigned want, used = 0;
 
-/* CPD-OFF -- the rows of a table of cases are data, not repeated code */
-static const struct bf16_case32 f32_cases[] = {
-   { 0x3f800000u, 0x3f80 },
-   { 0xc0200000u, 0xc020 },
-   { 0x7f61b1e6u, 0x7f62 },
-   { 0x7f7fc99eu, 0x7f80 },
-   { 0x000116c2u, 0x0001 },
-   { 0x3f808000u, 0x3f80 },
-   { 0x3f818000u, 0x3f82 },
-   { 0x3f820000u, 0x3f82 },
-   { 0x1f767c45u, 0x1f76 },
-   { 0x4164d839u, 0x4165 },
-   { 0x3d65c099u, 0x3d66 },
-   { 0x5b48fbbcu, 0x5b49 },
-   { 0x4b11ce37u, 0x4b12 },
-   { 0x30411fdeu, 0x3041 },
-   { 0x71446beau, 0x7144 },
-   { 0x576d4330u, 0x576d },
-   { 0x3d69fe29u, 0x3d6a },
-   { 0x266b8c9eu, 0x266c },
-};
-/* CPD-ON */
+      if (sscanf(line, "%7s %llx %x%n", kind, &in, &want, &used) == 3 && !strcmp(kind, form))
+         out[n++] = (struct bf16_case){ in, (uint16_t)want };
+      line = strchr(line, '\n');
+      line = line ? line + 1 : "";
+      (void)used;
+   }
+   return n;
+}
 
-/* CPD-OFF -- the rows of a table of cases are data, not repeated code */
-static const struct bf16_case32 s32_cases[] = {
-   { 0x00000000u, 0x0000 },
-   { 0x00000001u, 0x3f80 },
-   { 0xffffffffu, 0xbf80 },
-   { 0x0000007fu, 0x42fe },
-   { 0x00000080u, 0x4300 },
-   { 0x000000ffu, 0x437f },
-   { 0x00000101u, 0x4380 },
-   { 0x7fffffffu, 0x4f00 },
-   { 0x80000000u, 0xcf00 },
-   { 0x01000001u, 0x4b80 },
-   { 0x02000001u, 0x4c00 },
-   { 0x01800001u, 0x4bc0 },
-   { 0xfe7fffffu, 0xcbc0 },
-   { 0x00ffffffu, 0x4b80 },
-   { 0x40ffffffu, 0x4e82 },
-   { 0x0b529b4au, 0x4d35 },
-   { 0x1a9a80fdu, 0x4dd5 },
-   { 0x56645fa9u, 0x4ead },
-   { 0xbbfd1d33u, 0xce88 },
-   { 0xf9f248b0u, 0xccc2 },
-   { 0xa68ecc45u, 0xceb3 },
-   { 0x22863a7fu, 0x4e0a },
-   { 0x05ef3430u, 0x4cbe },
-};
-/* CPD-ON */
+#define MAX_CASES 64
 
 /* One conversion: the declaration and the move of the source, the form. */
 static bool
@@ -142,38 +150,38 @@ bf16_case(const char *decl, const char *mov, uint64_t in, const char *form,
 static void
 test_bf16_from_f64(void)
 {
-   unsigned shown = 0, bad = 0, i;
+   struct bf16_case cases[MAX_CASES];
+   unsigned shown = 0, bad = 0, i, n = cases_of("f64", cases, MAX_CASES);
 
-   for (i = 0; i < ARRAY_SIZE(f64_cases); i++) {
-      if (!bf16_case(".b64", "b64", f64_cases[i].in, "cvt.rn.bf16.f64",
-                     f64_cases[i].want, &shown))
+   for (i = 0; i < n; i++) {
+      if (!bf16_case(".b64", "b64", cases[i].in, "cvt.rn.bf16.f64", cases[i].want, &shown))
          bad++;
    }
-   check(bad == 0, "cvt.rn.bf16.f64 rounds once, to nearest even",
-         "%u of %zu cases are wrong", bad, ARRAY_SIZE(f64_cases));
+   check(bad == 0 && n > 0, "cvt.rn.bf16.f64 rounds once, to nearest even",
+         "%u of %u cases are wrong", bad, n);
 }
 
 static void
 test_bf16_from_f32_and_ints(void)
 {
-   unsigned shown = 0, bad = 0, i;
+   struct bf16_case cases[MAX_CASES];
+   unsigned shown = 0, bad = 0, i, n = cases_of("f32", cases, MAX_CASES);
 
-   for (i = 0; i < ARRAY_SIZE(f32_cases); i++) {
-      if (!bf16_case(".b32", "b32", f32_cases[i].in, "cvt.rn.bf16.f32",
-                     f32_cases[i].want, &shown))
+   for (i = 0; i < n; i++) {
+      if (!bf16_case(".b32", "b32", cases[i].in, "cvt.rn.bf16.f32", cases[i].want, &shown))
          bad++;
    }
-   check(bad == 0, "cvt.rn.bf16.f32 rounds to nearest even",
-         "%u of %zu cases are wrong", bad, ARRAY_SIZE(f32_cases));
+   check(bad == 0 && n > 0, "cvt.rn.bf16.f32 rounds to nearest even",
+         "%u of %u cases are wrong", bad, n);
 
    bad = 0;
-   for (i = 0; i < ARRAY_SIZE(s32_cases); i++) {
-      if (!bf16_case(".b32", "b32", s32_cases[i].in, "cvt.rn.bf16.s32",
-                     s32_cases[i].want, &shown))
+   n = cases_of("s32", cases, MAX_CASES);
+   for (i = 0; i < n; i++) {
+      if (!bf16_case(".b32", "b32", cases[i].in, "cvt.rn.bf16.s32", cases[i].want, &shown))
          bad++;
    }
-   check(bad == 0, "cvt.rn.bf16.s32 rounds once, to nearest even",
-         "%u of %zu cases are wrong", bad, ARRAY_SIZE(s32_cases));
+   check(bad == 0 && n > 0, "cvt.rn.bf16.s32 rounds once, to nearest even",
+         "%u of %u cases are wrong", bad, n);
 }
 
 /* cvt.f32.bf16: the bits of the bf16 are the high half of the f32. */

@@ -432,9 +432,14 @@ ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
    if (ptx_nir_recursion_mark_left(shader, module, NULL))
       fold_constants(shader);
    if (ptx_nir_recursion_mark_left(shader, module, &left)) {
-      lower_fail(&ctx, left.line, "%s calls %s here, and a function calls itself deeper than %u levels and the arguments of "
-                                   "the calls do not end it (the depth is not decided by constants): recursion on the input "
-                                   "is not supported", left.caller, left.callee, PTX_NIR_RECURSION_INSTANCES);
+      if (left.unconditional)
+         lower_fail(&ctx, left.line, "%s calls %s here, and the recursion goes deeper than the %u copies of a function that this "
+                                      "compiler builds (the limit is %u): no value that the program computes at run time ends it "
+                                      "sooner", left.caller, left.callee, PTX_NIR_RECURSION_INSTANCES, PTX_NIR_RECURSION_INSTANCES);
+      else
+         lower_fail(&ctx, left.line, "%s calls %s here, and a function calls itself deeper than %u levels and the arguments of "
+                                      "the calls do not end it (the depth is not decided by constants): recursion on the input "
+                                      "is not supported", left.caller, left.callee, PTX_NIR_RECURSION_INSTANCES);
       goto fail;
    }
 

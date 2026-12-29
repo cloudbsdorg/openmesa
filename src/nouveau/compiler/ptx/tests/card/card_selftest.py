@@ -30,6 +30,7 @@ import types
 
 # Started as a file (the test of meson does), the directory of the script is first on the path: the card modules import.
 import card_compare
+import card_f8
 import card_fmt
 import card_fref as fr
 import card_gen
@@ -143,6 +144,17 @@ def reference_problems(ref):
     return wrong
 
 
+def test_f8_references(rng):
+    e5m2 = [k for k in (rng.getrandbits(32) for _ in range(4000)) if (k >> 23 & 255) < 255 and abs(card_fmt.host_float(k)) < 57344]
+    wrong = [k for k in e5m2 if card_f8.encode(k, "e5m2") !=
+             card_fmt.encode(card_fmt.decode(k, card_fmt.F32), (5, 2), k == 0x80000000)]
+    check(not wrong, "the rounding to e5m2 (the nearest code) is that of the rounding of card_fmt in the range", str(wrong[:3]))
+    check(card_f8.encode(0x7f800000, "e5m2") == 0x7b and card_f8.encode(0xff800000, "e4m3") == 0xfe and
+          card_f8.encode(0x7fc00000, "e2m1") == 0x7 and card_f8.encode(0x7fc00000, "e4m3") == 0x7f and
+          card_f8.encode(0x43e80000, "e4m3") == 0x7e and card_f8.encode(0x3f000000, "e2m1") == 0x1,
+          "the satfinite rules: infinity and NaN, MAX_NORM 448, the subnormal 0.5 of e2m1")
+
+
 def test_references():
     rng = random.Random(7)
     bad_ops = []
@@ -161,6 +173,7 @@ def test_references():
     wrong = [k for k in half if struct.pack("<e", card_fmt.host_float(k)) !=
              struct.pack("<H", card_fmt.encode(card_fmt.decode(k, card_fmt.F32), card_fmt.F16, k == 0x80000000))]
     check(not wrong, "the rounding to f16 is that of the struct module", str(wrong[:3]))
+    test_f8_references(rng)
     problems = reference_problems(fr)
     check(not problems, "fma, min, max, rcp, ex2, lg2, the conversions and sqrt agree with the host and with the rules of the "
           "ISA for zeros, infinities and NaN", "; ".join(problems[:4]))
@@ -183,7 +196,7 @@ FSIZE_LIMIT = 64
 # The programs there must be, written here and not taken from the generator: one less than this list is a program never tried.
 EXPECTED_PROGRAMS = (
     "int_arith int_hilo int_bits int_div int_wide int_select int_perm unit_error f32_arith f32_ftz f32_roots f32_approx "
-    "f32_cvt f32_packed f32x2 minmax3 f32_setp atomics shared_reverse shared_reduce warp_shuffle local_memory "
+    "f32_cvt f32_packed f8_pack f4_pack f8_unpack f4_unpack f32x2 minmax3 f32_setp atomics shared_reverse shared_reduce warp_shuffle local_memory "
     "const_tables cp_async calls loops recursion param_width recursion_shared recursion_frames").split()
 
 
@@ -349,7 +362,7 @@ def test_target(tmp, names):
     r = subprocess.run([runner, "--libcuda", standin, sm80], capture_output=True, text=True, timeout=600)
     rc = subprocess.run([sys.executable, os.path.join(HERE, "card_compare.py"), sm80], capture_output=True, text=True)
     skipped = [ln[len("NOT FOR TARGET"):].split()[0] for ln in rc.stdout.splitlines() if ln.startswith("NOT FOR TARGET")]
-    check(sorted(skipped) == ["f32x2", "minmax3"] and r.stdout.count("skipped") == 2 and "NOT RUN" in rc.stdout,
+    check(sorted(skipped) == ["f32x2", "f4_pack", "f4_unpack", "f8_pack", "f8_unpack", "minmax3"] and r.stdout.count("skipped") == 6 and "NOT RUN" in rc.stdout,
           "the programs that need more than the chosen target are listed as not for this target, apart from NOT RUN", str(skipped))
 
 

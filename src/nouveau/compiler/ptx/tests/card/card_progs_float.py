@@ -5,9 +5,10 @@ approximations (against the bound of the manual) and the roots and quotients (ag
 import math
 from fractions import Fraction
 
+import card_f8 as f8
 import card_fref as fr
 from card_fmt import F16, BF16, F32, decode, encode, flush, to_f32
-from card_prog import Program, float_rows, SPECIAL_F32
+from card_prog import BLOCK, Program, float_rows, SPECIAL_F32
 
 
 def op(ptx, ref, cmp="bits"):
@@ -93,6 +94,78 @@ def f32_packed():
     return fprog("f32_packed", 2, [
         op("cvt.rn.f16x2.f32 %r8, %f1, %f2;\n\tmov.b32 {d}, %r8;", pack(F16), "half2"),
         op("cvt.rn.bf16x2.f32 %r9, %f1, %f2;\n\tmov.b32 {d}, %r9;", pack(BF16), "half2:bf16")])
+
+
+def fr_bits(q):
+    """The f32 pattern of an exact value of the formats (they are all exact in f32)."""
+    return to_f32(Fraction(q), negzero=False)
+
+
+def f8_programs(name, formats, needs_sm, suffix, note):
+    """cvt.rn.satfinite of two f32 to the bytes (e4m3x2, e5m2x2) or the nibbles (e2m1x2) of a register."""
+    body = "\tmov.b32 %f1, %a0;\n\tmov.b32 %f2, %a1;\n"
+    for k, fm in enumerate(formats):
+        body += ("\tcvt.rn.satfinite.%sx2.f32 %%h%d, %%f1, %%f2;\n\tcvt.u32.u16 %%o%d, %%h%d;\n" % (fm, k + 1, k, k + 1))
+    def rows(rng, n):
+        """the specials against the specials, then the codes of the formats with their midpoints, then values of the range"""
+        out = float_rows(2)(rng, 1600)
+        grid = [fr_bits(f8.value(c, fm) * s) for fm in formats for c in range(f8.FORMATS[fm][2] + 2)
+                for s in (1, -1)] + [fr_bits((f8.value(c, fm) + f8.value(c + 1, fm)) / 2 * s) for fm in formats
+                                     for c in range(f8.FORMATS[fm][2]) for s in (1, -1)]
+        grid += [x + d for x in list(grid) for d in (1, -1) if x + d >= 0]
+        out += [[grid[rng.randrange(len(grid))], grid[rng.randrange(len(grid))]] for _ in range(1000)]
+        while len(out) < n:
+            out.append([rng.getrandbits(1) << 31 | rng.randrange(105, 146) << 23 | rng.getrandbits(23) for _ in range(2)])
+        return out[:n]
+    return Program(name, body, 2, len(formats), rows,
+                   lambda r: [f8.pack(r[0], r[1], fm) for fm in formats], ["f8x2:" + fm for fm in formats],
+                   n=4 * BLOCK * 8, needs_sm=needs_sm, target_suffix=suffix, note=note)
+
+
+def f8_pack():
+    return f8_programs("f8_pack", ["e4m3", "e5m2"], 89, "",
+                       "the first source goes to the upper byte; satfinite: MAX_NORM above the range, a NaN stays a NaN")
+
+
+def f4_pack():
+    return f8_programs("f4_pack", ["e2m1"], 100, "a",
+                       "the first source goes to the upper nibble; a NaN and an overflow give MAX_NORM (6.0)")
+
+
+def f8_unpack_programs(name, formats, needs_sm, suffix, src_bits, note):
+    """cvt.rn.f16x2 from the two bytes (e4m3x2, e5m2x2) or nibbles (e2m1x2) of a register: every code in both lanes."""
+    body = "\tmov.b32 %r8, %a0;\n\tcvt.u16.u32 %h1, %r8;\n\tcvt.u8.u32 %hb1, %r8;\n"
+    for k, fm in enumerate(formats):
+        body += "\tcvt.rn.f16x2.%sx2 %%o%d, %s;\n" % (fm, k, "%hb1" if src_bits == 8 else "%h1")
+
+    def lanes(code, fm):
+        ebits, mbits, _, lane = f8.FORMATS[fm]
+        return [fr_half(code >> lane & (1 << lane) - 1, fm), fr_half(code & (1 << lane) - 1, fm)]
+
+    def ref(r):
+        return [lanes(r[0] & (1 << src_bits) - 1, fm)[0] << 16 | lanes(r[0] & (1 << src_bits) - 1, fm)[1] for fm in formats]
+    return Program(name, body, 1, len(formats), lambda rng, n: [[v & ((1 << src_bits) - 1) | rng.getrandbits(32 - src_bits) << src_bits]
+                                                                  for v in range(n)],
+                   ref, ["half2"] * len(formats), n=1 << src_bits if src_bits == 16 else 2 * BLOCK, needs_sm=needs_sm,
+                   target_suffix=suffix, note=note)
+
+
+def fr_half(lane, fm):
+    """The f16 pattern of a lane of a format: the value is exact in f16, and the NaN of e4m3 and e5m2 stays a NaN."""
+    ebits, mbits, _, _ = f8.FORMATS[fm]
+    sign = lane >> (ebits + mbits) & 1
+    code = lane & ((1 << (ebits + mbits)) - 1)
+    if f8.is_nan_code(code, fm):
+        return 0x7fff
+    return encode(f8.value(code, fm) * (-1 if sign else 1), F16, negzero=bool(sign))
+
+
+def f8_unpack():
+    return f8_unpack_programs("f8_unpack", ["e4m3", "e5m2"], 89, "", 16, "every 16-bit pattern: both bytes, upper byte to the upper half")
+
+
+def f4_unpack():
+    return f8_unpack_programs("f4_unpack", ["e2m1"], 100, "a", 8, "every byte: both nibbles, upper nibble to the upper half")
 
 
 def f32x2():
@@ -200,4 +273,4 @@ def to_f32_float(x):
     return to_f32(Fraction(x))
 
 
-PROGRAMS = [unit_error, f32_arith, f32_ftz, f32_roots, f32_approx, f32_cvt, f32_packed, f32x2, minmax3, f32_setp]
+PROGRAMS = [unit_error, f32_arith, f32_ftz, f32_roots, f32_approx, f32_cvt, f32_packed, f8_pack, f4_pack, f8_unpack, f4_unpack, f32x2, minmax3, f32_setp]

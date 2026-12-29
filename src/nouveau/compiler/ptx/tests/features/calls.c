@@ -174,12 +174,12 @@ test_call_errors(void)
    refused("a call of itself with no end is refused",
            ".func f()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
            ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", "k",
-           "the depth is not decided by constants");
+           "deeper than the 3 copies of a function that this compiler builds");
    refused("mutual recursion with no end is refused",
            ".func f()\n{\n\tcall.uni g, ();\n\tret;\n}\n"
            ".func g()\n{\n\tcall.uni f, ();\n\tret;\n}\n"
            ".visible .entry k()\n{\n\tcall.uni f, ();\n\tret;\n}\n", "k",
-           "the depth is not decided by constants");
+           "deeper than the 3 copies of a function that this compiler builds");
    {
       void *ctx = ralloc_context(NULL);
       struct ptx_diag diag;
@@ -190,7 +190,7 @@ test_call_errors(void)
       nir_shader *whole = m ? ptx_to_nir(ctx, m, &diag) : NULL;
 
       /* built whole, the copies and the marks are made; the refusal is that of the lowering, which folds the constants */
-      check(m && whole && !ptx_nir_lower(whole, m, &diag) && strstr(diag.msg, "the depth is not decided by constants"),
+      check(m && whole && !ptx_nir_lower(whole, m, &diag) && strstr(diag.msg, "deeper than the 3 copies of a function that this compiler builds"),
             "recursion with no end in a module built whole is refused when it is lowered", "%s", diag.msg);
       ralloc_free(ctx);
    }

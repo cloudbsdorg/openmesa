@@ -15,17 +15,30 @@
 
 #define SCRATCH_MODEL_BYTES 4096
 #define BITS_PER_BYTE 8
+#define MODEL_MAX_BITS 64
 
 struct scratch_bytes {
    uint8_t value[SCRATCH_MODEL_BYTES];
    bool written[SCRATCH_MODEL_BYTES];
 };
 
+/* The model holds one scalar of at most 64 bits in an access: a vector or a wider value is no value the evaluator has. */
+static bool
+model_can_hold(const nir_def *def)
+{
+   return def->num_components == 1 && def->bit_size <= MODEL_MAX_BITS;
+}
+
 static void
 put(struct ev *e, struct scratch_bytes *m, const nir_intrinsic_instr *st)
 {
    uint64_t off = ev_def(e, st->src[1].ssa), v = ev_def(e, st->src[0].ssa);
    unsigned n = st->src[0].ssa->bit_size / BITS_PER_BYTE;
+
+   if (!model_can_hold(st->src[0].ssa)) {
+      e->bad = true;
+      return;
+   }
 
    if (off > SCRATCH_MODEL_BYTES || n > SCRATCH_MODEL_BYTES - off) {
       e->bad = true;
@@ -53,6 +66,11 @@ ev_scratch_load(struct ev *e, const nir_intrinsic_instr *load)
          if (!reached && i && i->intrinsic == nir_intrinsic_store_scratch)
             put(e, m, i);
       }
+   }
+   if (!model_can_hold(&load->def)) {
+      e->bad = true;
+      free(m);
+      return 0;
    }
    off = ev_def(e, load->src[0].ssa);
    if (off > SCRATCH_MODEL_BYTES || n > SCRATCH_MODEL_BYTES - off)

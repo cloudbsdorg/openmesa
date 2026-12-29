@@ -64,6 +64,7 @@ static void (*const groups_b[])(void) = {
    run_cvt_pack,
    run_cpasync,
    run_gates,
+   run_cvt_f8,
    run_recursion,
    run_recursion_safety,
    run_recursion_gen,

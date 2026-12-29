@@ -84,7 +84,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/minmax3.c` | min and max of three f32 values (sm_100) |
 | `middle/f32x2.c` | add, sub, mul and fma of two f32 in a 64-bit register (sm_100), and the arithmetic forms that have a builder of their own |
 | `middle/cvtpack.c` | cvt.rn.f16x2.f32 and cvt.rn.bf16x2.f32: two f32 into the halves of a register |
-| `middle/recursion.c` | a function that calls itself (directly or through others), built as three copies of it, one inside the other, each with the .param objects of its own as a call frame has (the layout of every function of a recursion is made once for each copy, callgraph.c): a call that would be a fourth is a mark (a nanosleep of a 64-bit time, which no instruction of the ISA has, then a trap) that must be dead once the constants are folded, or the kernel is refused with the function, the call and its line; refused by name too: a function of a recursion with an object of memory of its own, or one that uses the address of a parameter or of an object of a call |
+| `middle/cvtf8.c` | cvt.rn.satfinite.e4m3x2.f32, .e5m2x2.f32 and .e2m1x2.f32: two f32 rounded to nearest even on the grid of the format, with integers on the bits (no float instruction in the final code), saturated to MAX_NORM; a NaN is a NaN of the format (e2m1: MAX_NORM) |
+| `middle/recursion.c` | a function that calls itself (directly or through others), built as three copies of it, one inside the other, each with the .param objects of its own as a call frame has (the layout of every function of a recursion is made once for each copy, callgraph.c): a call that would be a fourth (three copies of a function is the limit) is a mark (a nanosleep of a 64-bit time, which no instruction of the ISA has, then a trap) that must be dead once the constants are folded, or the kernel is refused with the function, the call and its line (a recursion that the constants decide to go deeper than three copies has a message of its own, with the limit); refused by name too: a function of a recursion with an object of memory of its own, or one that uses the address of a parameter or of an object of a call |
 | `middle/cpasync.c` | cp.async (sm_80; .cg and .ca differ only in the cache, a hint that changes no value) of 4, 8 and 16 bytes from global to shared with src-size and ignore-src: built finished at the instruction, so commit_group, wait_group and wait_all build to nothing; the bulk, mbarrier and cache-hint forms are refused by name |
 | `middle/constcarry.c` | the kind of the result of the instructions the carry list of `constslot.c` does not name: mad.lo of a plain index and stride plus an address, the width change of a shared address by an integer cvt, and the rest (MIXED with an address of constant data) |
 | `middle/cvt.c` | cvt: the conversions, the integer roundings, the extension of a narrow result |
@@ -130,6 +131,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/features/scratch_model.c` | the local memory of a straight-line kernel for the evaluator: a load reads the bytes the stores before it wrote, and a byte nobody wrote makes the value uncomputable |
 | `tests/features/recursion_safety.c` | what a recursion does with its objects and what is refused: an object read after the call, a store after the result, the address of an object, a cycle where one function is unsafe, the mark that no program has, the function and line of the refusal |
 | `tests/features/recursion_gen.c` | random recursive functions (objects of a call, loads and stores, whole and as halves, results stored at any place, calls) against an interpreter of the same program with a frame for every call: 2400 runs, none may differ; a copy that shares an object finds itself in it |
+| `tests/features/cvt_f8.c` | cvt to e4m3x2, e5m2x2 and e2m1x2: every code, every midpoint and the floats at each side of it, the specials and random patterns against a reference that decodes the format from its definition and takes the nearest code (the even one at a tie); three planted faults of the reference must be found; the refusals by name |
 | `tests/features/cpasync.c` | cp.async: the mask of src-size against a byte-by-byte host reference, the loads and stores of each form (a load that src-size may stop runs under a condition), the refusals |
 | `tests/features/gates.c` | the checks in front of a form: the target of f32x2 and of min and max of three inputs (sm_100), the modifiers cvta refuses |
 | `tests/features/sqrtrn.c` | sqrt.rn.f32 against the host root for every class of input, the hard cases near the midpoints, and the approximation of the unit off by up to its documented error either way |
@@ -140,6 +142,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
 | `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
 | `tests/nvptx_ftz_test.py` | the machine code of f32 instructions without `.ftz` carries no FTZ and no DNZ bit (NAK_DEBUG=print) |
+| `tests/nvptx_cvtf8_test.py` | the machine code of the cvt to the 8-bit and 4-bit float formats is integer instructions only (NAK_DEBUG=print), and the detector is tested |
 | `tests/nvptx_device_test.py` | the test of the instructions the device has no encoding for (trap on every SM below 7.0) |
 | `tests/ptx_live_test.c` | the test of the liveness of the registers (`middle/live.c`): hand-computed sets, the bound of the rounds, the dead registers for the fuzz |
 | `tests/ptx_slot_oracle_test.c` | the oracle of the frame memory: the enumeration of the programs and the main; the operations of a program are in `tests/ptx_slot_ops.c`, the byte model and the comparison with the analysis in `tests/ptx_slot_model.c`, what they share in `tests/ptx_slot_oracle.h` |
@@ -621,8 +624,16 @@ SM it needs, and the dry run reports the form.
   call live in local memory; the parameters of the function are those
   objects.  A function nothing calls takes no room, and the shared and local
   objects of a called function sit beside the kernel's.  A recursion
-  whose depth the constants decide is built as copies of the function, each with objects of its own;
+  whose depth the constants decide is built as copies of the function, each with objects of its own, three copies at most (a
+  deeper one is refused with the limit);
   any other is refused, with the names (`middle/recursion.c`).
+- `cvt.rn.satfinite.e4m3x2.f32`, `.e5m2x2.f32` (sm_89) and `.e2m1x2.f32` (an architecture-specific or
+  family-specific target of sm_100 or higher: sm_100a, sm_120a, sm_100f ...) `d, a, b` (middle/cvtf8.c, PTX ISA
+  9.7.10.24): `a` goes to the upper byte (nibble for e2m1x2) of `d`, `b` to the lower one; each is rounded to
+  nearest even on the grid of the format, a magnitude above MAX_NORM (448, 57344, 6.0) gives MAX_NORM with the sign
+  of the input (the infinities too), a NaN gives a NaN of the format (e2m1x2: +MAX_NORM), the sign of a zero is kept.
+  The rounding `.rn` and `.satfinite` are mandatory, as the ISA says; `.relu`, `.rz`, `.pzo`, `.scaled`, a source
+  of `.f16x2` or `.bf16x2`, and the other 8-bit, 6-bit and 4-bit formats are refused by name.
 - `griddepcontrol.launch_dependents` and `griddepcontrol.wait` (sm_90) build to
   nothing: the first is a hint without a guarantee, and the second has nothing
   to wait for while the launch does not overlap grids (the contract is in
@@ -847,7 +858,7 @@ the reading of the files and the parsing of a file: that is
 ## The card programs
 
 Nothing this compiler makes has run on a card until `tests/card/` runs.  It holds small PTX kernels, one for each
-family of instructions the compiler builds (integer, float with and without `.ftz`, conversions, `f32x2`, min and
+family of instructions the compiler builds (integer, float with and without `.ftz`, conversions, the packs to the 8-bit and 4-bit float formats, `f32x2`, min and
 max of three, `ex2`, `lg2`, `sqrt`, `rcp`, `div`, atomics, barriers and shared memory, shuffles and votes, local
 and constant memory, tables of addresses, `selp`, `cp.async`, calls, loops, recursion), each reading its inputs from a buffer and
 writing its results to another, with the inputs and the expected results made on the host (`card_fmt.py` and

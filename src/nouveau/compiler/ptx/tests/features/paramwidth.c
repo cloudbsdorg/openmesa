@@ -131,6 +131,23 @@ test_scratch_model_bounds(void)
    ralloc_free(b.shader);
 }
 
+/* An access wider than 64 bits (a vector of four words) is not computed either: the model keeps scalars of at most 64 bits. */
+static void
+test_scratch_model_wide(void)
+{
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, NULL, "scratch wide");
+   nir_def *at_zero = nir_imm_int(&b, 0);
+   struct ev e = { 0 };
+
+   nir_store_scratch(&b, nir_imm_ivec4(&b, 1, 2, 3, 4), at_zero, .align_mul = 4, .write_mask = 0xf);
+   nir_def *loaded = nir_load_scratch(&b, 4, 32, at_zero, .align_mul = 4);
+
+   e.shader = b.shader;
+   ev_scratch_load(&e, nir_instr_as_intrinsic(nir_def_instr(loaded)));
+   check(e.bad, "a scratch access of 128 bits is not computed", "");
+   ralloc_free(b.shader);
+}
+
 void
 run_paramwidth(void)
 {
@@ -138,4 +155,5 @@ run_paramwidth(void)
    test_param_widths_through_calls();
    test_param_sibling_scopes();
    test_scratch_model_bounds();
+   test_scratch_model_wide();
 }
