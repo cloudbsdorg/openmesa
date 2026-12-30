@@ -77,6 +77,7 @@ files_mesa_util = files(
   'os_file.c',
   'os_file_notify.c',
   'os_memory_fd.c',
+  'os_available_memory.c',
   'os_misc.c',
   'os_misc.h',
   'os_socket.c',

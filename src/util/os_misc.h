@@ -34,6 +34,8 @@
 #ifndef _OS_MISC_H_
 #define _OS_MISC_H_
 
+#include "detect_os.h"
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -211,6 +213,25 @@ os_get_gpu_heap_size(float percent, float *percent_out)
  */
 bool
 os_get_available_system_memory(uint64_t *size);
+
+/*
+ * The figure of the available memory of FreeBSD from the values of the
+ * system, read through a getter (os_available_memory.c): the getter gives the
+ * value of a name and returns 0, or non-zero when the system has no such
+ * value.  The seam of the test; the value OS_MEM_NO_LIMIT of a limit is no
+ * limit.
+ */
+#define OS_MEM_NO_LIMIT UINT64_MAX
+
+typedef int (*os_memory_getter)(const char *name, uint64_t *value, void *data);
+
+bool
+os_available_memory_from(os_memory_getter get, void *data, uint64_t *size);
+
+#if DETECT_OS_FREEBSD
+bool
+os_freebsd_available_memory(uint64_t *size);
+#endif
 
 /*
  * Size of a page
