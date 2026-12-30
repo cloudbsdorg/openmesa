@@ -1466,5 +1466,31 @@ for name in corpus:
                       "SM %d: %s of %s is in the final code" % (sm, what, name),
                       "no line of the final code matches %s (%d lines)" % (dst, len(lines)))
 
+# The environment of the user does not change what is compiled: PTX_FDIV64_PATH once chose the short path of the f64 division alone,
+# which is wrong outside its window.  The answer is the same bytes with the variable unset, short and long.
+F64_ENV_PTX = (".version 8.0\n.target sm_86\n.address_size 64\n.visible .entry k(.param .u64 p)\n{\n"
+               "\t.reg .b64 %rd<2>;\n\t.reg .f64 %d<4>;\n\tld.param.u64 %rd1, [p];\n"
+               "\tld.global.f64 %d1, [%rd1];\n\tld.global.f64 %d2, [%rd1+8];\n"
+               "\tdiv.rn.f64 %d3, %d1, %d2;\n\tsqrt.rn.f64 %d3, %d3;\n\trcp.rz.f64 %d3, %d3;\n"
+               "\tst.global.f64 [%rd1], %d3;\n\tret;\n}\n")
+
+
+def answer_with_env(value):
+    env = dict(os.environ)
+    env.pop("PTX_FDIV64_PATH", None)
+    if value is not None:
+        env["PTX_FDIV64_PATH"] = value
+    p = subprocess.run([helper, "--sm", "86"], input=F64_ENV_PTX.encode(), capture_output=True, env=env)
+    return p.returncode, p.stdout
+
+
+rc_unset, out_unset = answer_with_env(None)
+check(rc_unset == 0 and len(out_unset) > 0, "f64 div, sqrt and rcp build without the variable", "rc=%d" % rc_unset)
+for value in ("short", "long", "nonsense"):
+    rc_v, out_v = answer_with_env(value)
+    check(rc_v == 0 and out_v == out_unset,
+          "PTX_FDIV64_PATH=%s in the environment gives the same code as no variable" % value,
+          "rc=%d, %d bytes against %d" % (rc_v, len(out_v), len(out_unset)))
+
 print("%d checks passed, %d failed" % (ok, bad))
 sys.exit(0 if bad == 0 else 1)

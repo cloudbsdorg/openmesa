@@ -24,7 +24,6 @@
  * The branch on the window is made by the callers (div64.c, rcp64.c, sqrt64.c), which keep the long sequences behind it.
  */
 
-#include <stdlib.h>
 #include <string.h>
 
 #include "ptx_nir.h"
@@ -49,16 +48,22 @@
 #define FAST_LO_FIELD (F64_BIAS - FAST_HALF_RANGE)
 #define FAST_SPAN (2 * FAST_HALF_RANGE + 1)
 
+/*
+ * Both paths, unless a test program forces one: nothing in the environment changes what is built.  The choice belongs to the thread that
+ * sets it, which is the thread that compiles, so that a compilation in another thread is not changed by it.
+ */
+static _Thread_local enum ptx_f64_path forced_path = PTX_F64_PATH_BOTH;
+
+void
+ptx_nir_test_force_f64_path(enum ptx_f64_path path)
+{
+   forced_path = path;
+}
+
 enum ptx_f64_path
 ptx_nir_f64_path(void)
 {
-   const char *v = getenv("PTX_FDIV64_PATH");
-
-   if (v && !strcmp(v, "short"))
-      return PTX_F64_PATH_SHORT;
-   if (v && !strcmp(v, "long"))
-      return PTX_F64_PATH_LONG;
-   return PTX_F64_PATH_BOTH;
+   return forced_path;
 }
 
 nir_def *

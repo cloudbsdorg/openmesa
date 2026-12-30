@@ -203,8 +203,9 @@ enum ptx_round {
  * The two paths of div, rcp and sqrt of f64 (middle/fast64.c).  An operand whose exponent lies well inside the range of the normal
  * numbers (ptx_nir_f64_window: 2^-480 to 2^480) and whose result then lies inside it too needs no scaling of denormals, no special case
  * and no correctly rounded reciprocal: the short path.  Every other operand takes the long path, behind a branch on the exponent, so
- * that only the lanes that need it run it.  Both give the same bits.  PTX_FDIV64_PATH=short or long (a test and measurement seam, read
- * when the NIR is built) builds one path alone; a value that is not in the window is then wrong on the short path.
+ * that only the lanes that need it run it.  Both give the same bits.  The compiler always builds both; nothing in the
+ * environment changes that.  A test or measurement program can build one path alone with ptx_nir_test_force_f64_path (a value that is not in
+ * the window is wrong on the short path alone), and puts the choice back to both paths after it.
  */
 /* The half range of the window: the exponents of 2^-N to 2^N (the test reads this line to put its cases on the edges). */
 #define PTX_F64_WINDOW_HALF_RANGE 480
@@ -217,6 +218,10 @@ enum ptx_f64_path {
 
 enum ptx_f64_path
 ptx_nir_f64_path(void);
+
+/* The seam of the test programs: build one path alone, or both (PTX_F64_PATH_BOTH, the default).  Not used by the compiler itself. */
+void
+ptx_nir_test_force_f64_path(enum ptx_f64_path path);
 
 /* The two arms of a branch on the window (middle/fast64.c): straight-line code that builds the result of one path. */
 typedef nir_def *(*ptx_f64_arm)(nir_builder *b, const void *args);

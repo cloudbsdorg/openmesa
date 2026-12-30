@@ -398,7 +398,7 @@ run_baseline(const char *path)
 
 /* The instructions of the front end: the form is checked, the kernel built and evaluated for one case. */
 static void
-run_kernels(void)
+run_kernels(const char *how)
 {
    static const struct {
       const char *insn, *reg_decl;
@@ -432,7 +432,28 @@ run_kernels(void)
                           (unsigned long long)rows[i].d);
       ralloc_free(body);
    }
-   check(bad == 0, "div, rcp and sqrt of f64 in the four roundings are built by the instructions", "%u are wrong", bad);
+   check(bad == 0, "div, rcp and sqrt of f64 in the four roundings are built by the instructions", "%s: %u are wrong", how, bad);
+}
+
+/*
+ * The compiler builds both paths whatever the environment says: a variable of the user must not change what is compiled (it once chose
+ * the short path alone, which is wrong outside its window).  The choice of one path for a measurement is an argument of the test
+ * programs, set here with ptx_nir_test_force_f64_path.
+ */
+static void
+run_path_choice(void)
+{
+   setenv("PTX_FDIV64_PATH", "short", 1);
+   check(ptx_nir_f64_path() == PTX_F64_PATH_BOTH, "PTX_FDIV64_PATH=short in the environment does not choose a path", "");
+   run_kernels("PTX_FDIV64_PATH=short in the environment");
+   setenv("PTX_FDIV64_PATH", "long", 1);
+   check(ptx_nir_f64_path() == PTX_F64_PATH_BOTH, "PTX_FDIV64_PATH=long in the environment does not choose a path", "");
+   unsetenv("PTX_FDIV64_PATH");
+   ptx_nir_test_force_f64_path(PTX_F64_PATH_LONG);
+   check(ptx_nir_f64_path() == PTX_F64_PATH_LONG, "a test program can force the long path", "");
+   run_kernels("the long path forced");
+   ptx_nir_test_force_f64_path(PTX_F64_PATH_BOTH);
+   check(ptx_nir_f64_path() == PTX_F64_PATH_BOTH, "the choice goes back to both paths", "");
 }
 
 static void
@@ -452,7 +473,8 @@ run_div64(void)
 {
    const char *file = getenv("PTX_FDIV64_CASES");
 
-   run_kernels();
+   run_kernels("both paths");
+   run_path_choice();
    run_refusals();
    if (file && *file && getenv("PTX_FDIV64_BASELINE")) {
       run_baseline(file);
