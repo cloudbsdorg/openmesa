@@ -12,6 +12,9 @@
 .Op Fl Fl json
 .Op Fl Fl dry
 .Nm
+.Fl Fl version
+.Op Fl Fl json
+.Nm
 .Fl Fl help
 .Sh DESCRIPTION
 .Nm
@@ -66,6 +69,39 @@ With
 the calls that neither the module nor the libdevice defines are reported as
 warnings on standard error, and the exit status stays 0: the report is the
 answer.
+.It Fl Fl version
+Print the source that this compiler was built from, and exit; no PTX is read and
+.Fl Fl sm
+is not needed.
+The answer is the openmesa commit (40 hexadecimal digits) and whether the tree had changes that were not recorded in it
+when it was built (a changed, a staged or an untracked file), and where the commit comes from:
+.Bd -literal -offset indent
+nvptx-compile\en
+commit: <40 hexadecimal digits | unknown>\en
+modified: <yes | no | unknown>\en
+source: <git | option | unknown>\en
+.Ed
+.Pp
+The answer is made at every build.
+A tree that is a git tree gives its own commit (source
+.Dq git ) .
+A tree without git, as an unpacked archive, takes the commit from the build option
+.Ar nvptx-commit
+(40 hexadecimal digits; source
+.Dq option )
+and does not know whether it was modified.
+With neither the answer is
+.Dq unknown
+throughout: nothing is guessed.
+A tree unpacked inside another repository does not take the commit of that repository.
+With
+.Fl Fl json
+the answer is one JSON object (schema version 1,
+.Pa nvptx-compile.version.schema.json ) :
+.Bd -literal -offset indent
+{"schema_version": 1, "commit": "<sha>" | null,
+ "modified": true | false | null, "source": "git" | "option" | "unknown"}
+.Ed
 .It Fl Fl help
 Print the usage and exit.
 .El

@@ -14,6 +14,7 @@
 #include "report.h"
 #include "targets.h"
 #include "ptx_nir.h"
+#include "ptx_build_info.h"
 #include "chips/ptx_chips.h"
 
 #include "compiler/glsl_types.h"
@@ -42,12 +43,36 @@ _Static_assert(NVPTX_NAME_MAX == PTX_MODDATA_NAME_MAX, "one name limit");
 const struct nak_constant_offset_info nak_const_offsets_base = { 0 };
 const struct nak_constant_offset_info nak_const_offsets_turing_graphics = { 0 };
 
+/* The schema version of the JSON that --version --json writes (nvptx-compile.version.schema.json). */
+#define VERSION_JSON_SCHEMA_VERSION 1
+
+/*
+ * The source this compiler was built from (build_info.py, made at every build): the openmesa revision, and whether the tree had changes
+ * that were not recorded in it.  "unknown" is said when it is not known, never guessed.
+ */
+static void
+print_version(bool json)
+{
+   bool known = strcmp(PTX_BUILD_COMMIT, "unknown") != 0;
+   const char *modified = PTX_BUILD_MODIFIED;
+
+   if (!json) {
+      printf("nvptx-compile\ncommit: %s\nmodified: %s\nsource: %s\n", PTX_BUILD_COMMIT, modified, PTX_BUILD_SOURCE);
+      return;
+   }
+   /* the commit is null when it is not known, and modified is a boolean when it is known and null when it is not */
+   printf("{\"schema_version\": %d, \"commit\": %s%s%s, \"modified\": %s, \"source\": \"%s\"}\n", VERSION_JSON_SCHEMA_VERSION,
+          known ? "\"" : "null", known ? PTX_BUILD_COMMIT : "", known ? "\"" : "",
+          !strcmp(modified, "yes") ? "true" : !strcmp(modified, "no") ? "false" : "null", PTX_BUILD_SOURCE);
+}
+
 static void
 usage(FILE *f)
 {
    fprintf(f,
            "usage: nvptx-compile --sm <major*10+minor> [--json] [--dry]\n"
            "                     [--libdevice <ptx>]\n"
+           "       nvptx-compile --version [--json]\n"
            "       nvptx-compile --help\n"
            "Reads PTX on standard input.  Writes the code of every kernel on\n"
            "standard output (NVPTXIMG 1, see nvptx-compile(1)), or with --json\n"
@@ -59,8 +84,11 @@ usage(FILE *f)
            "--dry the calls that are neither in the module nor in the libdevice\n"
            "are reported on standard error.  Exit status 0 is success, 1 a\n"
            "refusal (the diagnostic is on standard error), 2 a wrong command\n"
-           "line, 3 a fault of the compiler.\n",
-           NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION);
+           "line, 3 a fault of the compiler.  --version prints the openmesa\n"
+           "revision this compiler was built from and whether that tree had\n"
+           "changes that were not recorded in it (yes, no or unknown), as text\n"
+           "or with --json as one JSON object (schema version %d).\n",
+           NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION, VERSION_JSON_SCHEMA_VERSION);
 }
 
 static bool
@@ -359,7 +387,7 @@ static int
 parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
            const char **libdevice)
 {
-   bool have_sm = false;
+   bool have_sm = false, version = false;
    int i;
 
    *json = false;
@@ -369,6 +397,8 @@ parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
       if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
          usage(stdout);
          return -1;
+      } else if (!strcmp(argv[i], "--version")) {
+         version = true;
       } else if (!strcmp(argv[i], "--json")) {
          *json = true;
       } else if (!strcmp(argv[i], "--dry")) {
@@ -388,6 +418,10 @@ parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
       }
    }
 
+   if (version) {
+      print_version(*json);
+      return -1;
+   }
    if (!have_sm) {
       usage(stderr);
       return NVPTX_EXIT_USAGE;

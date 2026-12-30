@@ -824,6 +824,13 @@ option(
 )
 
 option(
+  'nvptx-commit',
+  type : 'string',
+  value : '',
+  description : 'The openmesa commit (40 hexadecimal digits) that nvptx-compile reports with --version when the tree is built without git, as from an archive. With git it reports the commit of the tree; with neither it says unknown.'
+)
+
+option(
   'min-windows-version',
   type : 'integer',
   min : 7,

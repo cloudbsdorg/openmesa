@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "nvptx-compile --version --json",
+  "description": "The source that nvptx-compile was built from: the openmesa commit and whether the tree had changes that were not recorded in it. Nothing is guessed: what is not known is null.",
+  "type": "object",
+  "required": ["schema_version", "commit", "modified", "source"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1, "description": "The version of this document." },
+    "commit": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "The full commit of the tree (from git, or from the build option nvptx-commit for a tree without git); null when it is not known."
+    },
+    "modified": {
+      "type": ["boolean", "null"],
+      "description": "true when the tree had changed, staged or untracked files when it was built, false when it had none; null when it is not known (a tree without git)."
+    },
+    "source": {
+      "type": "string",
+      "enum": ["git", "option", "unknown"],
+      "description": "Where the commit comes from: git (the tree is a git tree), option (the build option nvptx-commit) or unknown."
+    }
+  }
+}

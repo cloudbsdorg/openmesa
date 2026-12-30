@@ -33,6 +33,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `nvptx-compile.1` | the man page of the tool |
 | `nvptx-compile.schema.json` | the JSON Schema of `nvptx-compile --json` |
 | `nvptx-compile.dry.schema.json` | the JSON Schema of `nvptx-compile --dry --json` |
+| `nvptx-compile.version.schema.json` | the JSON Schema of `nvptx-compile --version --json` |
+| `build_info.py` | the commit and the changes of the tree that `nvptx-compile --version` reports, made at every build (the header `ptx_build_info.h`) |
 | `meson.build` | the libraries libnvptx and libnvptx_nir, the tool and the tests |
 | `frontend/ptx_lex.c` | the lexer: ptx_lex_init and ptx_lex_next |
 | `frontend/lex_chars.c` | the lexer: errors, character classes, comments and white space |
@@ -150,6 +152,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/ptx_chips_fixture.c`, `tests/ptx_chips_fixture.h` | a made-up SM family for the SM registry test: it registers through the same mechanism as the real ones |
 | `tests/ptx_test_util.h` | the counters and helpers every test program shares (and `ptx_test_util.c`) |
 | `tests/nvptx_compile_test.py` | the test of nvptx-compile |
+| `tests/nvptx_build_info_test.py` | the commit that `--version` reports: a git tree, a changed tree, an archive with the option, neither, and the program |
 | `tests/nvptx_link_test.py` | the test of the link against the libdevice (`--libdevice`) |
 | `tests/nvptx_ftz_test.py` | the machine code of f32 instructions without `.ftz` carries no FTZ and no DNZ bit (NAK_DEBUG=print) |
 | `tests/nvptx_cvtf8_test.py` | the machine code of the cvt to the 8-bit and 4-bit float formats is integer instructions only (NAK_DEBUG=print), and the detector is tested |
@@ -715,6 +718,19 @@ is 3).
 supported yet, a `.target` newer than the SM, an SM it does not know,
 parameters over 32764 bytes, a block over 1024 threads, shared memory over
 65535 bytes and a kernel name over 255 bytes.
+
+`nvptx-compile --version` says which source the compiler was built from: the
+full openmesa commit, whether the tree had changes that were not recorded in it
+(`yes`, `no` or `unknown`) and where the commit comes from (`git`, `option` or
+`unknown`); `--version --json` writes the same as one object
+(`nvptx-compile.version.schema.json`, schema version 1: `commit` is null and
+`modified` is null when they are not known).  The answer is made at every build.
+A tree without git (an unpacked archive) takes the commit from the build option
+`-Dnvptx-commit=<40 hexadecimal digits>` and does not know whether it was
+modified; with neither git nor the option everything is `unknown`, never a guess.
+A test kit that uses a compiler from a copy of the tree can ask it, and a
+compiler without the commit it should have (for example one that lacks a
+feature of a later commit) is found by the answer.
 
 `nvptx-compile --dry` is the survey: it reads the module and reports the
 instruction forms it uses.  The first line names the SM, the number of forms

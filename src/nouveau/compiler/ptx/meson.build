@@ -368,10 +368,26 @@ test(
   suite : ['nvptx'],
 )
 
+# CloudBSD fork: the revision that nvptx-compile is built from, made at every
+# build (build_info.py): the commit, and whether the tree had changes that
+# were not recorded in it.  A tree without git takes the commit of the option
+# nvptx-commit; with neither the answer is "unknown".  Made at every run of
+# ninja, so it costs one `git status` of the tree each time; the build
+# directory of the tree is not counted as a change.
+nvptx_build_info = custom_target(
+  'ptx_build_info',
+  output : 'ptx_build_info.h',
+  command : [prog_python, files('build_info.py'), meson.project_source_root(),
+             '--commit', get_option('nvptx-commit'),
+             '--exclude', meson.project_build_root(), '--header', '@OUTPUT@'],
+  build_always_stale : true,
+)
+
 # CloudBSD fork: the PTX compiler of native CUDA, the helper libcuda starts.
 nvptx_compile = executable(
   'nvptx-compile',
   [files('nvptx_compile.c', 'output.c', 'report.c', 'targets.c'),
+   nvptx_build_info,
    ptx_chips_sources],
   link_with : libnvptx_nir,
   dependencies : [idep_nak, idep_nir, idep_nvidia_headers, idep_mesautil],
@@ -518,9 +534,18 @@ test(
   timeout : 600,
 )
 
+# CloudBSD fork: nvptx-compile --version: the three sources of the commit (git, the option, none), a changed tree, and the two forms.
+test(
+  'nvptx_build_info',
+  prog_python,
+  args : [files('tests/nvptx_build_info_test.py'), files('build_info.py'), nvptx_compile, meson.current_source_dir()],
+  suite : ['nvptx'],
+)
+
 install_man('nvptx-compile.1')
 install_headers('ptx_launch.h', subdir : 'cuda-native')
 install_data(
   'nvptx-compile.schema.json',
+  'nvptx-compile.version.schema.json',
   install_dir : get_option('datadir') / 'cuda-native',
 )
