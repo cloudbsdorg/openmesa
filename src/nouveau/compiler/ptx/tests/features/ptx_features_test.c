@@ -34,6 +34,7 @@ static void (*const groups_a[])(void) = {
    run_rcp,
    run_mem,
    run_constdata,
+   run_moddata,
    run_localinit,
    run_joins,
    run_spills,

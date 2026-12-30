@@ -64,6 +64,15 @@ struct ptx_nir_params {
    struct ptx_nir_out *out; /* what the build tells the caller, or NULL */
 };
 
+/* One .global object of the module data region (ptx_launch.h). */
+struct ptx_nir_modvar {
+   const char *name;
+   uint64_t offset;      /* in the module data region */
+   uint64_t size;
+   unsigned align;
+   const uint8_t *init;  /* size bytes, or NULL when the object holds zeros */
+};
+
 /*
  * What the build tells the caller about the kernel it built.  The static
  * shared memory of the kernel (shader->info.shared_size) is padded up to the
@@ -76,6 +85,16 @@ struct ptx_nir_out {
    unsigned dynamic_shared_offset; /* where they start (= shared_size) */
    unsigned dynamic_shared_align;  /* their alignment, 1 when there are none */
    unsigned const_bytes;           /* the constant data (ptx_launch.h) */
+
+   /*
+    * The module data region (ptx_launch.h): every .global object of the
+    * module, in the order of their offsets.  The pointers are owned by the
+    * memory context of the build.
+    */
+   const struct ptx_nir_modvar *modvars;
+   unsigned nmodvars;
+   uint64_t module_bytes;
+   unsigned module_align;
 };
 
 struct nir_shader *

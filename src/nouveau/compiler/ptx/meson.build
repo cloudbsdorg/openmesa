@@ -173,6 +173,7 @@ nvptx_features_test = executable(
     files('tests/features/cvt.c'),
     files('tests/features/wide.c'),
     files('tests/features/counts.c'),
+    files('tests/features/moddata.c'),
     files('tests/features/dot.c'),
     files('tests/features/fence.c'),
     files('tests/features/fixtures.c'),

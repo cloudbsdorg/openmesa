@@ -154,7 +154,7 @@ typedef void feature_group(void);
 feature_group
    run_sync, run_bits_div, run_fma, run_calls, run_select_neg, run_dot,
    run_bitfield, run_counts, run_sqrt, run_cvt, run_wide, run_copysign,
-   run_rcp, run_mem, run_constdata, run_localinit, run_joins, run_spills,
+   run_rcp, run_mem, run_constdata, run_moddata, run_localinit, run_joins, run_spills,
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
    run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_forms, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,

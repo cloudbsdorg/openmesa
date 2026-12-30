@@ -32,6 +32,7 @@
 #define NVPTX_INPUT_MAX (64UL * 1024 * 1024)
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
+_Static_assert(NVPTX_NAME_MAX == PTX_MODDATA_NAME_MAX, "one name limit");
 
 /*
  * NAK asks its user for where the graphics sample tables and the printf
@@ -208,12 +209,60 @@ set_block_for_nak(nir_shader *nir, const char *name, int *rc)
    return true;
 }
 
+static void
+copy_module_data(void *ctx, const struct ptx_nir_out *out,
+                 struct module_data *md)
+{
+   unsigned i;
+
+   md->nvars = out->nmodvars;
+   md->bytes = out->module_bytes;
+   md->align = out->module_align;
+   md->vars = ralloc_array(ctx, struct ptx_nir_modvar,
+                           out->nmodvars ? out->nmodvars : 1);
+   for (i = 0; i < out->nmodvars; i++) {
+      md->vars[i] = out->modvars[i];
+      md->vars[i].name = ralloc_strdup(ctx, out->modvars[i].name);
+      if (out->modvars[i].init)
+         md->vars[i].init = ralloc_memdup(ctx, out->modvars[i].init,
+                                          out->modvars[i].size);
+   }
+}
+
+/*
+ * Does a build agree with the module data region the first kernel saw?  The
+ * image describes one region, so a kernel that lays the .global objects out
+ * another way is refused (an object declared inside one kernel, say).  The
+ * first difference is named.
+ */
+static const char *
+module_data_difference(const struct module_data *a,
+                       const struct ptx_nir_out *out)
+{
+   unsigned i;
+
+   if (a->nvars != out->nmodvars)
+      return "it has another number of .global objects";
+   if (a->bytes != out->module_bytes || a->align != out->module_align)
+      return "its region has another size or alignment";
+   for (i = 0; i < a->nvars; i++) {
+      const struct ptx_nir_modvar *x = &a->vars[i], *y = &out->modvars[i];
+
+      if (strcmp(x->name, y->name) || x->offset != y->offset ||
+          x->size != y->size || !x->init != !y->init ||
+          (x->init && memcmp(x->init, y->init, x->size)))
+         return "an object of it differs in its name, place or values";
+   }
+   return NULL;
+}
+
 /* Compile one kernel; 0, or the exit status of a refusal. */
 static int
 compile_kernel(void *ctx, const struct ptx_module *m,
                const struct ptx_func *fn, const struct nak_compiler *nak,
-               unsigned sm, struct nvptx_kernel *k)
+               unsigned sm, struct nvptx_kernel *k, const struct nvptx_kernel *first)
 {
+   const char *differs;
    struct ptx_diag diag;
    nir_shader *nir;
    void *kctx;
@@ -252,6 +301,16 @@ compile_kernel(void *ctx, const struct ptx_module *m,
       if (out.const_bytes) {
          k->const_data = ralloc_memdup(ctx, nir->constant_data, out.const_bytes);
       }
+      /* The module data region is kept once: the first kernel's. */
+      differs = first ? module_data_difference(&first->md, &out) : NULL;
+      if (differs) {
+         ralloc_free(kctx);
+         return refuse("the kernel %s lays the .global objects of the module "
+                       "out differently from %s (%s): declare them at module "
+                       "scope", fn->name, first->name, differs);
+      }
+      if (!first)
+         copy_module_data(ctx, &out, &k->md);
 
       nak_preprocess_nir(nir, nak);
       nak_lower_nir_before_linking(nir, nak);
@@ -336,7 +395,8 @@ compile_module(void *ctx, const struct ptx_module *m,
    for (i = 0; i < m->nfuncs && !rc; i++) {
       if (!m->funcs[i].is_entry)
          continue;
-      rc = compile_kernel(ctx, m, &m->funcs[i], nak, sm, &k[*nk]);
+      rc = compile_kernel(ctx, m, &m->funcs[i], nak, sm, &k[*nk],
+                          *nk > 0 ? &k[0] : NULL);
       if (!rc)
          (*nk)++;
    }
@@ -411,10 +471,13 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
 
    rc = compile_module(ctx, m, nak, sm, k, &nk);
    if (!rc) {
+      static const struct module_data none = { NULL, 0, 0, 1 };
+      const struct module_data *md = nk ? &k[0].md : &none;
+
       if (json)
-         nvptx_write_json(stdout, sm, k, nk);
+         nvptx_write_json(stdout, sm, k, nk, md);
       else
-         nvptx_write_image(stdout, k, nk);
+         nvptx_write_image(stdout, k, nk, md);
       if (fflush(stdout) != 0)
          rc = refuse("cannot write the answer: %s", strerror(errno));
    }

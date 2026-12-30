@@ -339,7 +339,6 @@ test_cp_refused_kernels(void)
       "a source that mixes a table and a shared address\tmov.u64 %rd3, tc;\nadd.s64 %rd3, %rd3, %rd2;\ncp.async.ca.shared.global [%rd2], [%rd3], 4;\n\tan address of more than one space",
       "a .const symbol as the source\tcp.async.ca.shared.global [%rd2], [tc], 4;\n\tcp.async reads global memory",
       "the address of a table as the source\tmov.u64 %rd3, tc;\ncp.async.ca.shared.global [%rd2], [%rd3], 4;\n\tcp.async reads global memory",
-      "an initialized .global object as the source\tcp.async.ca.shared.global [%rd2], [gi], 4;\n\tcp.async reads global memory",
       "src-size above the size\tcp.async.ca.shared.global [%rd2], [%rd1], 4, 5;\n\tsrc-size 5 is larger than the 4 bytes of the copy",
       "src-size above the size of cg\tcp.async.cg.shared.global [%rd2], [%rd1], 16, 17;\n\tsrc-size 17 is larger than the 16 bytes of the copy",
       "a negative src-size\tcp.async.ca.shared.global [%rd2], [%rd1], 4, -1;\n\tsrc-size -1 is negative",

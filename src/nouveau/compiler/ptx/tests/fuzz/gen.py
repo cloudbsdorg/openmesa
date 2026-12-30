@@ -487,8 +487,8 @@ def text_op(o):
 
 def text(g):
     t = ['.version 8.0', '.target sm_80', '.address_size 64',
-         '.global .align 4 .b32 ta[16] = {%s};' % ','.join(str(i + 1) for i in range(16)),
-         '.global .align 4 .b32 tb[16] = {%s};' % ','.join(str(i + 101) for i in range(16)),
+         '.const .align 4 .b32 ta[16] = {%s};' % ','.join(str(i + 1) for i in range(16)),
+         '.const .align 4 .b32 tb[16] = {%s};' % ','.join(str(i + 101) for i in range(16)),
          '.shared .align 8 .b8 sh[%d];' % 16384]
     for f, k, x in g.funcs:
         if k == 'read':

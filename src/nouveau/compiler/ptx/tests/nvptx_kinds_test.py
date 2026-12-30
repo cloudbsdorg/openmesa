@@ -80,6 +80,15 @@ def builds(name, text, reads_constant=True, global_load=False):
     check(good, "builds: " + name, "rc=%d %s" % (rc, err.splitlines()[:1]))
 
 
+def builds_region(name, text):
+    """The module builds and reads a .global object from the module data region: a global
+    load at the base the launch wrote in constant buffer 0 (0x18), no constant buffer 1."""
+    rc, err, lines = compile_text(text)
+    final = "\n".join(lines)
+    check(rc == 0 and "ld.global" in final and "c[0x0][+0x18]" in final and "c[0x1]" not in final,
+          "builds: " + name, "rc=%d %s" % (rc, err.splitlines()[:1]))
+
+
 def refused(name, text, reason):
     rc, err, _ = compile_text(text)
     check(rc == 1 and reason in err, "refused: " + name, "rc=%d %s" % (rc, err.splitlines()[:1]))
@@ -103,8 +112,8 @@ builds("the table's address plus a 64-bit parameter", kernel("\tmov.u64 %rd2, ta
                                                            "\tld.global.u32 %r2, [%rd5];\n"))
 builds("a table read at a constant offset", kernel("\tmov.u64 %rd2, ta;\n\tld.global.u32 %r2, [%rd2+8];\n"))
 builds("a table read by name", kernel("\tld.global.u32 %r2, [ta+4];\n"))
-builds("an initialized .global object, read", kernel("\tmov.u64 %rd2, ga;\n\tld.global.u32 %r2, [%rd2+4];\n"))
-builds("a select of two initialized .global objects",
+builds_region("an initialized .global object, read", kernel("\tmov.u64 %rd2, ga;\n\tld.global.u32 %r2, [%rd2+4];\n"))
+builds_region("a select of two initialized .global objects",
        kernel("\tmov.u64 %rd2, ga;\n\tmov.u64 %rd3, gb;\n\tselp.u64 %rd4, %rd2, %rd3, %p1;\n" + LD))
 builds("a pointer walked over a table in a loop",
        kernel("\tmov.u64 %rd4, ta;\n\tmov.u32 %r3, 0;\nLOOP:\n" + LD +
@@ -368,17 +377,12 @@ refused("a pointer chase through the same register (a local address, then what i
 builds("the addresses of two local objects selected, written with .local",
        kernel(LOCAL_SEL + "\tselp.u64 %rd4, %rd11, %rd11, %p1;\n\tst.local.u32 [%rd4], %r1;\n\tld.local.u32 %r2, [%rd4];\n",
               decls="\t" + FRAME), reads_constant=False)
-# atomics on an initialized object: by name and through its address
-refused("atom.add on an initialized object", kernel("\tatom.global.add.u32 %r2, [cnt], 1;\n"), WRITES)
-refused("red.add on an initialized object", kernel("\tred.global.add.u32 [cnt], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
-refused("atom.cas on an initialized object", kernel("\tatom.global.cas.b32 %r2, [cnt], 0, 1;\n"), WRITES)
-refused("atom.exch on an initialized object", kernel("\tatom.global.exch.b32 %r2, [cnt+4], 1;\n"), WRITES)
-refused("atom.add.u64 on an initialized object", kernel("\tatom.global.add.u64 %rd5, [cnt], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
-refused("atom.add through the address of an initialized object",
-        kernel("\tmov.u64 %rd6, cnt;\n\tatom.global.add.u32 %r2, [%rd6], 1;\n"), WRITES)
-refused("red.add through the address of an initialized object",
-        kernel("\tmov.u64 %rd6, cnt;\n\tred.global.add.u32 [%rd6+4], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
-refused("a store to an initialized object", kernel("\tmov.u64 %rd6, cnt;\n\tst.global.u32 [%rd6], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
+# atomics and stores on a .global object are built (it is writable memory of the
+# module data region): the features test moddata.c shows the address and the values of
+# each.  A .const object stays read only, and an atomic on it is refused:
+refused("atom.add on a .const object", kernel("\tatom.global.add.u32 %r2, [ta], 1;\n"), WRITES)
+refused("red.add on a .const object", kernel("\tred.global.add.u32 [ta], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
+refused("a store to a .const object", kernel("\tmov.u64 %rd6, ta;\n\tst.global.u32 [%rd6], 1;\n\tmov.u32 %r2, 0;\n"), WRITES)
 # a table holding the address of another table
 refused("a table of pointers to tables",
         HEADER + TABLES + ".const .align 8 .u64 ptrs[2] = {ta, tb};\n.visible .entry k()\n{\n\tret;\n}\n",
@@ -391,7 +395,7 @@ refused("a table of pointers to tables",
 LOST = """.version 8.0
 .target sm_80
 .address_size 64
-.global .align 4 .b32 ta[4] = {1,2,3,4};
+.const .align 4 .b32 ta[4] = {1,2,3,4};
 .shared .align 8 .b8 sh[64];
 .visible .entry k(.param .u64 p, .param .u32 c, .param .align 8 .b8 s[16])
 {
@@ -502,7 +506,11 @@ with open(os.path.join(data, "kinds", "expected.txt")) as f:
         with open(os.path.join(data, "kinds", name)) as m:
             rc, err, lines = compile_text(m.read())
         final = "\n".join(lines)
-        if outcome == "builds-const":
+        if outcome == "builds-region":
+            check(rc == 0 and "ld.global" in final and "c[0x0][+0x18]" in final and "c[0x1]" not in final,
+                  "real module %s reads the table from the module data region" % name,
+                  "rc=%d %s" % (rc, err.splitlines()[:1]))
+        elif outcome == "builds-const":
             check(rc == 0 and "ld.global" not in final and "c[0x1]" in final, "real module %s reads the table with a constant load" % name,
                   "rc=%d %s" % (rc, err.splitlines()[:1]))
         elif outcome == "builds":

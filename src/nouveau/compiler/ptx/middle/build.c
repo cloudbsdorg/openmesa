@@ -323,7 +323,6 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
    ctx.symbols = ptx_nir_scope_create(&ctx, NULL);
    ctx.scope_of = _mesa_pointer_hash_table_create(mem_ctx);
    ctx.declared = _mesa_string_hash_table_create(mem_ctx);
-   ctx.unbuilt = _mesa_string_hash_table_create(mem_ctx);
    ctx.funcs_by_name = _mesa_string_hash_table_create(mem_ctx);
 
    /* The line of the module: the line of its first function. */
@@ -372,6 +371,10 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
       ctx.out->dynamic_shared_offset = ctx.shader->info.shared_size;
       ctx.out->dynamic_shared_align = ctx.dyn_align;
       ctx.out->const_bytes = ctx.shader->constant_data_size;
+      ctx.out->modvars = ctx.modvars;
+      ctx.out->nmodvars = ctx.nmodvars;
+      ctx.out->module_bytes = ctx.nmodvars ? MAX2(ctx.region.used, 1) : 0;
+      ctx.out->module_align = ctx.nmodvars ? ctx.region_align : 1;
    }
    ctx.shader->scratch_size = (unsigned)ctx.arenas[PTX_NIR_LOCAL].used;
 

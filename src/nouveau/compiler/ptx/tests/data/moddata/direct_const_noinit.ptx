@@ -1,0 +1,15 @@
+.version 8.7
+.target sm_121
+.address_size 64
+
+.const .align 8 .b64 tab[4];
+
+.visible .entry k(.param .u64 out)
+{
+	.reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [out];
+	ld.const.b64 %rd2, [tab+8];
+	cvta.to.global.u64 %rd3, %rd1;
+	st.global.b64 [%rd3], %rd2;
+	ret;
+}

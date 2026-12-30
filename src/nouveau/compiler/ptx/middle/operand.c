@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_insns.h"
+#include "ptx_launch.h"
 
 /*
  * Can a register of the declared type hold a value of the type of an
@@ -163,6 +164,29 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
       uint64_t offset;
       struct ptx_nir_symbol *obj = (struct ptx_nir_symbol *)ptx_nir_find_symbol(ctx, op->name);
 
+      /*
+       * CloudBSD fork: a .global object is in the module data region: its
+       * address is the base the launch wrote in the constant buffer plus
+       * the offset of the object (ptx_launch.h).
+       */
+      if (obj && obj->in_region) {
+         nir_def *base;
+
+         if (ty->bits != 64) {
+            ptx_nir_fail(ctx, line, "the address of the .global object %s is "
+                         "64 bits wide: use a 64-bit register or type",
+                         op->name);
+            return NULL;
+         }
+         base = nir_ldc_nv(&ctx->b, 1, 64,
+                                    nir_imm_int(&ctx->b, PTX_CBUF_INDEX),
+                                    nir_imm_int(&ctx->b, PTX_CBUF_MODDATA),
+                                    .access = ACCESS_CAN_REORDER, .align_mul = 8,
+                                    .align_offset = 0);
+
+         return nir_iadd_imm(&ctx->b, base, obj->offset);
+      }
+
       if (obj && obj->is_param && obj->scalar) {
          ptx_nir_fail_internal(ctx, line, "internal error: the .param object %s was decided to be a scalar of a call and its "
                                "address is used here", op->name);
@@ -170,16 +194,6 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
       }
       if (!ptx_nir_symbol_offset(ctx, op->name, &offset)) {
          unsigned dline = ptx_nir_declared_line(ctx, op->name);
-         void *unbuilt = ptx_nir_hash_find(ctx->unbuilt, op->name);
-
-         if (unbuilt) {
-            ptx_nir_fail(ctx, line, "the .global object %s (declared at line %u) "
-                  "has no initializer: it is a writable global variable, which "
-                  "is not built yet (only constant data is); give it an "
-                  "initializer to make it constant data",
-                  op->name, (unsigned)(uintptr_t)unbuilt - 1);
-            return NULL;
-         }
 
          /*
           * CloudBSD fork: a name that is declared somewhere else is not

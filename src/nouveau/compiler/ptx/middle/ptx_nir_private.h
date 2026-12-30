@@ -132,6 +132,7 @@ struct ptx_nir_symbol {
     */
    struct nir_variable *var;
    bool scalar;
+   bool in_region;           /* a .global object: in the module data region */
 };
 
 /*
@@ -229,14 +230,6 @@ struct ptx_nir_ctx {
    struct hash_table *declared;
 
    /*
-    * CloudBSD fork: the .global objects declared without an initializer: the
-    * name to the line of the declaration (+ 1).  They are writable global
-    * variables, which the builder does not make (constant data only), so a
-    * use is refused with that reason.
-    */
-   struct hash_table *unbuilt;
-
-   /*
     * CloudBSD fork: the index of every function of the module: the name to
     * its index.  The walk of the calls looks the callees up in it.
     */
@@ -318,6 +311,13 @@ struct ptx_nir_ctx {
     */
    uint8_t *const_data;
    uint64_t const_cap;
+
+   /* CloudBSD fork: the module data region: the .global objects. */
+   struct ptx_nir_modvar *modvars;
+   unsigned nmodvars;
+   struct hash_table *modnames; /* the names of the objects of the region */
+   struct ptx_nir_arena region;
+   unsigned region_align;
 };
 
 /*

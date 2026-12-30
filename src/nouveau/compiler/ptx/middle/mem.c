@@ -240,7 +240,12 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    *space = modifier_space(insn);
 
-   /* CloudBSD fork: an initialized .global object is constant data. */
+   /*
+    * CloudBSD fork: a global access through the name or the address of a
+    * .const object reads the constant data (clang writes the tables of a
+    * program this way).  A .global object is writable memory of the module
+    * data region and is not that.
+    */
    if (*space == PTX_NIR_GLOBAL &&
        ptx_nir_operand_space(ctx, addr_op->base) == PTX_NIR_CONST)
       *space = PTX_NIR_CONST;
@@ -358,8 +363,8 @@ lower_store(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
    if (space == PTX_NIR_CONST) {
       ptx_nir_fail(ctx, insn->line, "a store to the constant data is refused: "
-                            "an object of .const and an initialized .global "
-                            "object are read only here");
+                            "an object of .const is read only; declare it .global if the kernel "
+                            "must write it");
       return false;
    }
 

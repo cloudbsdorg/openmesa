@@ -8,56 +8,56 @@ byvl_clang23_O0.ptx refused: mixed
 byvl_clang23_O2.ptx refused: mixed
 cone_clang19_O0.ptx builds
 cone_clang19_O2.ptx builds
-cone_clang23_O0.ptx builds-const
-cone_clang23_O2.ptx builds-const
-csel_clang19_O0.ptx builds-const
+cone_clang23_O0.ptx builds-region
+cone_clang23_O2.ptx builds-region
+csel_clang19_O0.ptx builds-region
 csel_clang19_O2.ptx builds
-csel_clang23_O0.ptx builds-const
-csel_clang23_O2.ptx builds-const
-cselb_clang19_O0.ptx builds-const
+csel_clang23_O0.ptx builds-region
+csel_clang23_O2.ptx builds-region
+cselb_clang19_O0.ptx builds-region
 cselb_clang19_O2.ptx builds
-cselb_clang23_O0.ptx builds-const
-cselb_clang23_O2.ptx builds-const
-gselb_clang19_O0.ptx builds-const
-gselb_clang19_O2.ptx builds-const
-gselb_clang23_O0.ptx builds-const
-gselb_clang23_O2.ptx builds-const
-inst_clang19_O0.ptx refused: leak
-inst_clang19_O2.ptx refused: leak
-inst_clang23_O0.ptx refused: leak
-inst_clang23_O2.ptx refused: leak
-lut_clang19_O0.ptx builds-const
-lut_clang19_O2.ptx builds-const
-lut_clang23_O0.ptx builds-const
-lut_clang23_O2.ptx builds-const
+cselb_clang23_O0.ptx builds-region
+cselb_clang23_O2.ptx builds-region
+gselb_clang19_O0.ptx builds-region
+gselb_clang19_O2.ptx builds-region
+gselb_clang23_O0.ptx builds-region
+gselb_clang23_O2.ptx builds-region
+inst_clang19_O0.ptx builds
+inst_clang19_O2.ptx builds
+inst_clang23_O0.ptx builds
+inst_clang23_O2.ptx builds
+lut_clang19_O0.ptx builds-region
+lut_clang19_O2.ptx builds-region
+lut_clang23_O0.ptx builds-region
+lut_clang23_O2.ptx builds-region
 lutsum_clang19_O0.ptx builds
 lutsum_clang19_O2.ptx builds
 lutsum_clang23_O0.ptx builds
 lutsum_clang23_O2.ptx builds
-maybek_clang19_O0.ptx refused: leak
-maybek_clang19_O2.ptx refused: leak
-maybek_clang23_O0.ptx refused: leak
-maybek_clang23_O2.ptx refused: leak
-onek_clang19_O0.ptx refused: leak
-onek_clang19_O2.ptx refused: leak
-onek_clang23_O0.ptx refused: leak
-onek_clang23_O2.ptx refused: leak
-picked_clang19_O0.ptx refused: leak
-picked_clang19_O2.ptx refused: leak
-picked_clang23_O0.ptx refused: leak
-picked_clang23_O2.ptx refused: leak
-tabbuf_clang19_O0.ptx refused: mixed
-tabbuf_clang19_O2.ptx refused: mixed
-tabbuf_clang23_O0.ptx refused: mixed
-tabbuf_clang23_O2.ptx refused: mixed
-tabbufc_clang19_O0.ptx refused: mixed
-tabbufc_clang19_O2.ptx refused: mixed
-tabbufc_clang23_O0.ptx refused: mixed
-tabbufc_clang23_O2.ptx refused: mixed
-tabsum_clang19_O0.ptx builds-const
-tabsum_clang19_O2.ptx builds-const
-tabsum_clang23_O0.ptx builds-const
-tabsum_clang23_O2.ptx builds-const
+maybek_clang19_O0.ptx builds
+maybek_clang19_O2.ptx builds
+maybek_clang23_O0.ptx builds
+maybek_clang23_O2.ptx builds
+onek_clang19_O0.ptx builds
+onek_clang19_O2.ptx builds
+onek_clang23_O0.ptx builds
+onek_clang23_O2.ptx builds
+picked_clang19_O0.ptx builds
+picked_clang19_O2.ptx builds
+picked_clang23_O0.ptx builds
+picked_clang23_O2.ptx builds
+tabbuf_clang19_O0.ptx builds
+tabbuf_clang19_O2.ptx builds
+tabbuf_clang23_O0.ptx builds
+tabbuf_clang23_O2.ptx builds
+tabbufc_clang19_O0.ptx builds
+tabbufc_clang19_O2.ptx builds
+tabbufc_clang23_O0.ptx builds
+tabbufc_clang23_O2.ptx builds
+tabsum_clang19_O0.ptx builds-region
+tabsum_clang19_O2.ptx builds-region
+tabsum_clang23_O0.ptx builds-region
+tabsum_clang23_O2.ptx builds-region
 local_sellg_clang19_O0.ptx refused: mixed
 local_sellg_clang19_O2.ptx builds
 local_sellg_clang23_O0.ptx refused: mixed
