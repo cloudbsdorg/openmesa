@@ -256,9 +256,24 @@ test_integer_extremes(void)
                "integer out of range", 6, 16);
 }
 
+/* .loc names a file, a line and a column: fewer numbers is a refusal at the directive. */
+static void
+test_loc_operands(void)
+{
+   check_error("error: .loc without its column",
+               ".version 9.0\n.target sm_120\n.address_size 64\n"
+               ".visible .entry k()\n{\n\t.loc 1 2\n\tret;\n}\n",
+               ".loc needs a file, a line and a column", 6, 2);
+   check_error("error: .loc without a number",
+               ".version 9.0\n.target sm_120\n.address_size 64\n"
+               ".visible .entry k()\n{\n\t.loc\n\tret;\n}\n",
+               ".loc needs a file, a line and a column", 6, 2);
+}
+
 void
 run_diagnostics(void)
 {
+   test_loc_operands();
    test_diag_contract();
    test_scope_printing();
    test_strings();

@@ -164,15 +164,22 @@ ptx_skip_file(struct ptx_parser *p)
 bool
 ptx_skip_loc(struct ptx_parser *p)
 {
+   struct ptx_token loc = p->tok;
+   unsigned numbers = 0;
+
    if (!ptx_next(p)) /* the .loc */
       return false;
    if (ptx_is_dotword(p, ".file") && !ptx_next(p))
       return false;
    /* Time: O(n) Space: O(1) */
    while (p->tok.kind == PTX_TOKEN_INT) {
+      numbers++;
       if (!ptx_next(p))
          return false;
    }
+   /* CloudBSD fork: the file, the line and the column are not optional. */
+   if (numbers < 3)
+      return ptx_error(p, &loc, ".loc needs a file, a line and a column");
    if (ptx_is_punct(p, ";") && !ptx_next(p))
       return false;
 

@@ -247,6 +247,61 @@ test_mma(void)
          "types and accumulator width", "%u of %u cases are wrong", bad, n);
 }
 
+/*
+ * A CUDA compiler declares the accumulators of the f32 forms .f32 (the
+ * fragments of a and b stay untyped 32-bit registers).  The builder takes the
+ * f32 accumulators of c and d, not an f32 fragment of a or b and not an f32
+ * register for the packed f16 accumulator.
+ */
+static void
+test_mma_f32_accumulators(void)
+{
+   static const struct {
+      const char *name;
+      const char *form, *d, *a, *b, *c;
+      bool accepted;
+      const char *msg;
+   } cases[] = {
+      { "f32 accumulators", "sync.aligned.m16n8k16.row.col.f32.f16.f16.f32",
+        "{%f1, %f2, %f3, %f4}", "{%r5, %r6, %r7, %r8}", "{%r9, %r10}",
+        "{%f1, %f2, %f3, %f4}", true, NULL },
+      { "f32 destination only", "sync.aligned.m16n8k16.row.col.f32.f16.f16.f32",
+        "{%f1, %f2, %f3, %f4}", "{%r5, %r6, %r7, %r8}", "{%r9, %r10}",
+        "{%r1, %r2, %r3, %r4}", true, NULL },
+      { "an f32 fragment of a", "sync.aligned.m16n8k16.row.col.f32.f16.f16.f32",
+        "{%f1, %f2, %f3, %f4}", "{%f1, %f2, %f3, %f4}", "{%r9, %r10}",
+        "{%f1, %f2, %f3, %f4}", false, "operand a element %f1 is a f32" },
+      { "f32 registers for the f16 accumulator", "sync.aligned.m16n8k16.row.col.f16.f16.f16.f16",
+        "{%f1, %f2}", "{%r5, %r6, %r7, %r8}", "{%r9, %r10}", "{%f1, %f2}",
+        false, "destination element %f1 is a f32" },
+      { "f32 accumulators of the integer form", "sync.aligned.m16n8k32.row.col.s32.s8.s8.s32",
+        "{%f1, %f2, %f3, %f4}", "{%r5, %r6, %r7, %r8}", "{%r9, %r10}",
+        "{%f1, %f2, %f3, %f4}", false, "destination element %f1 is a f32" },
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++) {
+      void *ctx = ralloc_context(NULL);
+      char *body = ralloc_asprintf(
+         ctx, ".visible .entry k(.param .u64 p)\n{\n"
+              "\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<11>;\n\t.reg .f32 %%f<5>;\n"
+              "\tld.param.u64 %%rd1, [p];\n"
+              "\tmma.%s %s, %s, %s, %s;\n"
+              "\tst.global.f32 [%%rd1], %%f1;\n\tret;\n}\n",
+              cases[i].form, cases[i].d, cases[i].a, cases[i].b, cases[i].c);
+
+      if (cases[i].accepted) {
+         nir_shader *s = accepted(ctx, cases[i].name, body, "k");
+
+         check(s && find_intr(s, nir_intrinsic_cmat_muladd_nv, 0),
+               "mma takes f32 accumulators", "%s", cases[i].name);
+      } else {
+         refused(cases[i].name, body, "k", cases[i].msg);
+      }
+      ralloc_free(ctx);
+   }
+}
+
 /* The forms of mma the builder refuses, and why. */
 static void
 test_mma_refusals(void)
@@ -323,5 +378,6 @@ run_matrix(void)
    test_ldmatrix();
    test_ldmatrix_refusals();
    test_mma();
+   test_mma_f32_accumulators();
    test_mma_refusals();
 }

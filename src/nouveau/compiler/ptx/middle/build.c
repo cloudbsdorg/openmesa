@@ -269,6 +269,7 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
    ctx.symbols = ptx_nir_scope_create(&ctx, NULL);
    ctx.scope_of = _mesa_pointer_hash_table_create(mem_ctx);
    ctx.declared = _mesa_string_hash_table_create(mem_ctx);
+   ctx.unbuilt = _mesa_string_hash_table_create(mem_ctx);
    ctx.funcs_by_name = _mesa_string_hash_table_create(mem_ctx);
 
    /* The line of the module: the line of its first function. */

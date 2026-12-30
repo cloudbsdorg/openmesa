@@ -102,6 +102,14 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (a->op == ARRAY_SIZE(ptx_nir_atomics) || !a->have_ty) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s needs an operation and a "
                             "type", insn->opcode);
+   } else if (!strcmp(insn->opcode, "red") &&
+              (!strcmp(ptx_nir_atomics[a->op].name, "cas") ||
+               !strcmp(ptx_nir_atomics[a->op].name, "exch"))) {
+      /* The ISA: red has and, or, xor, add, inc, dec, min and max only. */
+      ptx_nir_fail(ctx, insn->line, "red has no %s form: it is atom without the "
+                            "old value, for and, or, xor, add, inc, dec, min and "
+                            "max; use atom.%s", ptx_nir_atomics[a->op].name,
+                   ptx_nir_atomics[a->op].name);
    } else if (a->space != PTX_NIR_GLOBAL && a->space != PTX_NIR_SHARED) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s needs .global or .shared: an "
                             "atomic of another memory is not supported",

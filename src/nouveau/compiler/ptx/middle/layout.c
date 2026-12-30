@@ -139,8 +139,15 @@ ptx_nir_layout_decl(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl, unsign
    unsigned align = 1;
    bool dynamic = false;
 
-   if (!decl_space(ctx, decl, line, &space))
+   if (!decl_space(ctx, decl, line, &space)) {
+      /* A writable .global variable: the name is known, the object is not built. */
+      if (!ctx->failed && decl->space == PTX_SPACE_GLOBAL && !decl->has_init &&
+          decl->linkage != PTX_LINKAGE_EXTERN &&
+          !ptx_nir_hash_find(ctx->unbuilt, decl->name))
+         _mesa_hash_table_insert(ctx->unbuilt, decl->name,
+                                 (void *)(uintptr_t)(line + 1));
       return !ctx->failed;
+   }
 
    if (decl->unsized && decl->space == PTX_SPACE_SHARED) {
       struct ptx_nir_ty ty;

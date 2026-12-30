@@ -202,22 +202,86 @@ ptx_nir_refuse_foreign_modifiers(struct ptx_nir_ctx *ctx,
    return true;
 }
 
+/* x BoolOp c of setp.CmpOp.BoolOp: .and, .or or .xor. */
+static nir_def *
+bool_combine(nir_builder *b, const char *op, nir_def *x, nir_def *c)
+{
+   if (!strcmp(op, "and"))
+      return nir_iand(b, x, c);
+   if (!strcmp(op, "or"))
+      return nir_ior(b, x, c);
+   return nir_ixor(b, x, c);
+}
+
+/* setp.CmpOp.BoolOp: the word .and, .or or .xor, or NULL; one at most. */
+static bool
+setp_combine_word(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                  const char **combine)
+{
+   unsigned i;
+
+   *combine = NULL;
+   for (i = 0; i < insn->nmodifiers; i++) {
+      const char *m = insn->modifiers[i];
+
+      if (strcmp(m, "and") && strcmp(m, "or") && strcmp(m, "xor"))
+         continue;
+      if (*combine) {
+         ptx_nir_fail(ctx, insn->line, "the instruction setp names more than "
+                               "one boolean operation: write one of .and, .or "
+                               "and .xor");
+         return false;
+      }
+      *combine = m;
+   }
+   return true;
+}
+
+/* Stores p = r (combined with c) and q = !r (combined with c) of setp p|q. */
+static bool
+setp_store_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                nir_def *r, const char *combine, nir_def *c)
+{
+   nir_def *p = r;
+
+   if (combine)
+      p = bool_combine(&ctx->b, combine, p, c);
+   if (insn->operands[0].name2) {
+      nir_def *q = nir_inot(&ctx->b, r);
+
+      if (combine)
+         q = bool_combine(&ctx->b, combine, q, c);
+      if (!ptx_nir_store_to_reg(ctx, insn->operands[0].name2, nir_b2i32(&ctx->b, q),
+                                insn->line))
+         return false;
+   }
+
+   /* A predicate is a 32-bit register that holds 0 or 1. */
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, nir_b2i32(&ctx->b, p),
+                               insn->line);
+}
+
 /* setp: the comparison of two values. */
 bool
 ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_ty ty;
    const struct ptx_nir_op *op;
-   nir_def *a, *b, *r;
+   nir_def *a, *b, *r, *c = NULL;
+   const char *combine = NULL;
 
-   if (!ptx_nir_check_form(ctx, insn, 3, true) || !ptx_nir_ty_of_insn(ctx, insn, &ty))
+   if (!setp_combine_word(ctx, insn, &combine))
+      return false;
+
+   if (!ptx_nir_check_form(ctx, insn, combine ? 4 : 3, true) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
 
    op = setp_comparison(ctx, insn);
    if (!op ||
        !ptx_nir_refuse_foreign_modifiers(ctx, insn,
-                                         (const char *const[]){ "ftz" }, 1,
-                                         true))
+                                         (const char *const[]){ "ftz", "and", "or", "xor" },
+                                         4, true))
       return false;
 
    /* No type but f32 and f16 has the .ftz of setp. */
@@ -255,19 +319,18 @@ ptx_nir_lower_setp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (!r)
       return false;
 
+   if (combine) {
+      c = ptx_nir_predicate_value(ctx, &insn->operands[3], insn);
+      if (!c)
+         return false;
+   }
+
    /*
     * CloudBSD fork: setp p|q gives p the result and q its complement (PTX
     * ISA, setp: q = !(a cmp b), a NaN making p false and q true).
     */
    if (!ptx_nir_check_pair(ctx, insn))
       return false;
-   if (insn->operands[0].name2 &&
-       !ptx_nir_store_to_reg(ctx, insn->operands[0].name2,
-                             nir_b2i32(&ctx->b, nir_inot(&ctx->b, r)),
-                             insn->line))
-      return false;
-
-   /* A predicate is a 32-bit register that holds 0 or 1. */
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, nir_b2i32(&ctx->b, r),
-                        insn->line);
+   /* The boolean combine, with c, applies to the result and to its complement. */
+   return setp_store_pair(ctx, insn, r, combine, c);
 }

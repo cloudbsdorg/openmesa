@@ -269,7 +269,7 @@ mma_reg(struct ptx_nir_ctx *ctx, const struct ptx_operand *op)
 /* A vector operand of mma: len 32-bit integer registers. */
 static bool
 mma_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
-           unsigned operand, unsigned len, const char *what)
+           unsigned operand, unsigned len, const char *what, bool allow_f32)
 {
    const struct ptx_operand *op = &insn->operands[operand];
    unsigned i;
@@ -300,7 +300,13 @@ mma_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                                "it with .reg", elem->name);
          return false;
       }
-      if (!ptx_nir_reg_is_int32(reg)) {
+      /*
+       * The accumulators of the f32 forms are declared .f32 by a CUDA
+       * compiler; the fragments of a and b and the packed f16 and integer
+       * accumulators are untyped 32-bit registers.
+       */
+      if (!ptx_nir_reg_is_int32(reg) &&
+          !(allow_f32 && reg->ty.bits == 32 && reg->ty.is_float)) {
          ptx_nir_fail(ctx, insn->line, "the %s element %s is a %s: mma needs "
                                "32-bit integer registers; declare it with "
                                ".reg .b32", what, elem->name,
@@ -342,6 +348,7 @@ ptx_nir_lower_mma(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *a, *bb, *c, *r, *regs[MMA_MAX_REGS];
    unsigned a_len = MMA_A_REGS, b_len = MMA_B_REGS, c_len, d_len, i;
    uint32_t packed;
+   bool f32_acc;
 
    if (!ptx_nir_check_form(ctx, insn, MMA_OPERANDS, false))
       return false;
@@ -351,10 +358,11 @@ ptx_nir_lower_mma(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    c_len = form.f16 ? MMA_C_REGS_F16 : MMA_C_REGS_F32;
    d_len = c_len;
 
-   if (!mma_vector(ctx, insn, 0, d_len, "destination") ||
-       !mma_vector(ctx, insn, 1, a_len, "operand a") ||
-       !mma_vector(ctx, insn, 2, b_len, "operand b") ||
-       !mma_vector(ctx, insn, 3, c_len, "operand c"))
+   f32_acc = !form.f16 && !form.k32;
+   if (!mma_vector(ctx, insn, 0, d_len, "destination", f32_acc) ||
+       !mma_vector(ctx, insn, 1, a_len, "operand a", false) ||
+       !mma_vector(ctx, insn, 2, b_len, "operand b", false) ||
+       !mma_vector(ctx, insn, 3, c_len, "operand c", f32_acc))
       return false;
 
    for (i = 0; i < a_len; i++)

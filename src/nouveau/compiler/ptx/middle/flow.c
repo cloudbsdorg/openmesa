@@ -429,6 +429,28 @@ ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
         ptx_nir_is_op(insn, "cvta")) && !ptx_nir_refuse_modifiers(ctx, insn, false))
       return false;
 
+   /*
+    * CloudBSD fork: an instruction with a fixed set of modifiers refuses
+    * another word, with the form and the line, instead of ignoring it: ret
+    * takes .uni and no operand, cvta takes .to, a state space and a type.
+    */
+   if (ptx_nir_is_op(insn, "ret")) {
+      if (!ptx_nir_refuse_foreign_modifiers(ctx, insn, (const char *const[]){ "uni" },
+                                            1, false))
+         return false;
+      if (insn->noperands != 0) {
+         ptx_nir_fail(ctx, insn->line, "the instruction ret takes no operand, not %u",
+                      insn->noperands);
+         return false;
+      }
+   }
+   if (ptx_nir_is_op(insn, "cvta") &&
+       !ptx_nir_refuse_foreign_modifiers(ctx, insn,
+                                         (const char *const[]){ "to", "global", "shared",
+                                                                "local", "const", "param" },
+                                         6, false))
+      return false;
+
    /* An instruction that has no .ftz form is refused when it names one. */
    if (!ptx_nir_refuse_ftz(ctx, insn))
       return false;

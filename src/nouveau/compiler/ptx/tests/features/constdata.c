@@ -199,6 +199,18 @@ test_refused(void)
            "\tmov.b64 %rd1, t;\n\tcvta.const.u64 %rd2, %rd1;\n"
            "\tmov.b32 %r1, 3;\n\tst.b32 [%rd2], %r1;\n\tret;\n}\n", "k",
            "cannot be changed");
+   /* a writable global variable is not built: the refusal says so, at the use */
+   refused("a .global object without an initializer is refused with its reason",
+           ".global .align 4 .b32 g[4];\n"
+           ".visible .entry k()\n{\n\t.reg .b64 %rd<3>;\n\t.reg .b32 %r<2>;\n"
+           "\tmov.b64 %rd1, g;\n\tcvta.global.u64 %rd2, %rd1;\n"
+           "\tld.b32 %r1, [%rd2];\n\tret;\n}\n", "k",
+           "has no initializer: it is a writable global variable");
+   refused("the same object used through [g+4]",
+           ".global .align 4 .b32 g[4];\n"
+           ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
+           "\tld.global.b32 %r1, [g+4];\n\tret;\n}\n", "k",
+           "has no initializer");
 }
 
 void

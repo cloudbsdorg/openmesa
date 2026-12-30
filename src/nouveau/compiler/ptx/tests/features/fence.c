@@ -221,9 +221,36 @@ test_fence_ldst(void)
                 "names more than one memory semantic");
 }
 
+/* Words that are no form of the instruction are refused with the form and the line, not ignored. */
+static void
+test_invalid_forms(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s;
+
+   refused_insn("red has no cas", "red.global.cas.b32 [%rd1], %r2, %r3;",
+                "red has no cas form");
+   refused_insn("red has no exch", "red.global.exch.b32 [%rd1], %r2;",
+                "red has no exch form");
+   refused_insn("cvta to a state space that does not exist", "cvta.to.foo.u64 %q1, %q2;",
+                "the modifier foo is not a form of the instruction cvta");
+   refused_insn("a modifier of ret", "ret.foo;",
+                "the modifier foo is not a form of the instruction ret");
+   refused_insn("ret with an operand", "ret %r1;", "the instruction ret takes no operand");
+
+   s = accepted(ctx, "red add is a form", ".visible .entry k()\n{\n\t.reg .b64 %rd<2>;\n"
+                "\t.reg .b32 %r<4>;\n\tred.global.add.u32 [%rd1], %r2;\n\tret;\n}\n", "k");
+   check(s != NULL, "red.add is accepted", "");
+   s = accepted(ctx, "cvta.to.global and ret.uni are forms", ".visible .entry k()\n{\n\t.reg .b64 %q<3>;\n"
+                "\tcvta.to.global.u64 %q1, %q2;\n\tret.uni;\n}\n", "k");
+   check(s != NULL, "cvta.to.global and ret.uni are accepted", "");
+   ralloc_free(ctx);
+}
+
 void
 run_fence(void)
 {
+   test_invalid_forms();
    test_fence_semantics();
    test_fence_atomics();
    test_fence_ldst();

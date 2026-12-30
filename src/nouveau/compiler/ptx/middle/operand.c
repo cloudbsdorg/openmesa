@@ -170,6 +170,16 @@ ptx_nir_operand_value(struct ptx_nir_ctx *ctx, const struct ptx_operand *op,
       }
       if (!ptx_nir_symbol_offset(ctx, op->name, &offset)) {
          unsigned dline = ptx_nir_declared_line(ctx, op->name);
+         void *unbuilt = ptx_nir_hash_find(ctx->unbuilt, op->name);
+
+         if (unbuilt) {
+            ptx_nir_fail(ctx, line, "the .global object %s (declared at line %u) "
+                  "has no initializer: it is a writable global variable, which "
+                  "is not built yet (only constant data is); give it an "
+                  "initializer to make it constant data",
+                  op->name, (unsigned)(uintptr_t)unbuilt - 1);
+            return NULL;
+         }
 
          /*
           * CloudBSD fork: a name that is declared somewhere else is not
