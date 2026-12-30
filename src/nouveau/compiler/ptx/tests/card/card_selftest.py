@@ -195,7 +195,7 @@ FSIZE_LIMIT = 64
 
 # The programs there must be, written here and not taken from the generator: one less than this list is a program never tried.
 EXPECTED_PROGRAMS = (
-    "int_arith int_hilo int_bits int_div int_wide int_select int_perm unit_error f32_arith f32_ftz f32_roots f32_approx "
+    "int_arith int_hilo int_bits int_div int_wide int_select int_perm unit_error f32_arith f32_ftz f32_roots f32_approx f32_unit f32_directed f32_directed_roots "
     "f32_cvt f32_packed f8_pack f4_pack f8_unpack f4_unpack f32x2 minmax3 f32_setp atomics shared_reverse shared_reduce warp_shuffle local_memory "
     "const_tables cp_async calls loops recursion param_width recursion_shared recursion_frames").split()
 

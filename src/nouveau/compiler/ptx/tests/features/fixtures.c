@@ -14,6 +14,9 @@ static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d);
 
 static uint64_t
+ev_phi(struct ev *e, nir_phi_instr *phi);
+
+static uint64_t
 ev_def_component(struct ev *e, nir_def *d, unsigned comp);
 
 static uint64_t
@@ -238,7 +241,7 @@ ev_def(struct ev *e, nir_def *d)
       if (e->key[i] == d)
          return e->val[i];
    }
-   v = ev_def_uncached(e, d);
+   v = nir_def_instr(d)->type == nir_instr_type_phi ? ev_phi(e, nir_instr_as_phi(nir_def_instr(d))) : ev_def_uncached(e, d);
    if (e->n < ARRAY_SIZE(e->key)) {
       e->key[e->n] = d;
       e->val[e->n++] = v;
@@ -457,6 +460,37 @@ ldc_param_read(struct ev *e, const nir_intrinsic_instr *i)
    if (i->def.bit_size == 64)
       return v | ((uint64_t)(off / 4 + 1 < ARRAY_SIZE(e->in) ? e->in[off / 4 + 1] : 0) << 32);
    return v >> shift;
+}
+
+/*
+ * A phi after an if: the value of the branch the condition takes (only that branch is evaluated, so a long path that is not taken costs
+ * nothing).  The builder makes this pair and nothing else, so another shape is not computed.
+ */
+static uint64_t
+ev_phi(struct ev *e, nir_phi_instr *phi)
+{
+   nir_cf_node *prev = nir_cf_node_prev(&phi->instr.block->cf_node);
+   nir_if *nif;
+   nir_block *pred;
+
+   if (!prev || prev->type != nir_cf_node_if) {
+      e->bad = true;
+      return 0;
+   }
+   nif = nir_cf_node_as_if(prev);
+   if (ev_def(e, nif->condition.ssa) & 1) {
+      pred = nir_if_last_then_block(nif);
+      e->phi_then++;
+   } else {
+      pred = nir_if_last_else_block(nif);
+      e->phi_else++;
+   }
+   nir_foreach_phi_src(src, phi) {
+      if (src->pred == pred)
+         return ev_def(e, src->src.ssa);
+   }
+   e->bad = true;
+   return 0;
 }
 
 static uint64_t

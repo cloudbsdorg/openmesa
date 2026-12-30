@@ -27,4 +27,12 @@ ptx_nir_refuse_modifiers_float(struct ptx_nir_ctx *ctx, const struct ptx_insn *i
 bool
 ptx_nir_float_rounding(const struct ptx_insn *insn, enum ptx_round *mode);
 
+/* After code that made blocks of its own (the two paths of the f64 division): the block the builder is in is the current one. */
+static inline void
+ptx_nir_sync_block(struct ptx_nir_ctx *ctx)
+{
+   if (ctx->block)
+      ctx->block = nir_cursor_current_block(ctx->b.cursor);
+}
+
 #endif

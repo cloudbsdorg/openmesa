@@ -93,8 +93,7 @@ ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 bool
 ptx_nir_refuse_modifiers_float(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
-   return ptx_nir_has_modifier(insn, "f64") ? ptx_nir_refuse_modifiers_directed(ctx, insn)
-                                            : ptx_nir_refuse_modifiers(ctx, insn, false);
+   return ptx_nir_refuse_modifiers_directed(ctx, insn);
 }
 
 bool

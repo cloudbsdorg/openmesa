@@ -33,13 +33,43 @@ lower_sqrt_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_
    x = ptx_nir_operand_value(ctx, &insn->operands[1], ty, insn);
    if (!x)
       return false;
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, ptx_nir_sqrt_f64(&ctx->b, x, mode, NULL, NULL), insn->line);
+   x = ptx_nir_sqrt_f64(&ctx->b, x, mode, NULL, NULL);
+   ptx_nir_sync_block(ctx);
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, x, insn->line);
+}
+
+/*
+ * CloudBSD fork (Track #3063): sqrt.approx{.ftz}.f32 is the square root of the unit of the hardware (NIR's fsqrt); .ftz flushes the denormals
+ * of the operand and of the result.  The host cannot judge the unit: a card row measures its error (the bound of the ISA is not asserted: the
+ * tree keeps no text of the ISA).
+ */
+static bool
+lower_sqrt_approx(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_ty *ty)
+{
+   bool ftz = ptx_nir_has_modifier(insn, "ftz");
+   nir_def *x, *r;
+
+   if (ptx_nir_has_modifier(insn, "rn") || ptx_nir_has_modifier(insn, "rz") || ptx_nir_has_modifier(insn, "rm") ||
+       ptx_nir_has_modifier(insn, "rp")) {
+      ptx_nir_fail(ctx, insn->line, "sqrt.f32 names both a rounding and .approx: write one of them");
+      return false;
+   }
+   x = ptx_nir_operand_value(ctx, &insn->operands[1], ty, insn);
+   if (!x)
+      return false;
+   if (ftz)
+      x = ptx_nir_flush_denormal(ctx, x, ty);
+   r = nir_fsqrt(&ctx->b, x);
+   if (ftz)
+      r = ptx_nir_flush_denormal(ctx, r, ty);
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }
 
 bool
 ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    struct ptx_nir_ty ty;
+   enum ptx_round mode;
    bool ftz;
    nir_def *x, *r;
 
@@ -58,16 +88,17 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                             ".%s: drop .ftz", ptx_type_name(ty.type));
       return false;
    }
-   if (ptx_nir_has_modifier(insn, "approx")) {
-      ptx_nir_fail(ctx, insn->line, "the instruction sqrt.approx is not "
-                            "supported yet: write sqrt.rn");
+   if (ptx_nir_has_modifier(insn, "approx") && ty.type != PTX_TYPE_F32) {
+      ptx_nir_fail(ctx, insn->line, "the instruction sqrt.approx exists for f32 only, not for "
+                            ".%s: write sqrt.rn", ptx_type_name(ty.type));
       return false;
    }
    if (ty.type == PTX_TYPE_F64)
       return lower_sqrt_f64(ctx, insn, &ty);
-   if (!ptx_nir_has_modifier(insn, "rn")) {
-      ptx_nir_fail(ctx, insn->line, "sqrt needs a form: .rn (the square root "
-                            "rounded to nearest even)");
+   if (ptx_nir_has_modifier(insn, "approx"))
+      return lower_sqrt_approx(ctx, insn, &ty);
+   if (!ptx_nir_float_rounding(insn, &mode)) {
+      ptx_nir_fail(ctx, insn->line, "sqrt needs a form: a rounding (.rn, .rz, .rm or .rp)");
       return false;
    }
 
@@ -76,6 +107,13 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    x = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
    if (!x)
       return false;
+
+   /* CloudBSD fork (Track #3063): .rz, .rm and .rp (dirf32.c) */
+   if (mode != PTX_ROUND_RN) {
+      r = ptx_nir_sqrt_f32_directed(&ctx->b, x, mode, ftz);
+      ptx_nir_sync_block(ctx);
+      return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+   }
 
    if (ftz)
       x = ptx_nir_flush_denormal(ctx, x, &ty);

@@ -99,6 +99,7 @@ is_nan_bits(uint64_t v)
 
 struct tally {
    unsigned total, bad, shown;
+   unsigned short_path, long_path; /* the cases the exponent test sent to each path */
 };
 
 /* One case: the operation, its mode, how far the model of the approximation is moved, the operands and the wanted bits. */
@@ -116,6 +117,8 @@ run_case(struct shader *sh, struct tally *t, const struct case_in *c)
    uint64_t got = ev_def(&e, sh->res);
 
    t->total++;
+   t->short_path += e.phi_then;
+   t->long_path += e.phi_else;
    if (e.bad || (c->want_nan ? !is_nan_bits(got) : got != c->want)) {
       t->bad++;
       if (t->shown++ < MAX_SHOWN)
@@ -295,8 +298,11 @@ report_file_run(struct file_run *fr)
 		for (int m = 0; m < MODES; m++) {
 			snprintf(name, sizeof(name), "%s.%s.f64 is the exact result for every case of the file", op_names[o], mode_names[m]);
 			check(fr->tt[o][m].bad == 0, name, "%u of %u cases are wrong", fr->tt[o][m].bad, fr->tt[o][m].total);
-			printf("# %s.%s.f64: %u cases (with three models of the approximation), %u wrong\n", op_names[o], mode_names[m],
-			       fr->tt[o][m].total, fr->tt[o][m].bad);
+			printf("# %s.%s.f64: %u cases (with three models of the approximation), %u wrong; %u took the short path, %u the long one\n",
+			       op_names[o], mode_names[m], fr->tt[o][m].total, fr->tt[o][m].bad, fr->tt[o][m].short_path, fr->tt[o][m].long_path);
+			snprintf(name, sizeof(name), "%s.%s.f64: the cases of the file take the short path and the long one", op_names[o], mode_names[m]);
+			check(fr->tt[o][m].short_path > 0 && fr->tt[o][m].long_path > 0, name, "short %u, long %u", fr->tt[o][m].short_path,
+			      fr->tt[o][m].long_path);
 			for (unsigned k = 0; k < ARRAY_SIZE(file_deltas); k++) {
 				if (fr->sh[o][m][k]) {
 					ralloc_free(fr->sh[o][m][k]->s);

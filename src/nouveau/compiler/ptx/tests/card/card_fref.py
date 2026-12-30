@@ -115,6 +115,50 @@ def rcp(a):
     return div(0x3f800000, a)
 
 
+def _exponent_of(q):
+    """e with 2**e <= q < 2**(e + 1), for a positive Fraction."""
+    e = q.numerator.bit_length() - q.denominator.bit_length()
+    if Fraction(2) ** e > q:
+        e -= 1
+    return e
+
+
+def _directed(m, root, neg, mode):
+    """The pattern (without the sign) of the positive value m (or its square root) rounded as the mode says for a result of that sign."""
+    away = (mode == "rp" and not neg) or (mode == "rm" and neg)
+    grid_e = max((_exponent_of(m) // 2 if root else _exponent_of(m)), -126)
+    if grid_e >= 128:
+        return INF if away else 0x7f7fffff
+    step = Fraction(2) ** (grid_e - 23)
+    n = m / step ** 2 if root else m / step
+    r = math.isqrt(n.numerator // n.denominator) if root else n.numerator // n.denominator
+    exact = (r * r == n) if root else (n == r)
+    if not exact and away:
+        r += 1
+    bits = to_f32(r * step)
+    return bits if bits < INF else (INF if away else 0x7f7fffff)
+
+
+def div_dir(a, b, mode):
+    """div.rz, .rm or .rp of two f32 patterns: the exact quotient rounded toward zero, down or up."""
+    va, vb = val(a), val(b)
+    if not (finite(va) and finite(vb)) or va == 0 or vb == 0:
+        return div(a, b)
+    s = sign_of(a) ^ sign_of(b)
+    return s << 31 | _directed(abs(va / vb), False, bool(s), mode)
+
+
+def rcp_dir(a, mode):
+    return div_dir(0x3f800000, a, mode)
+
+
+def sqrt_dir(a, mode):
+    va = val(a)
+    if va == "nan" or not finite(va) or va == 0 or sign_of(a):
+        return sqrt(a)
+    return _directed(Fraction(va), True, False, mode)
+
+
 def num(v):
     """A value that Python can order: the infinities are floats."""
     return {"inf": math.inf, "-inf": -math.inf}.get(v, v)

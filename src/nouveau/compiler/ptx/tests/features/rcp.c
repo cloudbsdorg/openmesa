@@ -95,8 +95,7 @@ test_rcp(void)
    refused("rcp without a form",
            ".visible .entry k()\n{\n\t.reg .f32 %f<3>;\n"
            "\trcp.f32 %f1, %f2;\n\tret;\n}\n", "k",
-           "rcp.f32 needs a form: .rn (the reciprocal rounded to nearest even) "
-           "or .approx");
+           "rcp.f32 needs a form: a rounding (.rn, .rz, .rm or .rp) or .approx");
 }
 
 /* The bits of the reciprocal of the host: 1.0/x of a double, rounded once. */

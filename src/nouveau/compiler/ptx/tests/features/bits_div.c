@@ -416,10 +416,13 @@ test_div_forms(void)
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
            "\tdiv.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k",
            "div.f32 needs a form");
-   refused("div.rz.f32 is refused",
+   accepted(ctx, "div.rz.f32 lowers (Track #3063: the directed roundings of f32 are built, see dirf32.c)",
+            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
+            "\tdiv.rz.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k");
+   refused("div.rz.rm.f32 names two roundings",
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
-           "\tdiv.rz.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k",
-           "the modifier rz of the instruction div is not supported yet");
+           "\tdiv.rz.rm.f32 %r3, %r1, %r2;\n\tret;\n}\n", "k",
+           "names 2 roundings");
    refused("div.rn.f32 with two operands is refused",
            ".visible .entry k()\n{\n\t.reg .b32 %r<4>;\n"
            "\tdiv.rn.f32 %r3, %r1;\n\tret;\n}\n", "k", "takes 3 operands");

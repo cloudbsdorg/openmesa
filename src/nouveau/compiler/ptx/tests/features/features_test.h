@@ -41,6 +41,7 @@ struct ev {
    const nir_def *key[1024];
    uint64_t val[1024];
    unsigned n;
+   unsigned phi_then, phi_else; /* the branches a phi took: the short path of div64 and the long one */
    const nir_shader *shader; /* the shader the values are of: the model of the scratch reads its stores */
 };
 
@@ -158,6 +159,6 @@ feature_group
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
    run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_forms, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,
-   run_cvt_pack, run_cvt_f8, run_cpasync, run_gates, run_sqrtrn, run_div64, run_formcheck, run_recursion, run_recursion_safety, run_recursion_gen, run_paramwidth;
+   run_cvt_pack, run_cvt_f8, run_cpasync, run_gates, run_sqrtrn, run_div64, run_dirf32, run_formcheck, run_recursion, run_recursion_safety, run_recursion_gen, run_paramwidth;
 
 #endif

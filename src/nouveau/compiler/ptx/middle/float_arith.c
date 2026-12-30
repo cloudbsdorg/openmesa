@@ -90,6 +90,7 @@ ptx_nir_div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    const struct ptx_nir_ty f32 = { 32, true, true, PTX_TYPE_F32 };
    bool ftz = ptx_nir_has_modifier(insn, "ftz");
+   enum ptx_round mode;
    nir_def *r;
 
    if (ptx_nir_has_modifier(insn, "approx") || ptx_nir_has_modifier(insn, "full")) {
@@ -104,8 +105,14 @@ ptx_nir_div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return ftz ? ptx_nir_flush_denormal(ctx, q, &f32) : q;
    }
 
+   if (ptx_nir_float_rounding(insn, &mode) && mode != PTX_ROUND_RN) {
+      /* CloudBSD fork (Track #3063): .rz, .rm and .rp (dirf32.c) */
+      r = ptx_nir_div_f32_directed(&ctx->b, a, b, mode, ftz);
+      ptx_nir_sync_block(ctx);
+      return r;
+   }
    if (!ptx_nir_has_modifier(insn, "rn")) {
-      ptx_nir_fail(ctx, insn->line, "div.f32 needs a form: .rn (IEEE), .approx or "
+      ptx_nir_fail(ctx, insn->line, "div.f32 needs a form: .rn (IEEE), .rz, .rm, .rp, .approx or "
                             ".full; write div.rn.f32 for IEEE division");
       return NULL;
    }
@@ -135,7 +142,9 @@ ptx_nir_div_f64_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_d
       ptx_nir_fail(ctx, insn->line, "div.f64 needs a rounding mode: write div.rn.f64 (or .rz, .rm, .rp)");
       return NULL;
    }
-   return ptx_nir_div_f64(&ctx->b, a, b, mode, NULL, NULL);
+   a = ptx_nir_div_f64(&ctx->b, a, b, mode, NULL, NULL);
+   ptx_nir_sync_block(ctx);
+   return a;
 }
 
 /*

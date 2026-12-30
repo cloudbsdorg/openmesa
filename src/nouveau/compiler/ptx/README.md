@@ -80,9 +80,12 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constaddr.c` | what the kind of an address allows: the refusals, and the space an access through an address of a kind reads |
 | `middle/bitwise.c` | and, or, xor, not, shifts and setp |
 | `middle/modifiers.c` | the modifiers that have no meaning in the builder (refused by name), and one rounding at most |
-| `middle/rcp64.c` | rcp.rn.f64 |
-| `middle/div64.c` | div.f64, and rcp.f64 of the directed roundings, correctly rounded in .rn, .rz, .rm and .rp: the quotient by the reciprocal and exact fused steps, the rounding by an integer move of one unit from the sign of the exact remainder |
-| `middle/sqrt64.c` | sqrt.f64 correctly rounded in the four roundings: the root from the seed of the inverse root, the exact remainder deciding the last bit |
+| `middle/rcp64.c` | rcp.rn.f64, correctly rounded for every input, and the instruction rcp of f32 (.rn, .rz, .rm, .rp, .approx, .ftz) |
+| `middle/div64.c` | div.f64, and rcp.f64 of the directed roundings, correctly rounded in .rn, .rz, .rm and .rp: the quotient by the reciprocal and exact fused steps, the rounding by an integer move of one unit from the sign of the exact remainder; the branch on the exponent (fast64.c) sends operands well inside the range to the short path |
+| `middle/sqrt64.c` | sqrt.f64 correctly rounded in the four roundings: the root from the seed of the inverse root, the exact remainder deciding the last bit, with a short path for a root well inside the range |
+| `middle/dirf32.c` | div, rcp and sqrt of f32 with .rz, .rm and .rp (and .ftz): the result to nearest moved by one unit of the bits by the sign of an exact remainder computed in f64 |
+| `middle/modrelocs.c` | the addresses inside the values of a .global object (a table of pointers): noted when the value is read, resolved when the layout of the module is done |
+| `middle/fast64.c` | the short path of div, rcp and sqrt of f64: operands with an exponent in 2^-480 .. 2^480 need no scaling of denormals, no special case and no correctly rounded reciprocal; the branch on the exponent, the approximations from single precision, the quotient with one exact remainder |
 | `middle/ex2.c` | ex2.approx and lg2.approx of an f32 (the hardware approximations) |
 | `middle/minmax3.c` | min and max of three f32 values (sm_100) |
 | `middle/f32x2.c` | add, sub, mul and fma of two f32 in a 64-bit register (sm_100), and the arithmetic forms that have a builder of their own |
@@ -120,8 +123,6 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constdata.c` | the initializers: constant data of `.const` and `.global`, the stores of `.local` |
 | `middle/link.c` | the link of a module against our libdevice |
 | `middle/layout.c` | the layout of the state spaces |
-| `middle/modrelocs.c` | the addresses inside the values of a `.global` object (tables of pointers) |
-| `middle/ptx_nir_modrelocs.h` | the noted addresses and their functions (`modrelocs.c`) |
 | `middle/callgraph.c` | the walk of the calls and the layout of a module |
 | `middle/div.c` | div.rn.f32 from fused multiply-adds |
 | `middle/lower.c` | ptx_nir_lower: the lowering for NAK |
@@ -141,6 +142,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `tests/features/cvt_f8.c` | cvt to e4m3x2, e5m2x2 and e2m1x2: every code, every midpoint and the floats at each side of it, the specials and random patterns against a reference that decodes the format from its definition and takes the nearest code (the even one at a tie); three planted faults of the reference must be found; the refusals by name |
 | `tests/features/cpasync.c` | cp.async: the mask of src-size against a byte-by-byte host reference, the loads and stores of each form (a load that src-size may stop runs under a condition), the refusals |
 | `tests/features/gates.c` | the checks in front of a form: the target of f32x2 and of min and max of three inputs (sm_100), the modifiers cvta refuses |
+| `tests/features/dirf32.c` | div, rcp and sqrt of f32 with .rz, .rm and .rp and .ftz (the NIR of dirf32.c evaluated, and the instructions built from PTX) against the host with its rounding mode set |
+| `tests/f32dir_sweep.c` | the same sequence in C over every f32 (rcp, sqrt) and as many pairs (div), against the host: `--stride 1` is all 2^32, the test runs every 4099th |
 | `tests/features/sqrtrn.c` | sqrt.rn.f32 against the host root for every class of input, the hard cases near the midpoints, and the approximation of the unit off by up to its documented error either way |
 | `tests/ptx_layout_test.c` | the layout test |
 | `tests/ptx_chips_test.c` | the SM registry test |
@@ -691,20 +694,10 @@ of the objects (`mov.b64 %rd, table` is the offset; `cvta.const` and
 initializer zero fills the elements it leaves out (the ISA, as clang writes
 a string without its last zero); a value must fit its element, an integer is refused in a float table
 (write the bits as `0f` or `0d`) and the address of an object is not a value
-yet.  A `.const` object is read only: a store to it is refused.  `nvptx-compile` writes
-the bytes after the code of each kernel in an image of version 2
-(`NVPTXIMG 2`; an image with no data stays version 1) and reports
-`const_bytes`; the launch must bind them.
-
-A `.global` object, with or without values, is writable (an initialized one too) and lives in the
-module data region: one block of device memory the launch allocates, fills
-with the values and points constant buffer 0 at (offset 0x18, a 64-bit
-address).  The address of the object is that value plus the offset the
-compiler gave it, so `mov.u64 %rd, tab` and `ld.global [tab+8]` both work.
-The image describes the region with a `module` line and one `var` line per
-object, before the first entry; the grammar is in `nvptx-compile.1`.  An
-`.extern .global` declaration is not an object: a kernel that uses its name is
-refused as undeclared, so define the object in the module.  A
+yet.  The object is read only: a store to it is refused, an initialized
+`.global` table included.  `nvptx-compile` writes the bytes after the code of
+each kernel in an image of version 2 (`NVPTXIMG 2`; an image with no table
+stays version 1) and reports `const_bytes`; the launch must bind them.  A
 `.local` initializer is a store of every element at the start of the function
 that declares it.
 
@@ -713,15 +706,10 @@ and the parameters of the kernel, laid out as its `.param` list says, at 0x20
 (at most 32764 bytes of them).  The launch (libnvrm) fills it.
 
 `nvptx-compile --sm N` is the helper libcuda starts: PTX on standard input,
-the answer of `lib/libcuda/cuda_compiler.c` (`NVPTXIMG 1`, or `NVPTXIMG 2`
-for a module with data) on standard
+the answer of `lib/libcuda/cuda_compiler.c` (`NVPTXIMG 1`) on standard
 output, a refusal as exit status 1 with the diagnostic on standard error (a
 wrong command line is 2, and a fault of the compiler itself, an internal error,
 is 3).
-A value of a `.global` object may be the address of another `.global` object
-(`.global .u64 p[2] = {a, b}`: a table of pointers); the image says where
-the base of the region is to be added (`reloc`, `nvptx-compile.1`).  The
-address of a `.const` object in such a value is refused.
 `--json` describes the kernels instead (`nvptx-compile.schema.json`).  See
 `nvptx-compile.1`.  It refuses: bad PTX, an instruction or a form that is not
 supported yet, a `.target` newer than the SM, an SM it does not know,

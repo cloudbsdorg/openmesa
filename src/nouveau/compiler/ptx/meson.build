@@ -61,6 +61,8 @@ libnvptx_nir = static_library(
     'middle/div.c',
     'middle/rcp64.c',
     'middle/div64.c',
+    'middle/fast64.c',
+    'middle/dirf32.c',
     'middle/sqrt64.c',
     'middle/dot.c',
     'middle/flow.c',
@@ -203,6 +205,7 @@ nvptx_features_test = executable(
     files('tests/features/recursion_gen.c'),
     files('tests/features/sqrtrn.c'),
     files('tests/features/div64.c'),
+    files('tests/features/dirf32.c'),
     files('tests/features/formcheck.c'),
     files('tests/features/mem.c'),
     files('tests/features/splitaddr.c'),
@@ -227,6 +230,23 @@ nvptx_features_test = executable(
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
   include_directories : include_directories('.', 'tests', 'tests/features', '..'),
+)
+
+# CloudBSD fork (Track #3063): div, rcp and sqrt of f32 rounded toward zero, minus and plus infinity, over the domain (a sample by default:
+# every 4099th float; run it with --stride 1 for all 2^32).
+nvptx_f32dir_sweep = executable(
+  'f32dir_sweep',
+  files('tests/f32dir_sweep.c'),
+  c_args : ['-O2'],
+  link_args : ['-lm', '-pthread'],
+)
+
+test(
+  'nvptx_f32dir',
+  nvptx_f32dir_sweep,
+  args : ['--jobs', '4', '--stride', '4099'],
+  suite : ['nvptx'],
+  timeout : 600,
 )
 
 nvptx_layout_test = executable(

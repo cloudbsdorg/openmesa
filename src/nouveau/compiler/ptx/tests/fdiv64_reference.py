@@ -149,14 +149,47 @@ def normal(rng, lo=-1022, hi=1023):
     return (rng.getrandbits(1) << 63) | ((rng.randint(lo, hi) + BIAS) << FRACTION) | rng.getrandbits(FRACTION)
 
 
-def near_halfway_quotient(rng):
+# The window of the short path (middle/fast64.c): an exponent field from WINDOW_LO_FIELD to WINDOW_HI_FIELD (2^-480 .. 2^480).  The cases
+# below it put operands and results on both sides of its edges.
+WINDOW_HALF_RANGE = 480  # --window-half: the implementation's own (PTX_F64_WINDOW_HALF_RANGE in ptx_nir.h)
+WINDOW_LO_FIELD = BIAS - WINDOW_HALF_RANGE
+WINDOW_HI_FIELD = BIAS + WINDOW_HALF_RANGE
+WINDOW_MANTISSAS = (0, 1, 1 << 51, (1 << FRACTION) - 1, (1 << FRACTION) - 2, 0x5555555555555, 0xAAAAAAAAAAAAA)
+
+
+def set_window(half):
+    global WINDOW_HALF_RANGE, WINDOW_LO_FIELD, WINDOW_HI_FIELD
+    WINDOW_HALF_RANGE, WINDOW_LO_FIELD, WINDOW_HI_FIELD = half, BIAS - half, BIAS + half
+
+
+def window_operand(rng):
+    """An operand whose exponent field is at or next to an edge of the window (inside, on it and outside), with a mantissa that rounds
+    hard: a power of two, the next number, all ones, a pattern, or random."""
+    field = rng.choice((WINDOW_LO_FIELD - 1, WINDOW_LO_FIELD, WINDOW_LO_FIELD + 1, WINDOW_HI_FIELD - 1, WINDOW_HI_FIELD,
+                        WINDOW_HI_FIELD + 1, BIAS))
+    mant = rng.choice(WINDOW_MANTISSAS) if rng.random() < 0.7 else rng.getrandbits(FRACTION)
+    return (rng.getrandbits(1) << 63) | (field << FRACTION) | mant
+
+
+def window_halfway_quotient(rng):
+    """The hard quotients (within an ulp of a midpoint) of operands that all lie inside the window, the exponent of one at an edge."""
+    a, b = near_halfway_quotient(rng, -WINDOW_HALF_RANGE, WINDOW_HALF_RANGE)
+    edge = rng.choice((WINDOW_LO_FIELD, WINDOW_HI_FIELD))
+    if rng.random() < 0.5:
+        a = (a & ~(0x7FF << FRACTION)) | (edge << FRACTION)
+    else:
+        b = (b & ~(0x7FF << FRACTION)) | (edge << FRACTION)
+    return a, b
+
+
+def near_halfway_quotient(rng, lo=-900, hi=900):
     """(a, b) with a / b within an ulp of the midpoint of two doubles."""
     mb = (1 << FRACTION) | rng.getrandbits(FRACTION)
     mid = (rng.getrandbits(FRACTION) << 1 | 1) | (1 << (FRACTION + 1))  # a 54-bit odd number: a midpoint in [1, 2) times 2**53
     ma = (mid * mb + (1 << 52)) >> 53  # a / b is within 2**-54 of mid / 2**53
     ma += rng.choice((-1, 0, 0, 1))
-    ea = rng.randint(-900, 900)
-    eb = rng.randint(-900, 900)
+    ea = rng.randint(lo, hi)
+    eb = rng.randint(lo, hi)
     if ma < (1 << FRACTION):
         ma = 1 << FRACTION
     if ma >= (1 << (FRACTION + 1)):
@@ -253,6 +286,11 @@ def make_cases(per_mode, seed):
             else:
                 a, b = exact_pair(rng)
             emit("div", mode, a, b)
+        # both sides of the edges of the window of the short path
+        for _ in range(per_mode // 2):
+            emit("div", mode, *(window_operand(rng), window_operand(rng)) if rng.random() < 0.5 else window_halfway_quotient(rng))
+            emit("rcp", mode, window_operand(rng), 0)
+            emit("sqrt", mode, window_operand(rng) & ~(1 << 63) if rng.random() < 0.9 else window_operand(rng), 0)
         for _ in range(per_mode):
             kind = rng.random()
             x = float_to_bits(abs(bits_to_float(rng.getrandbits(64)))) if kind < 0.2 else (
@@ -354,9 +392,11 @@ def main():
     ap.add_argument("--seed", type=int, default=3063)
     ap.add_argument("--out", default="-")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--window-half", type=int, default=WINDOW_HALF_RANGE, help="the half range of the window of the short path")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+    set_window(args.window_half)
     lines = make_cases(args.cases, args.seed)
     out = sys.stdout if args.out == "-" else open(args.out, "w")
     out.write("\n".join(lines) + "\n")

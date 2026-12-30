@@ -71,6 +71,59 @@ def f32_approx():
         note="the bounds of the ISA: ex2 2 ulp, lg2 2^-22 (absolute in (0.5, 2), else relative), rcp 1 ulp")
 
 
+NAN_BITS = 0x7fffffff
+
+
+def unit_ref(fn, bits, inverse=False):
+    """The value of the function of an f32 (bits), as the f32 it rounds to, NaN where the function has none: the bound is relative to it."""
+    x = fr.host_value(bits)
+    if isinstance(x, float) and math.isnan(x):
+        return NAN_BITS
+    try:
+        y = fn(x)
+        y = 1.0 / y if inverse else y
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return NAN_BITS if x < 0 or x != x else (0x7f800000 if x == 0 else NAN_BITS)
+    if math.isinf(y):
+        return 0x7f800000 if y > 0 else 0xff800000
+    return to_f32_float(y)
+
+
+def f32_unit():
+    """Track #3063: rsqrt .approx against the bound quoted from the ISA (exp_log.c), and sqrt, sin and cos .approx measured.  The tree keeps no
+    text of the ISA, so the bounds of those three are not asserted: the largest error is printed in unit_error.txt for someone to read
+    against the manual."""
+    return fprog("f32_unit", 2, [
+        op("rsqrt.approx.f32 {d}, %f1;", lambda a, b: unit_ref(math.sqrt, a, inverse=True), "rsqa:0"),
+        op("sqrt.approx.f32 {d}, %f1;", lambda a, b: unit_ref(math.sqrt, a), "meas:sqrt:0"),
+        op("sin.approx.f32 {d}, %f1;", lambda a, b: unit_ref(math.sin, a), "meas:sin:0"),
+        op("cos.approx.f32 {d}, %f1;", lambda a, b: unit_ref(math.cos, a), "meas:cos:0")],
+        note="rsqrt against 2^-22.9 (as quoted in exp_log.c); sqrt, sin and cos measured only (their bounds are unverified); "
+             "tanh.approx is refused by the compiler (see #3068)",
+        needs_sm=80)
+
+
+def f32_directed():
+    """Track #3063: div and rcp of f32 rounded toward zero, down and up (exact: equal to the bit)."""
+    return fprog("f32_directed", 2, [
+        op("div.rz.f32 {d}, %f1, %f2;", lambda a, b: fr.div_dir(a, b, "rz")), op("div.rm.f32 {d}, %f1, %f2;", lambda a, b: fr.div_dir(a, b, "rm")),
+        op("div.rp.f32 {d}, %f1, %f2;", lambda a, b: fr.div_dir(a, b, "rp")), op("rcp.rz.f32 {d}, %f1;", lambda a, b: fr.rcp_dir(a, "rz")),
+        op("rcp.rm.f32 {d}, %f2;", lambda a, b: fr.rcp_dir(b, "rm")), op("rcp.rp.f32 {d}, %f1;", lambda a, b: fr.rcp_dir(a, "rp"))],
+        note="the directed roundings: equal to the bit, NaN against any NaN")
+
+
+def f32_directed_roots():
+    """Track #3063: sqrt of f32 rounded toward zero, down and up, and the quotient, reciprocal and root with .ftz."""
+    z = fr.ftz
+    return fprog("f32_directed_roots", 2, [
+        op("sqrt.rz.f32 {d}, %f1;", lambda a, b: fr.sqrt_dir(a, "rz")), op("sqrt.rm.f32 {d}, %f2;", lambda a, b: fr.sqrt_dir(b, "rm")),
+        op("sqrt.rp.f32 {d}, %f1;", lambda a, b: fr.sqrt_dir(a, "rp")),
+        op("div.rz.ftz.f32 {d}, %f1, %f2;", lambda a, b: z(fr.div_dir(z(a), z(b), "rz"))),
+        op("rcp.rp.ftz.f32 {d}, %f1;", lambda a, b: z(fr.rcp_dir(z(a), "rp"))),
+        op("sqrt.rm.ftz.f32 {d}, %f1;", lambda a, b: z(fr.sqrt_dir(z(a), "rm")))],
+        note="the directed roundings with and without .ftz: equal to the bit, NaN against any NaN")
+
+
 def f32_cvt():
     def s32_of(rounding):
         return lambda a, b: fr.to_s32_sat(fr.val(a), rounding)
@@ -273,4 +326,4 @@ def to_f32_float(x):
     return to_f32(Fraction(x))
 
 
-PROGRAMS = [unit_error, f32_arith, f32_ftz, f32_roots, f32_approx, f32_cvt, f32_packed, f8_pack, f4_pack, f8_unpack, f4_unpack, f32x2, minmax3, f32_setp]
+PROGRAMS = [unit_error, f32_arith, f32_ftz, f32_roots, f32_approx, f32_unit, f32_directed, f32_directed_roots, f32_cvt, f32_packed, f8_pack, f4_pack, f8_unpack, f4_unpack, f32x2, minmax3, f32_setp]

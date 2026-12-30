@@ -216,11 +216,12 @@ check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    bool float_mad = op->is_mad && (ptx_nir_has_modifier(insn, "f32") ||
                                    ptx_nir_has_modifier(insn, "f64"));
-   /* CloudBSD fork (Track #3063): the f64 quotient is built for the four roundings. */
-   bool f64_div = !strcmp(insn->opcode, "div") && ptx_nir_has_modifier(insn, "f64");
+   /* CloudBSD fork (Track #3063): the f32 and f64 quotients are built for the four roundings. */
+   bool float_div = !strcmp(insn->opcode, "div") &&
+                    (ptx_nir_has_modifier(insn, "f64") || ptx_nir_has_modifier(insn, "f32"));
 
    return ptx_nir_check_form(ctx, insn, op->is_mad ? 4 : 3, true) &&
-          (f64_div ? ptx_nir_refuse_modifiers_directed(ctx, insn) :
+          (float_div ? ptx_nir_refuse_modifiers_directed(ctx, insn) :
                      ptx_nir_refuse_modifiers(ctx, insn, float_mad)) &&
           ptx_nir_ty_of_insn(ctx, insn, ty) && check_arith_form(ctx, insn, op, ty) &&
           (!op->is_mad || ptx_nir_check_fmad_form(ctx, insn, ty));
@@ -408,67 +409,6 @@ ptx_nir_lower_neg(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       r = nir_ixor(&ctx->b, a, nir_imm_int(&ctx->b, PTX_NIR_F16X2_SIGNS));
    else
       r = nir_build_alu1(&ctx->b, ty.is_float ? nir_op_fneg : nir_op_ineg, a);
-   if (ftz)
-      r = ptx_nir_flush_denormal(ctx, r, &ty);
-
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
-}
-
-/*
- * rcp.f32.  The ISA has two forms: .rn is the reciprocal rounded to nearest
- * even, which is the same value as 1.0/x under div.rn.f32, so it is built
- * with the same code (the hardware reciprocal alone is up to a few ulps off);
- * .approx is the reciprocal the hardware gives, which NIR's frcp is.  .ftz
- * is a form of both: it flushes the denormals of the operand and of the
- * result, before and after the reciprocal.  .sat is refused by the modifier
- * check, as the builder refuses it everywhere but fma and mad.
- */
-bool
-ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
-{
-   struct ptx_nir_ty ty;
-   bool approx, ftz;
-   nir_def *x, *r;
-
-   if (!ptx_nir_check_form(ctx, insn, 2, true) ||
-       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
-       !ptx_nir_refuse_modifiers_float(ctx, insn))
-      return false;
-
-   if (ty.is_float && ty.bits == 64)
-      return ptx_nir_lower_rcp_f64(ctx, insn, &ty);
-   if (ty.type != PTX_TYPE_F32) {
-      ptx_nir_fail(ctx, insn->line, "the instruction rcp is supported for f32 and f64 only");
-      return false;
-   }
-
-   approx = ptx_nir_has_modifier(insn, "approx");
-   ftz = ptx_nir_has_modifier(insn, "ftz");
-
-   if (!approx && !ptx_nir_has_modifier(insn, "rn")) {
-      ptx_nir_fail(ctx, insn->line, "rcp.f32 needs a form: .rn (the reciprocal "
-                            "rounded to nearest even) or .approx");
-      return false;
-   }
-   if (approx && ptx_nir_has_modifier(insn, "rn")) {
-      ptx_nir_fail(ctx, insn->line, "rcp.f32 names both .rn and .approx: write "
-                            "one of them");
-      return false;
-   }
-
-   x = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
-   if (!x)
-      return false;
-
-   if (ftz)
-      x = ptx_nir_flush_denormal(ctx, x, &ty);
-
-   if (approx)
-      r = nir_frcp(&ctx->b, x);
-   else
-      r = ptx_nir_div_rn_f32(&ctx->b, nir_imm_float(&ctx->b, 1.0f), x, NULL,
-                             NULL);
-
    if (ftz)
       r = ptx_nir_flush_denormal(ctx, r, &ty);
 

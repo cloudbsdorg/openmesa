@@ -90,7 +90,7 @@ static void
 test_refused_forms(void)
 {
    refused_insn("rcp.rn.approx names two forms", "rcp.rn.approx.f32 %f1, %f2;",
-                "rcp.f32 names both .rn and .approx: write one of them");
+                "rcp.f32 names both a rounding and .approx: write one of them");
    refused_insn("selp.ftz has no ftz form", "selp.ftz.f32 %f1, %f2, %f1, %p1;",
                 "the instruction selp has no .ftz form");
    refused_insn("bfe.ftz has no ftz form", "bfe.u32.ftz %r1, %r2, %r1, %r2;",

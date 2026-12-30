@@ -75,6 +75,7 @@ static void (*const groups_b[])(void) = {
    run_sqrtrn,
    run_splitaddr,
    run_div64,
+   run_dirf32,
    run_formcheck,
 };
 

@@ -200,12 +200,69 @@ enum ptx_round {
 };
 
 /*
+ * The two paths of div, rcp and sqrt of f64 (middle/fast64.c).  An operand whose exponent lies well inside the range of the normal
+ * numbers (ptx_nir_f64_window: 2^-480 to 2^480) and whose result then lies inside it too needs no scaling of denormals, no special case
+ * and no correctly rounded reciprocal: the short path.  Every other operand takes the long path, behind a branch on the exponent, so
+ * that only the lanes that need it run it.  Both give the same bits.  PTX_FDIV64_PATH=short or long (a test and measurement seam, read
+ * when the NIR is built) builds one path alone; a value that is not in the window is then wrong on the short path.
+ */
+/* The half range of the window: the exponents of 2^-N to 2^N (the test reads this line to put its cases on the edges). */
+#define PTX_F64_WINDOW_HALF_RANGE 480
+
+enum ptx_f64_path {
+   PTX_F64_PATH_BOTH,
+   PTX_F64_PATH_SHORT,
+   PTX_F64_PATH_LONG,
+};
+
+enum ptx_f64_path
+ptx_nir_f64_path(void);
+
+/* The two arms of a branch on the window (middle/fast64.c): straight-line code that builds the result of one path. */
+typedef nir_def *(*ptx_f64_arm)(nir_builder *b, const void *args);
+
+nir_def *
+ptx_nir_f64_branch(nir_builder *b, nir_def *cond, ptx_f64_arm short_arm, ptx_f64_arm long_arm, const void *args);
+
+/* Whether the high word of a double (the sign cleared for a quotient, a negative root is outside) has an exponent in the window. */
+nir_def *
+ptx_nir_f64_window(nir_builder *b, nir_def *hi);
+
+/* The approximations of the short path: the reciprocal of a value in [1, 2) and the inverse root of a value in [1, 4), from single precision. */
+nir_def *
+ptx_nir_short_rcp(nir_builder *b, nir_def *x, void *data);
+
+nir_def *
+ptx_nir_short_rsq(nir_builder *b, nir_def *x, void *data);
+
+/*
  * div.rnd.f64 as NIR (middle/div64.c): the IEEE quotient of a and d (the bits of f64 values) rounded as the mode says, for every input:
  * the denormals, the zeros, the infinities and the NaN included.  rcp is the approximation of the reciprocal of a value in [1, 2); NULL
  * takes nir_frcp.  rcp.rnd.f64 of the modes other than .rn is div.rnd.f64 of 1.0.
  */
 nir_def *
 ptx_nir_div_f64(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx_rcp_fn rcp, void *data);
+
+/* The short path of the quotient (middle/fast64.c): a and d inside the window, the result as bits; nothing else is checked. */
+nir_def *
+ptx_nir_div_f64_short(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx_rcp_fn rcp, void *data);
+
+/*
+ * div, rcp and sqrt of f32 rounded as the mode says (middle/dirf32.c): .rz, .rm and .rp (the result to nearest, moved by the sign of an
+ * exact remainder computed in f64).  The operands and the results are the bits of f32 values; ftz flushes denormals before and after.
+ */
+nir_def *
+ptx_nir_div_f32_directed(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, bool ftz);
+
+nir_def *
+ptx_nir_rcp_f32_directed(nir_builder *b, nir_def *x, enum ptx_round mode, bool ftz);
+
+nir_def *
+ptx_nir_sqrt_f32_directed(nir_builder *b, nir_def *x, enum ptx_round mode, bool ftz);
+
+/* Whether a mode rounds the magnitude of a result of this sign up (away from zero) or down (toward it); .rn does neither. */
+void
+ptx_nir_round_dirs(nir_builder *b, enum ptx_round mode, nir_def *neg, nir_def **up, nir_def **down);
 
 /*
  * sqrt.rnd.f64 as NIR (middle/sqrt64.c): the square root of x (the bits of an f64) rounded as the mode says.  rsq is the approximation of

@@ -26,6 +26,9 @@ import card_fmt as fmt
 
 MIN_NORMAL = 0x00800000
 LG2_BOUND = 2.0 ** -22
+# rsqrt.approx: 2^-22.9 relative, the bound quoted from the ISA in tests/features/exp_log.c.  The bounds of sqrt, sin and cos .approx are NOT
+# asserted: the tree keeps no text of the ISA to read them from, so those rows only measure (Track #3063).
+RSQRT_BOUND = 2.0 ** -22.9
 
 
 def words_of(path):
@@ -100,8 +103,22 @@ def log2_bound(got, exp, row, kind):
     return err <= LG2_BOUND if 0.5 < xv < 2.0 else err <= abs(want) * LG2_BOUND
 
 
+def approx_bound(got, exp, row, kind):
+    """rsqrt.approx against the bound quoted from the ISA (kind "rsqa:K": the input is word K of the row)."""
+    k = int(kind.split(":")[1])
+    xv = fmt.host_float(row[k])
+    gv = fmt.host_float(got)
+    if nan32(exp) or math.isinf(xv) or xv == 0 or (exp & 0x7fffffff) >= 0x7f800000:
+        # NaN, infinities and zeros are the ISA's own: equal to the bit (any NaN against any NaN)
+        return same_bits(got, exp, row, kind)
+    if not math.isfinite(gv):
+        return False
+    want = 1.0 / math.sqrt(xv) if xv > 0 else None
+    return want is None and nan32(got) or want is not None and abs(gv - want) <= abs(want) * RSQRT_BOUND
+
+
 COMPARES = {"int": same_int, "bits": same_bits, "half2": same_half2, "f8x2": same_f8x2, "ulp": same_ulp, "ulpf": same_ulp,
-            "lg2": log2_bound, "lg2f": log2_bound}
+            "lg2": log2_bound, "lg2f": log2_bound, "rsqa": approx_bound}
 
 
 def word_ok(got, exp, row, kind):
@@ -115,7 +132,12 @@ MEASURES = {
     "rcp": lambda x, y: 1.0 / x if x != 0 else None,
     "ex2": lambda x, y: 2.0 ** y if -125 < y < 125 else None,
     "lg2": lambda x, y: math.log2(x) if x > 0 and abs(x - 1.0) > 1e-3 else None,
+    # Track #3063: measured, not asserted (the bounds of the ISA for these are not verified); sin and cos in absolute error
+    "sqrt": lambda x, y: math.sqrt(x) if x > 0 else None,
+    "sin": lambda x, y: math.sin(x) if math.isfinite(x) else None,
+    "cos": lambda x, y: math.cos(x) if math.isfinite(x) else None,
 }
+ABSOLUTE = ("sin", "cos")
 
 
 def measure(kind, got, row, acc):
@@ -124,9 +146,9 @@ def measure(kind, got, row, acc):
     x = fmt.host_float(row[int(k)])
     want = MEASURES[label](x, fmt.host_float(row[1]) if len(row) > 1 else 0.0)
     gv = fmt.host_float(got)
-    if want is None or not math.isfinite(gv) or want == 0:
+    if want is None or not math.isfinite(gv) or (want == 0 and label not in ABSOLUTE):
         return
-    rel = (gv - want) / want
+    rel = gv - want if label in ABSOLUTE else (gv - want) / want
     hi, lo, count = acc.setdefault(label, [0.0, 0.0, 0])
     acc[label] = [max(hi, rel), min(lo, rel), count + 1]
 

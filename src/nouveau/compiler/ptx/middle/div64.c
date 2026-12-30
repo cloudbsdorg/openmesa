@@ -36,6 +36,7 @@
 #define F64_EXP_SHIFT 20
 #define F64_FIELD_SHIFT 52
 #define F64_SIGN_HI 0x80000000u
+#define F64_MAG_HI 0x7fffffffu
 #define F64_INF_BITS 0x7ff0000000000000ull
 #define F64_MAX_BITS 0x7fefffffffffffffull
 #define F64_NAN_BITS 0x7ff8000000000000ull
@@ -47,8 +48,8 @@
 /* Below 2^-2 of the grid the result rounds as a number between 0 and 1/2 does: the scale stops there. */
 #define F64_MIN_SCALE (-2)
 
-nir_def *
-ptx_nir_div_f64(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx_rcp_fn rcp, void *data)
+static nir_def *
+div_f64_long(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx_rcp_fn rcp, void *data)
 {
    uint32_t saved = b->fp_math_ctrl;
    nir_def *hi_a, *hi_d, *sign_hi, *sign, *neg, *aa, *dd, *a_nan, *d_nan, *a_inf, *d_inf, *a_zero, *d_zero;
@@ -102,24 +103,7 @@ ptx_nir_div_f64(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx
    rem = nir_ffma(b, nir_fneg(b, pd.mant), q2, numx);
 
    /* The direction of the mode on the magnitude: away from zero (up) or toward it (down); .rn is neither. */
-   switch (mode) {
-   case PTX_ROUND_RN:
-      up = nir_imm_false(b);
-      down = nir_imm_false(b);
-      break;
-   case PTX_ROUND_RZ:
-      up = nir_imm_false(b);
-      down = nir_imm_true(b);
-      break;
-   case PTX_ROUND_RP:
-      up = nir_inot(b, neg);
-      down = neg;
-      break;
-   default:
-      up = neg;
-      down = nir_inot(b, neg);
-      break;
-   }
+   ptx_nir_round_dirs(b, mode, neg, &up, &down);
 
    /* A normal result: q2 moved by an ulp as the mode says, and the exponent put back with an integer add. */
    qn = nir_iadd(b, q2, nir_b2i64(b, nir_iand(b, up, nir_flt(b, DIMM(0.0), rem))));
@@ -152,6 +136,51 @@ ptx_nir_div_f64(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx
    res = nir_bcsel(b, nir_ior(b, nir_ior(b, a_nan, d_nan), nir_ior(b, nir_iand(b, a_zero, d_zero), nir_iand(b, a_inf, d_inf))),
                    IMM64(F64_NAN_BITS), res);
 
+   b->fp_math_ctrl = saved;
+   return res;
+}
+
+struct div_args {
+   nir_def *a, *d;
+   enum ptx_round mode;
+   ptx_rcp_fn rcp;
+   void *data;
+};
+
+static nir_def *
+div_short_arm(nir_builder *b, const void *p)
+{
+   const struct div_args *x = p;
+
+   return ptx_nir_div_f64_short(b, x->a, x->d, x->mode, x->rcp, x->data);
+}
+
+static nir_def *
+div_long_arm(nir_builder *b, const void *p)
+{
+   const struct div_args *x = p;
+
+   return div_f64_long(b, x->a, x->d, x->mode, x->rcp, x->data);
+}
+
+nir_def *
+ptx_nir_div_f64(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx_rcp_fn rcp, void *data)
+{
+   const struct div_args args = { a, d, mode, rcp, data };
+   enum ptx_f64_path path = ptx_nir_f64_path();
+   uint32_t saved = b->fp_math_ctrl;
+   nir_def *res;
+
+   if (path == PTX_F64_PATH_LONG)
+      return div_f64_long(b, a, d, mode, rcp, data);
+   b->fp_math_ctrl = nir_fp_no_fast_math;
+   if (path == PTX_F64_PATH_SHORT)
+      res = ptx_nir_div_f64_short(b, a, d, mode, rcp, data);
+   else
+      res = ptx_nir_f64_branch(b,
+                               nir_iand(b, ptx_nir_f64_window(b, nir_iand_imm(b, nir_unpack_64_2x32_split_y(b, a), F64_MAG_HI)),
+                                        ptx_nir_f64_window(b, nir_iand_imm(b, nir_unpack_64_2x32_split_y(b, d), F64_MAG_HI))),
+                               div_short_arm, div_long_arm, &args);
    b->fp_math_ctrl = saved;
    return res;
 }

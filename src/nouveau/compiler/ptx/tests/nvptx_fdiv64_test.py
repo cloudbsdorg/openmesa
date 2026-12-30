@@ -25,6 +25,13 @@ MODELS = 3
 PAIRS = 12
 
 
+def window_half():
+    """The half range of the window of the short path, from the line of ptx_nir.h that defines it (the cases of the edges follow it)."""
+    with open(os.path.join(HERE, "..", "ptx_nir.h")) as f:
+        m = re.search(r"#define PTX_F64_WINDOW_HALF_RANGE (\d+)", f.read())
+    return int(m.group(1))
+
+
 def count_cases(path):
     """How many cases the file holds for each operation and mode: {"div.rn": n, ...}."""
     counts = {}
@@ -40,7 +47,7 @@ def tally_problems(output, expected):
     """What is wrong with the tallies "# op.mode.f64: N cases (...), W wrong": a missing pair, a count that is not the cases of the file
     times the models, a wrong result, and a file with no case for a pair."""
     seen = {}
-    for m in re.finditer(r"^# (\w+\.\w+)\.f64: (\d+) cases \(with three models of the approximation\), (\d+) wrong$", output, re.M):
+    for m in re.finditer(r"^# (\w+\.\w+)\.f64: (\d+) cases \(with three models of the approximation\), (\d+) wrong(?:;.*)?$", output, re.M):
         seen[m.group(1)] = (int(m.group(2)), int(m.group(3)))
     problems = []
     if len(expected) != PAIRS:
@@ -67,7 +74,7 @@ def main():
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         cases = os.path.join(tmp, "cases.txt")
-        made = subprocess.run([sys.executable, reference, "--cases", str(args.cases), "--seed", str(args.seed), "--out", cases])
+        made = subprocess.run([sys.executable, reference, "--cases", str(args.cases), "--seed", str(args.seed), "--out", cases, "--window-half", str(window_half())])
         if made.returncode:
             print("FAIL the cases could not be made")
             return 1

@@ -45,6 +45,7 @@
 #define F64_INF_BITS 0x7ff0000000000000ull
 #define F64_NAN_BITS 0x7ff8000000000000ull
 #define F64_SIGN_HI 0x80000000u
+#define F64_MAG_HI 0x7fffffffu
 #define F64_MAX_FIELD 2047
 #define F64_BIAS 1023
 #define F64_SUBNORMAL_SCALE 54  /* a denormal times 2^54 is normal, exactly */
@@ -108,8 +109,8 @@ rcp64_denormal(nir_builder *b, nir_def *m, nir_def *y, nir_def *ea)
    return nir_iadd(b, nir_f2u64(b, fl), inc);
 }
 
-nir_def *
-ptx_nir_rcp_rn_f64(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data)
+static nir_def *
+rcp_rn_f64_long(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data)
 {
    uint32_t saved = b->fp_math_ctrl;
    nir_def *hi, *sign, *a, *res, *y, *resf, *shifted, *normal, *rim;
@@ -164,8 +165,120 @@ ptx_nir_lower_rcp_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       return false;
 
    /* CloudBSD fork (Track #3063): the directed reciprocals are the quotient 1 / x (div64.c). */
-   return ptx_nir_store_to_reg(ctx, insn->operands[0].name,
-                               mode == PTX_ROUND_RN ? ptx_nir_rcp_rn_f64(&ctx->b, x, NULL, NULL) :
-                                                      ptx_nir_div_f64(&ctx->b, nir_imm_double(&ctx->b, 1.0), x, mode, NULL, NULL),
-                               insn->line);
+   x = mode == PTX_ROUND_RN ? ptx_nir_rcp_rn_f64(&ctx->b, x, NULL, NULL) :
+                              ptx_nir_div_f64(&ctx->b, nir_imm_double(&ctx->b, 1.0), x, mode, NULL, NULL);
+   ptx_nir_sync_block(ctx);
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, x, insn->line);
+}
+
+struct rcp_args {
+   nir_def *x;
+   ptx_rcp_fn rcp;
+   void *data;
+};
+
+static nir_def *
+rcp_short_arm(nir_builder *b, const void *p)
+{
+   const struct rcp_args *x = p;
+
+   return ptx_nir_div_f64_short(b, DIMM(1.0), x->x, PTX_ROUND_RN, x->rcp, x->data);
+}
+
+static nir_def *
+rcp_long_arm(nir_builder *b, const void *p)
+{
+   const struct rcp_args *x = p;
+
+   return rcp_rn_f64_long(b, x->x, x->rcp, x->data);
+}
+
+nir_def *
+ptx_nir_rcp_rn_f64(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data)
+{
+   const struct rcp_args args = { x, rcp, data };
+   enum ptx_f64_path path = ptx_nir_f64_path();
+   uint32_t saved = b->fp_math_ctrl;
+   nir_def *res;
+
+   if (path == PTX_F64_PATH_LONG)
+      return rcp_rn_f64_long(b, x, rcp, data);
+   b->fp_math_ctrl = nir_fp_no_fast_math;
+   if (path == PTX_F64_PATH_SHORT)
+      res = rcp_short_arm(b, &args);
+   else
+      res = ptx_nir_f64_branch(b, ptx_nir_f64_window(b, nir_iand_imm(b, nir_unpack_64_2x32_split_y(b, x), F64_MAG_HI)), rcp_short_arm,
+                               rcp_long_arm, &args);
+   b->fp_math_ctrl = saved;
+   return res;
+}
+
+/*
+ * rcp.f32.  The ISA has two forms: .rn is the reciprocal rounded to nearest
+ * even, which is the same value as 1.0/x under div.rn.f32, so it is built
+ * with the same code (the hardware reciprocal alone is up to a few ulps off);
+ * .approx is the reciprocal the hardware gives, which NIR's frcp is.  .ftz
+ * is a form of both: it flushes the denormals of the operand and of the
+ * result, before and after the reciprocal.  .sat is refused by the modifier
+ * check, as the builder refuses it everywhere but fma and mad.
+ */
+bool
+ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   struct ptx_nir_ty ty;
+   bool approx, ftz, rounded;
+   enum ptx_round mode;
+   nir_def *x, *r;
+
+   if (!ptx_nir_check_form(ctx, insn, 2, true) ||
+       !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
+       !ptx_nir_refuse_modifiers_float(ctx, insn))
+      return false;
+
+   if (ty.is_float && ty.bits == 64)
+      return ptx_nir_lower_rcp_f64(ctx, insn, &ty);
+   if (ty.type != PTX_TYPE_F32) {
+      ptx_nir_fail(ctx, insn->line, "the instruction rcp is supported for f32 and f64 only");
+      return false;
+   }
+
+   approx = ptx_nir_has_modifier(insn, "approx");
+   ftz = ptx_nir_has_modifier(insn, "ftz");
+
+   rounded = ptx_nir_float_rounding(insn, &mode);
+   if (!approx && !rounded) {
+      ptx_nir_fail(ctx, insn->line, "rcp.f32 needs a form: a rounding (.rn, .rz, .rm or .rp) "
+                            "or .approx");
+      return false;
+   }
+   if (approx && rounded) {
+      ptx_nir_fail(ctx, insn->line, "rcp.f32 names both a rounding and .approx: write "
+                            "one of them");
+      return false;
+   }
+
+   x = ptx_nir_operand_value(ctx, &insn->operands[1], &ty, insn);
+   if (!x)
+      return false;
+
+   /* CloudBSD fork (Track #3063): .rz, .rm and .rp (dirf32.c) */
+   if (rounded && mode != PTX_ROUND_RN) {
+      r = ptx_nir_rcp_f32_directed(&ctx->b, x, mode, ftz);
+      ptx_nir_sync_block(ctx);
+      return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
+   }
+
+   if (ftz)
+      x = ptx_nir_flush_denormal(ctx, x, &ty);
+
+   if (approx)
+      r = nir_frcp(&ctx->b, x);
+   else
+      r = ptx_nir_div_rn_f32(&ctx->b, nir_imm_float(&ctx->b, 1.0f), x, NULL,
+                             NULL);
+
+   if (ftz)
+      r = ptx_nir_flush_denormal(ctx, r, &ty);
+
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }

@@ -178,3 +178,15 @@ ptx_nir_lower_sincos(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    r = ftz ? ptx_nir_flush_denormal(ctx, r, &ty) : r;
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, r, insn->line);
 }
+
+/*
+ * tanh.approx is refused with its reason (#3068): the code generator (NAK) has no operation for the unit that gives the hyperbolic tangent
+ * and aborts on a NIR ftanh, so no path from valid PTX may reach it.
+ */
+bool
+ptx_nir_lower_tanh(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   ptx_nir_fail(ctx, insn->line, "the instruction tanh.approx is not supported yet: the code generator (NAK) has no operation for the "
+                         "tanh of the unit");
+   return false;
+}
