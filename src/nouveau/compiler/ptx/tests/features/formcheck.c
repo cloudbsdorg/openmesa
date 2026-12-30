@@ -184,17 +184,21 @@ report(struct form *forms, unsigned n)
 }
 
 struct line_stats {
-   unsigned lines, malformed;
+   unsigned lines, malformed, over_limit;
 };
 
 /* One line of the file: a form (F) or a case (C) of a form that was declared before it.  False for a line that is neither. */
 static bool
-read_line(struct form *forms, unsigned *n, char *line, char *fields[])
+read_line(struct form *forms, unsigned *n, char *line, char *fields[], bool *over_limit)
 {
    unsigned nf = split_tabs(line, fields, FIELDS_MAX);
    struct form *f;
 
-   if (line[0] == 'F' && nf == 7 && *n < FORMS_MAX) {
+   if (line[0] == 'F' && nf == 7) {
+      if (*n >= FORMS_MAX) {
+         *over_limit = true;
+         return false;
+      }
       f = &forms[(*n)++];
       snprintf(f->id, sizeof(f->id), "%s", fields[1]);
       snprintf(f->insn, sizeof(f->insn), "%s", fields[2]);
@@ -222,7 +226,7 @@ run_formcheck(void)
    static struct form forms[FORMS_MAX];
    unsigned n = 0;
    char line[LINE_MAX_BYTES], *fields[FIELDS_MAX];
-   struct line_stats stats = { 0, 0 };
+   struct line_stats stats = { 0, 0, 0 };
    FILE *file;
 
    if (!path || !*path)
@@ -238,12 +242,19 @@ run_formcheck(void)
       if (line[0] == 0)
          continue;
       stats.lines++;
-      if (!read_line(forms, &n, line, fields))
+      bool over_limit = false;
+
+      if (!read_line(forms, &n, line, fields, &over_limit)) {
          stats.malformed++;
+         stats.over_limit += over_limit;
+      }
    }
+   /* a read error is no end of the file: the lines after it were not checked */
+   check(!ferror(file), "the cases of the forms were read to the end", "the read of %s failed after %u lines", path, stats.lines);
    fclose(file);
    check(stats.malformed == 0, "every line of the cases of the forms is a form or a case of a form",
-         "%u of %u lines are not (no F record for the case, or the wrong number of fields)", stats.malformed, stats.lines);
+         "%u of %u lines are not (no F record for the case, the wrong number of fields, or more than %u forms: %u of them)",
+         stats.malformed, stats.lines, (unsigned)FORMS_MAX, stats.over_limit);
    check(n > 0, "the cases of the forms hold a form", "no F record");
    report(forms, n);
 }

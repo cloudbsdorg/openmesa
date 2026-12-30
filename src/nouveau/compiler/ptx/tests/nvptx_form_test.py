@@ -42,9 +42,15 @@ def count_form_cases(path):
     return counts
 
 
-def form_problems(seen, wanted):
-    """The forms the run reported against the forms of the file: none missing or invented, and every case counted."""
+def form_problems(reports, wanted):
+    """The reports of the run (a list of (form id, cases), in the order they came) against the forms of the file: exactly one report for
+    every form, none twice, none that the file does not hold, and every case counted."""
     problems = []
+    seen = {}
+    for form_id, cases in reports:
+        if form_id in seen:
+            problems.append("%s is reported twice" % form_id)
+        seen[form_id] = cases
     if not wanted:
         problems.append("the cases file holds no form")
     for form_id, count in sorted(wanted.items()):
@@ -73,14 +79,14 @@ def main():
         wanted = count_form_cases(cases)
         run = subprocess.run([os.path.abspath(args.features_test)], env=dict(os.environ, PTX_FORM_CASES=cases), cwd=os.path.join(HERE, "data"),
                              capture_output=True, text=True)
-    seen_forms = {}
+    reports = []
     rows = collections.OrderedDict()
     wrong_forms = []
     for line in run.stdout.splitlines():
         m = re.match(r"# FORM (\S+) (accepted|refused) cases (\d+) wrong (\d+)", line)
         if not m:
             continue
-        seen_forms[m.group(1)] = int(m.group(3))
+        reports.append((m.group(1), int(m.group(3))))
         fam = family(m.group(1))
         r = rows.setdefault(fam, {"accepted": 0, "refused": 0, "cases": 0, "wrong": 0})
         r[m.group(2)] += 1
@@ -98,7 +104,7 @@ def main():
     if run.returncode:
         print("FAIL the features program exits with status %d" % run.returncode)
         return 1
-    problems = form_problems(seen_forms, wanted)
+    problems = form_problems(reports, wanted)
     if problems:
         print("FAIL the forms of the run are not the forms of the file: %s" % "; ".join(problems[:5]))
         return 1

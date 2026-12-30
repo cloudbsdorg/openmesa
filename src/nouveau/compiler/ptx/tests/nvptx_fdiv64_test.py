@@ -43,21 +43,34 @@ def count_cases(path):
     return counts
 
 
-def tally_problems(output, expected):
-    """What is wrong with the tallies "# op.mode.f64: N cases (...), W wrong": a missing pair, a count that is not the cases of the file
-    times the models, a wrong result, and a file with no case for a pair."""
-    seen = {}
-    for m in re.finditer(r"^# (\w+\.\w+)\.f64: (\d+) cases \(with three models of the approximation\), (\d+) wrong(?:;.*)?$", output, re.M):
-        seen[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+def tally_problems(output, expected, minimum):
+    """What is wrong with the exact-result lines and the tallies "# op.mode.f64: N cases (...), W wrong" of the run, read as lists: one
+    of each for every pair of the file, none twice and none of another pair; the cases of a pair are the models times the cases of the
+    file and are at least those asked for; no case is wrong; and the file has cases for all 12 pairs."""
+    pair = r"(\w+)\.(\w+)"
+    tallies = re.findall(r"^# " + pair + r"\.f64: (\d+) cases \(with three models of the approximation\), (\d+) wrong(?:;.*)?$", output, re.M)
+    exact = re.findall(r"^ok - " + pair + r"\.f64 is the exact result for every case of the file$", output, re.M)
     problems = []
     if len(expected) != PAIRS:
         problems.append("the cases file has cases for %d of %d operation/mode pairs" % (len(expected), PAIRS))
-    for key, count in sorted(expected.items()):
-        if key not in seen:
-            problems.append("%s has no tally" % key)
-        elif seen[key][0] != count * MODELS or seen[key][1] != 0:
-            problems.append("%s ran %d cases, %d wrong, the file holds %d" % (key, seen[key][0], seen[key][1], count))
+    for key in sorted(expected):
+        op, mode = key.split(".")
+        mine = [t for t in tallies if t[0] == op and t[1] == mode]
+        if expected[key] < minimum:
+            problems.append("%s: the file holds %d cases, %d were asked for" % (key, expected[key], minimum))
+        if len(mine) != 1:
+            problems.append("%s has %d tallies, not one" % (key, len(mine)))
+        elif int(mine[0][2]) != expected[key] * MODELS or int(mine[0][3]) != 0:
+            problems.append("%s ran %s cases, %s wrong, the file holds %d" % (key, mine[0][2], mine[0][3], expected[key]))
+        if exact.count((op, mode)) != 1:
+            problems.append("%s has %d exact-result checks, not one" % (key, exact.count((op, mode))))
+    known = {tuple(k.split(".")) for k in expected}
+    problems += ["a tally or an exact-result check of %s.%s that the file has no cases for" % t for t in sorted(set(tallies_pairs(tallies) + exact) - known)]
     return problems
+
+
+def tallies_pairs(tallies):
+    return [(t[0], t[1]) for t in tallies]
 
 
 def main():
@@ -91,7 +104,7 @@ def main():
     if bad or len(exact) != 12:
         print("FAIL %d operation/mode checks passed of 12; failing: %s" % (len(exact), "; ".join(bad[:5])))
         return 1
-    problems = tally_problems(run.stdout, expected)
+    problems = tally_problems(run.stdout, expected, args.cases)
     if problems:
         print("FAIL the tallies of the run are not the cases of the file: %s" % "; ".join(problems[:5]))
         return 1
