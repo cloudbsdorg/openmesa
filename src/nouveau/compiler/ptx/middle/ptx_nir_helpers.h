@@ -274,7 +274,7 @@ typedef bool ptx_nir_lower_fn(struct ptx_nir_ctx *ctx,
 ptx_nir_lower_fn
    ptx_nir_lower_atom, ptx_nir_lower_bar, ptx_nir_lower_bfe,
    ptx_nir_lower_bitwise, ptx_nir_lower_brx_idx, ptx_nir_lower_call,
-   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_exp_log, ptx_nir_lower_dot, ptx_nir_lower_griddepcontrol,
+   ptx_nir_lower_count, ptx_nir_lower_cvt, ptx_nir_lower_exp_log, ptx_nir_lower_sincos, ptx_nir_lower_dot, ptx_nir_lower_griddepcontrol,
    ptx_nir_lower_fence, ptx_nir_lower_insn, ptx_nir_lower_ldmatrix,
    ptx_nir_lower_mem, ptx_nir_lower_mma, ptx_nir_lower_mov,
    ptx_nir_lower_neg, ptx_nir_lower_prmt, ptx_nir_lower_rcp,
