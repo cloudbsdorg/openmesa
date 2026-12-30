@@ -178,6 +178,42 @@ ptx_nir_default_rcp(nir_builder *b, nir_def *x, void *data);
 nir_def *
 ptx_nir_rcp_rn_f64(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data);
 
+/* The pieces of the f64 sequences (middle/rcp64.c): a positive finite or zero value as a mantissa in [1, 2) and an exponent (a denormal is
+ * scaled by 2^54 first, which is exact), and the correctly rounded reciprocal of a mantissa. */
+struct ptx_nir_f64_parts {
+   nir_def *mant; /* the double in [1, 2) */
+   nir_def *ea;   /* the unbiased exponent, as a 32-bit integer */
+};
+
+struct ptx_nir_f64_parts
+ptx_nir_f64_split(nir_builder *b, nir_def *a);
+
+nir_def *
+ptx_nir_rcp_mantissa_f64(nir_builder *b, nir_def *m, ptx_rcp_fn rcp, void *data);
+
+/* The four roundings of the ISA (the floating point ones). */
+enum ptx_round {
+   PTX_ROUND_RN,
+   PTX_ROUND_RZ,
+   PTX_ROUND_RM,
+   PTX_ROUND_RP,
+};
+
+/*
+ * div.rnd.f64 as NIR (middle/div64.c): the IEEE quotient of a and d (the bits of f64 values) rounded as the mode says, for every input:
+ * the denormals, the zeros, the infinities and the NaN included.  rcp is the approximation of the reciprocal of a value in [1, 2); NULL
+ * takes nir_frcp.  rcp.rnd.f64 of the modes other than .rn is div.rnd.f64 of 1.0.
+ */
+nir_def *
+ptx_nir_div_f64(nir_builder *b, nir_def *a, nir_def *d, enum ptx_round mode, ptx_rcp_fn rcp, void *data);
+
+/*
+ * sqrt.rnd.f64 as NIR (middle/sqrt64.c): the square root of x (the bits of an f64) rounded as the mode says.  rsq is the approximation of
+ * 1/sqrt of a value in [1, 4); NULL takes nir_frsq.
+ */
+nir_def *
+ptx_nir_sqrt_f64(nir_builder *b, nir_def *x, enum ptx_round mode, ptx_rcp_fn rsq, void *data);
+
 /*
  * Lower the NIR of the builder so that NAK can take it: the memory spaces
  * become explicit memory operations (global, shared, scratch and constant

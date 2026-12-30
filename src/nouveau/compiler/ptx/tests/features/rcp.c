@@ -187,9 +187,9 @@ static void
 test_rcp64_refused(void)
 {
    static const struct ptx_refusal cases[] = {
-      { "rcp.approx.ftz.f64 is refused", "rcp.approx.ftz.f64 %d1, %d2;", "rcp.f64 is supported as rcp.rn.f64 only (the ISA has no .ftz form of the rounded one, and rcp.approx.ftz.f64 is not built yet)" },
-      { "rcp.rn.ftz.f64 is refused", "rcp.rn.ftz.f64 %d1, %d2;", "rcp.f64 is supported as rcp.rn.f64 only (the ISA has no .ftz form of the rounded one, and rcp.approx.ftz.f64 is not built yet)" },
-      { "rcp.f64 without a form is refused", "rcp.f64 %d1, %d2;", "rcp.f64 is supported as rcp.rn.f64 only (the ISA has no .ftz form of the rounded one, and rcp.approx.ftz.f64 is not built yet)" },
+      { "rcp.approx.ftz.f64 is refused", "rcp.approx.ftz.f64 %d1, %d2;", "rcp.f64 is supported as rcp.rn.f64, .rz, .rm and .rp only (the ISA has no .ftz form of the rounded one, and rcp.approx.ftz.f64 is not built yet)" },
+      { "rcp.rn.ftz.f64 is refused", "rcp.rn.ftz.f64 %d1, %d2;", "rcp.f64 is supported as rcp.rn.f64, .rz, .rm and .rp only (the ISA has no .ftz form of the rounded one, and rcp.approx.ftz.f64 is not built yet)" },
+      { "rcp.f64 without a form is refused", "rcp.f64 %d1, %d2;", "rcp.f64 is supported as rcp.rn.f64, .rz, .rm and .rp only (the ISA has no .ftz form of the rounded one, and rcp.approx.ftz.f64 is not built yet)" },
    };
 
    refused_table(cases, ARRAY_SIZE(cases));

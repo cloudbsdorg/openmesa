@@ -242,4 +242,14 @@ bool
 ptx_nir_parse_access_sem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                          struct ptx_nir_access_sem *a);
 
+/* The half-precision forms of arithmetic: refused, or built by their own lowering; the plain forms go on. */
+enum arith_form {
+   ARITH_FORM_PLAIN,
+   ARITH_FORM_DONE,
+   ARITH_FORM_FAILED,
+};
+
+enum arith_form
+ptx_nir_lower_half_forms(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_ty *ty);
+
 #endif

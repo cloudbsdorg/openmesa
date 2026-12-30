@@ -60,6 +60,8 @@ libnvptx_nir = static_library(
     'middle/callgraph.c',
     'middle/div.c',
     'middle/rcp64.c',
+    'middle/div64.c',
+    'middle/sqrt64.c',
     'middle/dot.c',
     'middle/flow.c',
     'middle/minmax3.c',
@@ -200,6 +202,8 @@ nvptx_features_test = executable(
     files('tests/features/recursion_safety.c'),
     files('tests/features/recursion_gen.c'),
     files('tests/features/sqrtrn.c'),
+    files('tests/features/div64.c'),
+    files('tests/features/formcheck.c'),
     files('tests/features/mem.c'),
     files('tests/features/splitaddr.c'),
     files('tests/features/nanosleep.c'),
@@ -265,6 +269,24 @@ test(
   nvptx_features_test,
   suite : ['nvptx'],
   workdir : meson.current_source_dir() / 'tests' / 'data',
+)
+
+# CloudBSD fork (Track #3063): div, rcp and sqrt of f64 in the four roundings against the exact result, made with Python integers.
+test(
+  'nvptx_fdiv64',
+  prog_python,
+  args : [files('tests/nvptx_fdiv64_test.py'), nvptx_features_test, '--cases', '20000'],
+  suite : ['nvptx'],
+  timeout : 1800,
+)
+
+# CloudBSD fork (Track #3063): the forms that promise a rounding (add, sub, mul, fma, mad, cvt) against the exact reference.
+test(
+  'nvptx_forms',
+  prog_python,
+  args : [files('tests/nvptx_form_test.py'), nvptx_features_test, '--cases', '2000'],
+  suite : ['nvptx'],
+  timeout : 1800,
 )
 
 test(

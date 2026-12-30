@@ -394,4 +394,6 @@ ptx_nir_parse_call(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct 
 bool
 ptx_nir_layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module);
 
+#include "ptx_nir_div64.h"
+
 #endif

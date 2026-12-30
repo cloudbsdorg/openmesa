@@ -85,3 +85,59 @@ ptx_nir_refuse_modifiers(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    return ptx_nir_refuse_modifiers_but(ctx, insn, allow_sat, false);
 }
+
+/*
+ * CloudBSD fork (Track #3063): the f64 quotient, reciprocal and root are built for the four roundings, so .rz, .rm and .rp are not
+ * refused for them.  Everything else refuse_modifiers refuses stays refused.
+ */
+bool
+ptx_nir_refuse_modifiers_float(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   return ptx_nir_has_modifier(insn, "f64") ? ptx_nir_refuse_modifiers_directed(ctx, insn)
+                                            : ptx_nir_refuse_modifiers(ctx, insn, false);
+}
+
+bool
+ptx_nir_refuse_modifiers_directed(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   static const char *const directed[] = { "rz", "rm", "rp" };
+   unsigned i, roundings = count_roundings(insn);
+
+   if (roundings > 1) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s names %u roundings: write one", insn->opcode, roundings);
+      return false;
+   }
+   for (i = 0; i < ARRAY_SIZE(ptx_nir_unsupported_mods); i++) {
+      unsigned k;
+      bool is_directed = false;
+
+      for (k = 0; k < ARRAY_SIZE(directed); k++)
+         is_directed |= !strcmp(ptx_nir_unsupported_mods[i], directed[k]);
+      if (!is_directed && ptx_nir_has_modifier(insn, ptx_nir_unsupported_mods[i])) {
+         ptx_nir_fail(ctx, insn->line, "the modifier %s of the instruction %s is not supported yet", ptx_nir_unsupported_mods[i],
+                      insn->opcode);
+         return false;
+      }
+   }
+   return true;
+}
+
+/* The float rounding the instruction names (.rn, .rz, .rm or .rp); false when it names none. */
+bool
+ptx_nir_float_rounding(const struct ptx_insn *insn, enum ptx_round *mode)
+{
+   static const struct {
+      const char *name;
+      enum ptx_round mode;
+   } names[] = {
+      { "rn", PTX_ROUND_RN }, { "rz", PTX_ROUND_RZ }, { "rm", PTX_ROUND_RM }, { "rp", PTX_ROUND_RP },
+   };
+
+   for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
+      if (ptx_nir_has_modifier(insn, names[i].name)) {
+         *mode = names[i].mode;
+         return true;
+      }
+   }
+   return false;
+}

@@ -51,13 +51,8 @@
 #define F64_ULP_FIELD_SHIFT 52
 
 /* The mantissa of a normal double in [1, 2) and its unbiased exponent. */
-struct rcp64_parts {
-   nir_def *mant;
-   nir_def *ea;
-};
-
-static struct rcp64_parts
-rcp64_split(nir_builder *b, nir_def *a)
+struct ptx_nir_f64_parts
+ptx_nir_f64_split(nir_builder *b, nir_def *a)
 {
    nir_def *hi = nir_unpack_64_2x32_split_y(b, a);
    nir_def *sub = nir_ult(b, hi, IMM(1u << F64_EXP_SHIFT));
@@ -65,7 +60,7 @@ rcp64_split(nir_builder *b, nir_def *a)
    nir_def *nhi = nir_unpack_64_2x32_split_y(b, norm);
    nir_def *nlo = nir_unpack_64_2x32_split_x(b, norm);
    nir_def *ea = nir_iadd_imm(b, nir_ushr_imm(b, nhi, F64_EXP_SHIFT), -F64_BIAS);
-   struct rcp64_parts p;
+   struct ptx_nir_f64_parts p;
 
    p.ea = nir_isub(b, ea, nir_bcsel(b, sub, IMM(F64_SUBNORMAL_SCALE), IMM(0)));
    p.mant = nir_pack_64_2x32_split(
@@ -74,8 +69,8 @@ rcp64_split(nir_builder *b, nir_def *a)
 }
 
 /* The correctly rounded 1/m for m in [1, 2), from the approximation rcp. */
-static nir_def *
-rcp64_mantissa(nir_builder *b, nir_def *m, ptx_rcp_fn rcp, void *data)
+nir_def *
+ptx_nir_rcp_mantissa_f64(nir_builder *b, nir_def *m, ptx_rcp_fn rcp, void *data)
 {
    enum { NEWTON_STEPS = 3 };
    nir_def *y = rcp(b, m, data), *e, *half;
@@ -118,7 +113,7 @@ ptx_nir_rcp_rn_f64(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data)
 {
    uint32_t saved = b->fp_math_ctrl;
    nir_def *hi, *sign, *a, *res, *y, *resf, *shifted, *normal, *rim;
-   struct rcp64_parts p;
+   struct ptx_nir_f64_parts p;
 
    if (!rcp)
       rcp = ptx_nir_default_rcp;
@@ -127,8 +122,8 @@ ptx_nir_rcp_rn_f64(nir_builder *b, nir_def *x, ptx_rcp_fn rcp, void *data)
    hi = nir_unpack_64_2x32_split_y(b, x);
    sign = nir_pack_64_2x32_split(b, IMM(0), nir_iand(b, hi, IMM(F64_SIGN_HI)));
    a = nir_fabs(b, x);
-   p = rcp64_split(b, a);
-   y = rcp64_mantissa(b, p.mant, rcp, data);
+   p = ptx_nir_f64_split(b, a);
+   y = ptx_nir_rcp_mantissa_f64(b, p.mant, rcp, data);
 
    /* the exponent field of the result: that of y minus ea */
    resf = nir_isub(b, nir_ushr_imm(b, nir_unpack_64_2x32_split_y(b, y), F64_EXP_SHIFT), p.ea);
@@ -154,9 +149,11 @@ ptx_nir_lower_rcp_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    nir_def *x;
 
+   enum ptx_round mode;
+
    if (ptx_nir_has_modifier(insn, "ftz") || ptx_nir_has_modifier(insn, "approx") ||
-       !ptx_nir_has_modifier(insn, "rn")) {
-      ptx_nir_fail(ctx, insn->line, "rcp.f64 is supported as rcp.rn.f64 only (the "
+       !ptx_nir_float_rounding(insn, &mode)) {
+      ptx_nir_fail(ctx, insn->line, "rcp.f64 is supported as rcp.rn.f64, .rz, .rm and .rp only (the "
                             "ISA has no .ftz form of the rounded one, and "
                             "rcp.approx.ftz.f64 is not built yet)");
       return false;
@@ -166,6 +163,9 @@ ptx_nir_lower_rcp_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (!x)
       return false;
 
+   /* CloudBSD fork (Track #3063): the directed reciprocals are the quotient 1 / x (div64.c). */
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name,
-                               ptx_nir_rcp_rn_f64(&ctx->b, x, NULL, NULL), insn->line);
+                               mode == PTX_ROUND_RN ? ptx_nir_rcp_rn_f64(&ctx->b, x, NULL, NULL) :
+                                                      ptx_nir_div_f64(&ctx->b, nir_imm_double(&ctx->b, 1.0), x, mode, NULL, NULL),
+                               insn->line);
 }

@@ -444,6 +444,21 @@ ev_const_read(struct ev *e, uint64_t offset, unsigned bits)
    return v;
 }
 
+/*
+ * CloudBSD fork (Track #3063): a read of the parameters of the kernel (constant buffer 0) of 64 bits is two words of e->in; one of 16
+ * bits or less is the low bits of its word, shifted by the byte offset inside the word.
+ */
+static uint64_t
+ldc_param_read(struct ev *e, const nir_intrinsic_instr *i)
+{
+   uint64_t off = nir_src_as_uint(i->src[1]), v = e->in[off / 4];
+   unsigned shift = (off % 4) * 8;
+
+   if (i->def.bit_size == 64)
+      return v | ((uint64_t)(off / 4 + 1 < ARRAY_SIZE(e->in) ? e->in[off / 4 + 1] : 0) << 32);
+   return v >> shift;
+}
+
 static uint64_t
 ev_def_uncached(struct ev *e, nir_def *d)
 {
@@ -470,7 +485,7 @@ ev_def_uncached(struct ev *e, nir_def *d)
           nir_src_as_uint(i->src[0]) == PTX_CBUF_INDEX &&
           nir_src_is_const(i->src[1]) &&
           nir_src_as_uint(i->src[1]) / 4 < ARRAY_SIZE(e->in))
-         return e->in[nir_src_as_uint(i->src[1]) / 4];
+         return ldc_param_read(e, i);
       if (i->intrinsic == nir_intrinsic_ldc_nv &&
           nir_src_is_const(i->src[0]) &&
           nir_src_as_uint(i->src[0]) == PTX_CBUF_CONST_INDEX)

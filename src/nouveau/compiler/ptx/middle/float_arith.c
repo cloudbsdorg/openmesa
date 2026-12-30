@@ -119,6 +119,26 @@ ptx_nir_div_f32(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 }
 
 /*
+ * CloudBSD fork (Track #3063): div.f64.  The ISA gives it the four roundings and no other form (no .approx, no .full, no .ftz); one of
+ * them is required.  The quotient is built in div64.c, correctly rounded for every input.
+ */
+nir_def *
+ptx_nir_div_f64_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, nir_def *a, nir_def *b)
+{
+   enum ptx_round mode;
+
+   if (ptx_nir_has_modifier(insn, "approx") || ptx_nir_has_modifier(insn, "full")) {
+      ptx_nir_fail(ctx, insn->line, "div.f64 has no .approx or .full form: write div.rn.f64 (or .rz, .rm, .rp)");
+      return NULL;
+   }
+   if (!ptx_nir_float_rounding(insn, &mode)) {
+      ptx_nir_fail(ctx, insn->line, "div.f64 needs a rounding mode: write div.rn.f64 (or .rz, .rm, .rp)");
+      return NULL;
+   }
+   return ptx_nir_div_f64(&ctx->b, a, b, mode, NULL, NULL);
+}
+
+/*
  * The float forms of mad and fma.  Both are float operations of 32 or 64
  * bits and the ISA requires a rounding mode on them.  Only .rn can be
  * built: NIR has no rounding mode on one operation, so .rz, .rm and .rp are
@@ -254,4 +274,34 @@ ptx_nir_lower_mul_f16x2(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    packed = nir_pack_32_2x16(&ctx->b, nir_fmul(&ctx->b, ua, ub));
    return ptx_nir_store_to_reg(ctx, insn->operands[0].name, packed,
                                insn->line);
+}
+
+enum arith_form
+ptx_nir_lower_half_forms(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_ty *ty)
+{
+   if (ty->type == PTX_TYPE_BF16) {
+      ptx_nir_fail(ctx, insn->line, "the scalar bf16 form of %s is not "
+                            "supported by this compiler: convert the operand "
+                            "with cvt to f32 and use the f32 form",
+                   insn->opcode);
+      return ARITH_FORM_FAILED;
+   }
+   if (ty->type == PTX_TYPE_F16X2) {
+      if (strcmp(insn->opcode, "mul")) {
+         ptx_nir_fail(ctx, insn->line, "%s.rn.f16x2 is not supported by this "
+                               "compiler: only mul.rn.f16x2 is; use %s.rn.f32 "
+                               "if the half rounding is not required",
+                      insn->opcode, insn->opcode);
+         return ARITH_FORM_FAILED;
+      }
+      return ptx_nir_lower_mul_f16x2(ctx, insn, ty) ? ARITH_FORM_DONE : ARITH_FORM_FAILED;
+   }
+   if (ty->type == PTX_TYPE_BF16X2) {
+      ptx_nir_fail(ctx, insn->line, "%s.rn.bf16x2 is not supported by this "
+                            "compiler: convert the bf16 halves to f32 and use "
+                            "%s.rn.f32 if the bf16 rounding is not required",
+                   insn->opcode, insn->opcode);
+      return ARITH_FORM_FAILED;
+   }
+   return ARITH_FORM_PLAIN;
 }

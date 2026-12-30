@@ -216,9 +216,12 @@ check_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    bool float_mad = op->is_mad && (ptx_nir_has_modifier(insn, "f32") ||
                                    ptx_nir_has_modifier(insn, "f64"));
+   /* CloudBSD fork (Track #3063): the f64 quotient is built for the four roundings. */
+   bool f64_div = !strcmp(insn->opcode, "div") && ptx_nir_has_modifier(insn, "f64");
 
    return ptx_nir_check_form(ctx, insn, op->is_mad ? 4 : 3, true) &&
-          ptx_nir_refuse_modifiers(ctx, insn, float_mad) &&
+          (f64_div ? ptx_nir_refuse_modifiers_directed(ctx, insn) :
+                     ptx_nir_refuse_modifiers(ctx, insn, float_mad)) &&
           ptx_nir_ty_of_insn(ctx, insn, ty) && check_arith_form(ctx, insn, op, ty) &&
           (!op->is_mad || ptx_nir_check_fmad_form(ctx, insn, ty));
 }
@@ -318,34 +321,14 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    struct ptx_nir_ty src_ty;
    bool wide = ptx_nir_has_modifier(insn, "wide");
    nir_def *a, *b, *c = NULL, *r;
+   enum arith_form special;
 
    if (!check_arith(ctx, insn, op, &ty))
       return false;
 
-   if (ty.type == PTX_TYPE_BF16) {
-      ptx_nir_fail(ctx, insn->line, "the scalar bf16 form of %s is not "
-                            "supported by this compiler: convert the operand "
-                            "with cvt to f32 and use the f32 form",
-                   insn->opcode);
-      return false;
-   }
-   if (ty.type == PTX_TYPE_F16X2) {
-      if (strcmp(insn->opcode, "mul")) {
-         ptx_nir_fail(ctx, insn->line, "%s.rn.f16x2 is not supported by this "
-                               "compiler: only mul.rn.f16x2 is; use %s.rn.f32 "
-                               "if the half rounding is not required",
-                      insn->opcode, insn->opcode);
-         return false;
-      }
-      return ptx_nir_lower_mul_f16x2(ctx, insn, &ty);
-   }
-   if (ty.type == PTX_TYPE_BF16X2) {
-      ptx_nir_fail(ctx, insn->line, "%s.rn.bf16x2 is not supported by this "
-                            "compiler: convert the bf16 halves to f32 and use "
-                            "%s.rn.f32 if the bf16 rounding is not required",
-                   insn->opcode, insn->opcode);
-      return false;
-   }
+   special = ptx_nir_lower_half_forms(ctx, insn, &ty);
+   if (special != ARITH_FORM_PLAIN)
+      return special == ARITH_FORM_DONE;
 
    /*
     * The result has the width of the register it goes into: a widening
@@ -379,13 +362,12 @@ ptx_nir_lower_arith(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
       b = ptx_nir_widen(ctx, b, &src_ty, dst_ty.bits);
    }
 
-   if (!strcmp(insn->opcode, "div") && ty.is_float && ty.bits == 32) {
-      r = ptx_nir_div_f32(ctx, insn, a, b);
-      if (!r)
-         return false;
-   } else {
+   if (!strcmp(insn->opcode, "div") && ty.is_float && (ty.bits == 32 || ty.bits == 64))
+      r = ty.bits == 32 ? ptx_nir_div_f32(ctx, insn, a, b) : ptx_nir_div_f64_insn(ctx, insn, a, b);
+   else
       r = ptx_nir_mad_result(ctx, insn, op, &ty, &dst_ty, a, b, c);
-   }
+   if (!r)
+      return false;
 
    return store_arith_result(ctx, insn, r, &dst_ty);
 }
@@ -450,7 +432,7 @@ ptx_nir_lower_rcp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    if (!ptx_nir_check_form(ctx, insn, 2, true) ||
        !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
-       !ptx_nir_refuse_modifiers(ctx, insn, false))
+       !ptx_nir_refuse_modifiers_float(ctx, insn))
       return false;
 
    if (ty.is_float && ty.bits == 64)

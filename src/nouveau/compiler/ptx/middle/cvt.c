@@ -34,7 +34,11 @@ float_to_integer(struct ptx_nir_ctx *ctx, nir_def *value,
    nir_def *conv = dst->is_signed ? nir_f2iN(b, value, width) : nir_f2uN(b, value, width);
    nir_def *r;
 
-   r = nir_bcsel(b, nir_flt(b, value, nir_imm_floatN_t(b, lo, src->bits)),
+   /*
+    * CloudBSD fork (Track #3063): lo as a float of the source is -inf when the source is f16 and the result 32 or 64 bits (-2^31 is
+    * not an f16), and no value is below -inf: the test is "lo is at least the value", which -inf passes.
+    */
+   r = nir_bcsel(b, nir_fge(b, nir_imm_floatN_t(b, lo, src->bits), value),
                  nir_imm_intN_t(b, min, width), conv);
    r = nir_bcsel(b, nir_fge(b, value, nir_imm_floatN_t(b, hi, src->bits)),
                  nir_imm_intN_t(b, max, width), r);

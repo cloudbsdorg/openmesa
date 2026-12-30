@@ -19,6 +19,23 @@
  * and of the result, before and after.  The square root of a negative number
  * is NaN, as the ISA says.
  */
+/* CloudBSD fork (Track #3063): the f64 root is built for the four roundings (sqrt64.c). */
+static bool
+lower_sqrt_f64(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_ty *ty)
+{
+   enum ptx_round mode;
+   nir_def *x;
+
+   if (!ptx_nir_float_rounding(insn, &mode)) {
+      ptx_nir_fail(ctx, insn->line, "sqrt.f64 needs a rounding mode: write sqrt.rn.f64 (or .rz, .rm, .rp)");
+      return false;
+   }
+   x = ptx_nir_operand_value(ctx, &insn->operands[1], ty, insn);
+   if (!x)
+      return false;
+   return ptx_nir_store_to_reg(ctx, insn->operands[0].name, ptx_nir_sqrt_f64(&ctx->b, x, mode, NULL, NULL), insn->line);
+}
+
 bool
 ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
@@ -28,7 +45,7 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    if (!ptx_nir_check_form(ctx, insn, 2, true) ||
        !ptx_nir_ty_of_insn(ctx, insn, &ty) ||
-       !ptx_nir_refuse_modifiers(ctx, insn, false))
+       !ptx_nir_refuse_modifiers_float(ctx, insn))
       return false;
 
    if (ty.type != PTX_TYPE_F32 && ty.type != PTX_TYPE_F64) {
@@ -46,6 +63,8 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
                             "supported yet: write sqrt.rn");
       return false;
    }
+   if (ty.type == PTX_TYPE_F64)
+      return lower_sqrt_f64(ctx, insn, &ty);
    if (!ptx_nir_has_modifier(insn, "rn")) {
       ptx_nir_fail(ctx, insn->line, "sqrt needs a form: .rn (the square root "
                             "rounded to nearest even)");
@@ -61,8 +80,8 @@ ptx_nir_lower_sqrt(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (ftz)
       x = ptx_nir_flush_denormal(ctx, x, &ty);
 
-   /* CloudBSD fork: the unit gives an approximation: the rounded root is built from it (sqrtrn.c) */
-   r = ty.type == PTX_TYPE_F32 ? ptx_nir_sqrt_rn_f32(&ctx->b, x, NULL, NULL) : nir_fsqrt(&ctx->b, x);
+   /* CloudBSD fork: the unit gives an approximation: the rounded root is built from it (sqrtrn.c; the f64 root is above) */
+   r = ptx_nir_sqrt_rn_f32(&ctx->b, x, NULL, NULL);
 
    if (ftz)
       r = ptx_nir_flush_denormal(ctx, r, &ty);

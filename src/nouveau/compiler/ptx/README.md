@@ -56,6 +56,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/ptx_nir_insns.h` | the lowerings of the instructions the files of the builder call |
 | `middle/ptx_nir_joins.h` | the slot map of the joins (`joins.c`) |
 | `middle/ptx_nir_kinds.h` | the kind of an address (`constmark.c`, `constaddr.c`) |
+| `middle/ptx_nir_div64.h` | the functions of the f64 quotient, reciprocal and root, and the checks of their modifiers (included by `ptx_nir_private.h`) |
 | `middle/ptx_nir_helpers.h` | the functions the files of the builder share (included by `ptx_nir_private.h`) |
 | `middle/util.c` | errors, the types of values, scopes and symbols |
 | `middle/operand.c` | special registers, operands, registers and the form checks |
@@ -80,6 +81,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/bitwise.c` | and, or, xor, not, shifts and setp |
 | `middle/modifiers.c` | the modifiers that have no meaning in the builder (refused by name), and one rounding at most |
 | `middle/rcp64.c` | rcp.rn.f64 |
+| `middle/div64.c` | div.f64, and rcp.f64 of the directed roundings, correctly rounded in .rn, .rz, .rm and .rp: the quotient by the reciprocal and exact fused steps, the rounding by an integer move of one unit from the sign of the exact remainder |
+| `middle/sqrt64.c` | sqrt.f64 correctly rounded in the four roundings: the root from the seed of the inverse root, the exact remainder deciding the last bit |
 | `middle/ex2.c` | ex2.approx and lg2.approx of an f32 (the hardware approximations) |
 | `middle/minmax3.c` | min and max of three f32 values (sm_100) |
 | `middle/f32x2.c` | add, sub, mul and fma of two f32 in a 64-bit register (sm_100), and the arithmetic forms that have a builder of their own |
