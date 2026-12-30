@@ -89,10 +89,29 @@ do_test() {
 	grep -E '^(Ok|Skipped|Fail):|skip - ' "$out/cloudbsd-tests.log" || :
 
 	# CloudBSD fork: the parser tests of libnvptx, the PTX front end of
-	# native CUDA (Track #2426).
-	check "libnvptx parser tests" \
-	    env TMPDIR="$work/tmp" meson test -C "$(mesa_dir)" \
-	    --suite nvptx --print-errorlogs
+	# native CUDA (Track #2426).  The programs are built first, and the suite
+	# does not run when the build did not end (a build that stops at one file
+	# leaves the program of the build before, and its counts are those of
+	# other sources): the program prints the checksum of the sources it was
+	# built from, and it must be the checksum of this tree.
+	ptx_dir=$top/src/nouveau/compiler/ptx
+	# the whole default target: no list of names to go stale
+	ninja -C "$(mesa_dir)" >"$out/ptx-build.log" 2>&1 && ptx_build=0 || ptx_build=$?
+	check "the PTX compiler and its test programs were built (the build ended with status 0)" \
+	    test "$ptx_build" -eq 0
+	check "the checksum of the sources behaves (skips, symbolic links, framing)" \
+	    python3 "$ptx_dir/tests/source_stamp.py" --selftest
+	ptx_tree_stamp=$(python3 "$ptx_dir/tests/source_stamp.py" "$ptx_dir") || ptx_tree_stamp=
+	ptx_prog_stamp=$("$(mesa_dir)/src/nouveau/compiler/ptx/ptx_features_test" --stamp 2>/dev/null | sed -n '1s/^source stamp //p') || ptx_prog_stamp=
+	check "the PTX test program was built from the sources of this tree" \
+	    test -n "$ptx_prog_stamp" -a "$ptx_prog_stamp" = "$ptx_tree_stamp"
+	if [ "$ptx_build" -eq 0 ] && [ -n "$ptx_prog_stamp" ] && [ "$ptx_prog_stamp" = "$ptx_tree_stamp" ]; then
+		check "libnvptx parser tests" \
+		    env TMPDIR="$work/tmp" meson test -C "$(mesa_dir)" --no-rebuild \
+		    --suite nvptx --print-errorlogs
+	else
+		check "libnvptx parser tests (not run: the build or the stamp above failed)" false
+	fi
 
 	# profile:chipset name:PCI device id, from libnvrm's fake backend
 	# (lib/libnvrm/nvrm_fake.c): discrete is GB206-shaped, unified GB20B.

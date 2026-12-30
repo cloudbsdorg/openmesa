@@ -15,6 +15,7 @@
  */
 
 #include "features_test.h"
+#include "ptx_source_stamp.h"
 
 /* The groups of the test, in two lists (a list of 25 names is no repeated code to the scanner of copies). */
 static void (*const groups_a[])(void) = {
@@ -75,9 +76,14 @@ static void (*const groups_b[])(void) = {
 };
 
 int
-main(void)
+main(int argc, char **argv)
 {
    setvbuf(stdout, NULL, _IOLBF, 0);
+   /* the checksum of the sources this program was built from (source_stamp.py);
+    * with --stamp it is all the program does */
+   printf("source stamp %s\n", PTX_SOURCE_STAMP);
+   if (argc > 1 && !strcmp(argv[1], "--stamp"))
+      return 0;
    glsl_type_singleton_init_or_ref();
 
    for (unsigned i = 0; i < ARRAY_SIZE(groups_a); i++)

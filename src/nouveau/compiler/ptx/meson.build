@@ -145,9 +145,22 @@ nvptx_nir_test = executable(
   include_directories : include_directories('.', 'tests', 'tests/nir'),
 )
 
+# CloudBSD fork: the checksum of the sources, made at every build: the test
+# program prints it and the runner of the suite compares it with the tree, so
+# that a program left over from an older build is not taken for this one
+# (tests/source_stamp.py).
+nvptx_source_stamp = custom_target(
+  'ptx_source_stamp',
+  output : 'ptx_source_stamp.h',
+  command : [prog_python, files('tests/source_stamp.py'),
+             meson.current_source_dir(), '--header', '@OUTPUT@'],
+  build_always_stale : true,
+)
+
 nvptx_features_test = executable(
   'ptx_features_test',
   [
+    nvptx_source_stamp,
     files('tests/features/absval.c'),
     files('tests/features/bf16.c'),
     files('tests/features/bitfield.c'),
