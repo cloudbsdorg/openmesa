@@ -446,18 +446,22 @@ if with_tests and not with_platform_android
   # CloudBSD fork: the options of the queue families on the whole driver, on
   # the fake backend of libnvrm.  Without a libnvrm built with the made-up
   # profiles (nvrm-fake-lib-dir) the test exits with 77 and is skipped.
+  _nvk_queue_families_test = executable(
+    'nvk_queue_families_test',
+    files('nvkmd/nvrm/tests/nvk_queue_families_test.c'),
+    include_directories : inc_include,
+  )
   test(
     'nvk_queue_families',
-    executable(
-      'nvk_queue_families_test',
-      files('nvkmd/nvrm/tests/nvk_queue_families_test.c'),
-      include_directories : inc_include,
-    ),
+    _nvk_queue_families_test,
     args : [libvulkan_nouveau.full_path()],
     depends : [libvulkan_nouveau],
+    # the test starts itself for each case: by the path that meson gives, never a bare name looked up in the PATH
     env : get_option('nvrm-fake-lib-dir') != '' ?
-      ['LD_LIBRARY_PATH=' + get_option('nvrm-fake-lib-dir'), 'NVK_TEST_FAKE_LIBNVRM=1'] :
-      ['LD_LIBRARY_PATH=' + _nvrm_lib],
+      ['LD_LIBRARY_PATH=' + get_option('nvrm-fake-lib-dir'), 'NVK_TEST_FAKE_LIBNVRM=1',
+       'NVK_TEST_SELF=' + _nvk_queue_families_test.full_path()] :
+      ['LD_LIBRARY_PATH=' + _nvrm_lib, 'NVK_TEST_FAKE_LIBNVRM=0',
+       'NVK_TEST_SELF=' + _nvk_queue_families_test.full_path()],
     suite : ['nouveau'],
   )
 endif
