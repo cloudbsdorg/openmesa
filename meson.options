@@ -817,6 +817,13 @@ option(
 )
 
 option(
+  'nvrm-fake-lib-dir',
+  type : 'string',
+  value : '',
+  description : 'Directory holding a libnvrm.so built with the made-up fake profiles (make NVRM_FAKE_FIXTURES=...): the tests that start the whole driver on the fake backend run with it, and are skipped without it'
+)
+
+option(
   'min-windows-version',
   type : 'integer',
   min : 7,
