@@ -18,7 +18,7 @@ struct ptx_nir_ctx;
 
 /* One address noted while the values were read, to resolve afterwards. */
 struct ptx_nir_reloc {
-   unsigned var;        /* the index of the object that holds it */
+   const char *holder; /* the name of the object that holds it (looked up when the address is resolved) */
    uint64_t at;         /* the byte of its values */
    const char *target;  /* the name of the object whose address it is */
    unsigned line;

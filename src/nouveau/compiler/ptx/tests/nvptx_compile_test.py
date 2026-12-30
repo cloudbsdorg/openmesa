@@ -959,8 +959,8 @@ check(rc == 0 and validate(doc, schema) is None and
       doc["module_data"]["relocs"] == [{"var": "tbl", "at": 0}, {"var": "tbl", "at": 8}, {"var": "tbl", "at": 16}],
       "--json lists the relocs and follows the schema", js[:300])
 for why, text, msg in (
-        ("a name that is no object", PTRS.replace("{b, a, tbl}", "{b, nothing, tbl}"), "no .global object of that name"),
-        ("a .const object", PTRS.replace(".global .align 4 .b32 a[4]", ".const .align 4 .b32 a[4]"), "no .global object of that name"),
+        ("a name that is no object", PTRS.replace("{b, a, tbl}", "{b, nothing, tbl}"), "the module declares no object of that name"),
+        ("a .const object", PTRS.replace(".global .align 4 .b32 a[4]", ".const .align 4 .b32 a[4]"), "an object of another state space"),
         ("a 32-bit element", PTRS.replace(".u64 tbl[3]", ".u32 tbl[3]"), "holds 32-bit values"),
         ("a .const object that holds one", PTRS.replace(".global .align 8 .u64 tbl[3]", ".const .align 8 .u64 tbl[3]"),
          "only the values of a .global object hold addresses")):

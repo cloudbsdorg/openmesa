@@ -390,7 +390,16 @@ test_refused(void)
            "holds 32-bit values");
    refused("the address of an object that is not in the region is refused",
            ".global .align 8 .u64 p[1] = {nowhere};\n" KERNEL_K, "k",
-           "no .global object of that name");
+           "the module declares no object of that name");
+   refused("the address of a .const object is refused as an object of another space",
+           ".const .align 8 .b64 c = 1;\n.global .align 8 .u64 p[1] = {c};\n" KERNEL_K, "k",
+           "an object of another state space");
+   refused("a name shared by a .const and a .global object is refused",
+           ".const .align 8 .b64 x = 1;\n.global .align 8 .b64 x = 2;\n"
+           ".global .align 8 .u64 p[1] = {x};\n" KERNEL_K, "k", "is declared twice");
+   refused("a table of the address of an object, and of a name that is later a .const one, is refused",
+           ".global .align 8 .u64 p[1] = {x};\n.const .align 8 .b64 x = 1;\n" KERNEL_K, "k",
+           "an object of another state space");
    snprintf(body, sizeof(body), ".global .align %u .b8 t[8];\n" KERNEL_K,
             (unsigned)PTX_MODDATA_MAX_ALIGN * 2);
    refused("a .global object above the alignment limit is refused", body, "k",
