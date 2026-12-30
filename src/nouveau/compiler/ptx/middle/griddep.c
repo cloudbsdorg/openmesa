@@ -31,7 +31,7 @@ ptx_nir_lower_griddepcontrol(struct ptx_nir_ctx *ctx, const struct ptx_insn *ins
 {
    unsigned i, found = 0;
 
-   if (!ptx_nir_require_sm(ctx, insn->line, PTX_NIR_SM_GRIDDEP, "griddepcontrol"))
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_GRIDDEPCONTROL))
       return false;
 
    for (i = 0; i < ARRAY_SIZE(griddep_actions); i++) {

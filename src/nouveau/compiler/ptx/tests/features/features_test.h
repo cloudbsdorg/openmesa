@@ -157,7 +157,7 @@ feature_group
    run_rcp, run_mem, run_constdata, run_localinit, run_joins, run_spills,
    run_ftzforms, run_vote, run_brx, run_video, run_half, run_minmax,
    run_matrix, run_trap, run_prototypes, run_vecmov, run_cluster, run_vecmem,
-   run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,
+   run_absval, run_unordered, run_bf16, run_match, run_fence, run_nanosleep, run_forms, run_griddep, run_splitaddr, run_minmax3, run_f32x2, run_exp_log,
    run_cvt_pack, run_cvt_f8, run_cpasync, run_gates, run_sqrtrn, run_recursion, run_recursion_safety, run_recursion_gen, run_paramwidth;
 
 #endif

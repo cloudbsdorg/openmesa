@@ -73,6 +73,8 @@ ptx_nir_lower_match(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *value, *membermask, *mine, *active, *all_same, *d;
    bool all;
 
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_MATCH_SYNC))
+      return false;
    if (!match_type(ctx, insn, &ty, &all) ||
        !ptx_nir_check_form(ctx, insn, 3, true))
       return false;

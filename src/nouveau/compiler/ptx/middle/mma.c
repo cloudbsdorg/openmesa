@@ -312,6 +312,18 @@ mma_vector(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
+/* The form of the instruction, and the first target of that form (middle/forms.c). */
+static bool
+mma_form_for_target(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                    struct ptx_nir_mma *form)
+{
+   if (!mma_form(ctx, insn, form))
+      return false;
+   return ptx_nir_require_isa_form(ctx, insn->line,
+                                   form->k32 ? PTX_NIR_ISA_FORM_MMA_S8_K32
+                                             : PTX_NIR_ISA_FORM_MMA_F16_K16);
+}
+
 /*
  * mma.sync.aligned.{m16n8k16,m16n8k32}.row.col.{dtype}.{atype}.{btype}.{ctype}
  * d, a, b, c: the warp-level matrix multiply-add.  The four operands are the
@@ -333,7 +345,7 @@ ptx_nir_lower_mma(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 
    if (!ptx_nir_check_form(ctx, insn, MMA_OPERANDS, false))
       return false;
-   if (!mma_form(ctx, insn, &form))
+   if (!mma_form_for_target(ctx, insn, &form))
       return false;
 
    c_len = form.f16 ? MMA_C_REGS_F16 : MMA_C_REGS_F32;

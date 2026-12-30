@@ -121,6 +121,8 @@ ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *addr, *off, *zero, *r;
    unsigned i;
 
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_LDMATRIX))
+      return false;
    if (!ptx_nir_check_form(ctx, insn, 2, false))
       return false;
    if (!ldmatrix_form(ctx, insn, &form))

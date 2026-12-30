@@ -57,6 +57,7 @@ static void (*const groups_b[])(void) = {
    run_match,
    run_fence,
    run_nanosleep,
+   run_forms,
    run_griddep,
    run_minmax3,
    run_f32x2,

@@ -236,6 +236,8 @@ ptx_nir_lower_mul_f16x2(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 {
    nir_def *a, *b, *ua, *ub, *packed;
 
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_MUL_F16))
+      return false;
    if (!ptx_nir_has_modifier(insn, "rn")) {
       ptx_nir_fail(ctx, insn->line, "mul.rn.f16x2 needs the rounding mode .rn");
       return false;

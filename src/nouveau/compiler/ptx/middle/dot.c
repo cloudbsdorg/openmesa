@@ -25,6 +25,8 @@ ptx_nir_lower_dot(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    bool a_signed, b_signed;
    nir_op op;
 
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_DP4A))
+      return false;
    if (!ptx_nir_check_form(ctx, insn, 4, true))
       return false;
 

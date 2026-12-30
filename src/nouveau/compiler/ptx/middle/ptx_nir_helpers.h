@@ -71,8 +71,10 @@ ptx_nir_check_pair(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 bool
 ptx_nir_refuse_ftz(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 
-/* The first target of griddepcontrol (the PTX ISA: sm_90). */
-#define PTX_NIR_SM_GRIDDEP 90
+/* A form of the table of middle/forms.c needs its first target. */
+bool
+ptx_nir_require_isa_form(struct ptx_nir_ctx *ctx, unsigned line,
+                     enum ptx_nir_isa_form form);
 
 /* The first target of nanosleep (the PTX ISA: sm_70). */
 #define PTX_NIR_SM_NANOSLEEP 70

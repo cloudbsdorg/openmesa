@@ -252,19 +252,31 @@ refused("unsupported op", ["--sm", "120"],
 
 # vote.sync and redux.sync: the NIR builder lowers them and NAK encodes the
 # vote and the reduction, the bitwise reductions included.
-VOTE = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
-        "\t.reg .b32 %r<8>;\n\t.reg .pred %p<3>;\n\tld.param.u64 %rd1, [p];\n"
-        "\tmov.u32 %r1, %tid.x;\n\tsetp.lt.u32 %p1, %r1, 8;\n"
+# redux.sync is a form of sm_80 (middle/forms.c), vote.sync of sm_70: two programs,
+# so that a wrong target of one cannot be hidden by the other.
+SYNC_PROLOGUE = (".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
+                 "\t.reg .b32 %r<8>;\n\t.reg .pred %p<3>;\n\tld.param.u64 %rd1, [p];\n"
+                 "\tmov.u32 %r1, %tid.x;\n\tsetp.lt.u32 %p1, %r1, 8;\n")
+VOTE = (HEADER + SYNC_PROLOGUE +
         "\tvote.sync.ballot.b32 %r2, %p1, 0xffffffff;\n"
         "\tvote.sync.all.pred %p2, %p1, 0xffffffff;\n"
-        "\tredux.sync.add.s32 %r3, %r1, 0xffffffff;\n"
-        "\tredux.sync.and.b32 %r4, %r2, 0xffffffff;\n"
-        "\tredux.sync.or.b32 %r5, %r2, 0xffffffff;\n"
-        "\tredux.sync.xor.b32 %r6, %r2, 0xffffffff;\n"
-        "\tst.global.b32 [%rd1], %r6;\n\tret;\n}\n")
+        "\tst.global.b32 [%rd1], %r2;\n\tret;\n}\n")
+REDUX = (HEADER.replace("sm_70", "sm_80") + SYNC_PROLOGUE +
+         "\tvote.sync.ballot.b32 %r2, %p1, 0xffffffff;\n"
+         "\tredux.sync.add.s32 %r3, %r1, 0xffffffff;\n"
+         "\tredux.sync.and.b32 %r4, %r2, 0xffffffff;\n"
+         "\tredux.sync.or.b32 %r5, %r2, 0xffffffff;\n"
+         "\tredux.sync.xor.b32 %r6, %r2, 0xffffffff;\n"
+         "\tst.global.b32 [%rd1], %r6;\n\tret;\n}\n")
 rc, out, err = run(["--sm", "120"], VOTE)
 check(rc == 0 and out.startswith(b"NVPTXIMG"),
-      "the vote and the reductions compile through NAK", "rc=%d %s" % (rc, err))
+      "the vote compiles through NAK at sm_70", "rc=%d %s" % (rc, err))
+rc, out, err = run(["--sm", "120"], REDUX)
+check(rc == 0 and out.startswith(b"NVPTXIMG"),
+      "the reductions compile through NAK at sm_80", "rc=%d %s" % (rc, err))
+rc, out, err = run(["--sm", "120"], REDUX.replace("sm_80", "sm_75"))
+check(rc == 1 and "redux.sync needs a target of sm_80" in err,
+      "redux.sync at sm_75 is refused with the first target", "rc=%d %s" % (rc, err))
 refused("bar.arrive", ["--sm", "120"],
         HEADER + ".visible .entry k()\n{\n\tbar.arrive 0, 64;\n\tret;\n}\n", 1,
         "bar.arrive is not supported")
@@ -959,6 +971,7 @@ def fence_pre(sm):
             "\tst.global.u32 [%rd1], 1;\n")
 
 
+FENCE_FIRST_SM = 70
 FENCE_POST = "\tst.global.u32 [%rd1+4], 2;\n\tret;\n}\n"
 FENCE_FORMS = [(op, scope) for op in ("membar.%s", "fence.sc.%s", "fence.acq_rel.%s",
                                       "fence.acquire.%s", "fence.release.%s")
@@ -967,6 +980,11 @@ for sm in ALL_SMS:
     for op, scope in FENCE_FORMS:
         text = op % ("gl" if (op.startswith("membar") and scope == "gpu") else scope)
         rc, lines = final_code(sm, fence_pre(sm) + "\t" + text + ";\n" + FENCE_POST)
+        if sm < FENCE_FIRST_SM and not op.startswith("membar"):
+            # fence.* is a form of sm_70 and later (middle/forms.c): refused below it, with the target
+            check(rc == 1, "SM %d: %s is refused below sm_%d" % (sm, text, FENCE_FIRST_SM),
+                  "rc=%d" % rc)
+            continue
         stores = positions(lines, STORE_RE)
         check(rc == 0 and len(stores) == 2 and
               fence_between(lines, stores[0], stores[1], scope),

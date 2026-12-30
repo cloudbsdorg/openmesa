@@ -209,6 +209,9 @@ ptx_nir_lower_fence(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    struct fence_form f = { SCOPE_NONE, NIR_MEMORY_ACQ_REL, membar, false };
    unsigned i;
 
+   if (!membar &&
+       !ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_FENCE))
+      return false;
    if (insn->noperands != 0) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s takes no operand",
                    insn->opcode);

@@ -450,6 +450,9 @@ ptx_nir_lower_redux(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    uint32_t identity;
    nir_def *a, *mask, *lane, *bit, *in_mask, *val;
 
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_REDUX_SYNC))
+      return false;
+
    if (!redux_form(ctx, insn, &op, &alu_op, &identity, &ty))
       return false;
 

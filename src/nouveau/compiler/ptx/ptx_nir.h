@@ -200,6 +200,32 @@ ptx_nir_unresolved_calls(void *mem_ctx, const struct ptx_module *m,
                          const struct ptx_module *lib, unsigned *count,
                          bool *cut);
 
+/*
+ * The forms whose first target is in the one table of middle/forms.c: a form
+ * a generation lacks is refused with the form and the first target, never
+ * handed to an encoder that asserts it.
+ */
+enum ptx_nir_isa_form {
+   PTX_NIR_ISA_FORM_MMA_F16_K16,
+   PTX_NIR_ISA_FORM_MMA_S8_K32,
+   PTX_NIR_ISA_FORM_LDMATRIX,
+   PTX_NIR_ISA_FORM_CP_ASYNC,
+   PTX_NIR_ISA_FORM_GRIDDEPCONTROL,
+   PTX_NIR_ISA_FORM_MATCH_SYNC,
+   PTX_NIR_ISA_FORM_REDUX_SYNC,
+   PTX_NIR_ISA_FORM_DP4A,
+   PTX_NIR_ISA_FORM_FENCE,
+   PTX_NIR_ISA_FORM_MUL_F16,
+   PTX_NIR_ISA_FORM_COUNT
+};
+
+/* The first target of a form, and the section of the ISA that says so. */
+unsigned
+ptx_nir_isa_form_first_sm(enum ptx_nir_isa_form form);
+
+const char *
+ptx_nir_isa_form_source(enum ptx_nir_isa_form form);
+
 #ifdef __cplusplus
 }
 #endif

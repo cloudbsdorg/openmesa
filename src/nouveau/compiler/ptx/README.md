@@ -106,6 +106,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/matrix.c` | ldmatrix |
 | `middle/mma.c` | mma.sync, as the cooperative-matrix operation of NAK |
 | `middle/dot.c` | dp4a |
+| `middle/forms.c` | the table of the instruction forms with the first target of each, and the one check that refuses a form below it |
 | `middle/video.c` | the SIMD video instructions vsub4 and vset4 |
 | `middle/special.c` | the special registers (%tid, %ctaid, %ntid, %nctaid and the rest) |
 | `middle/flow.c` | blocks, branches, returns, guards and the dispatch of instructions |

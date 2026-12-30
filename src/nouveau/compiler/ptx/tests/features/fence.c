@@ -11,6 +11,9 @@
 
 #include "features_test.h"
 
+/* CloudBSD fork: NAK_ACCESS_SYSTEM_SCOPE */
+#include "nak.h"
+
 static void
 test_fence_semantics(void)
 {

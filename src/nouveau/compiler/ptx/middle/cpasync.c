@@ -25,9 +25,6 @@
 
 #include "ptx_nir_insns.h"
 
-/* The first target of cp.async (the PTX ISA: sm_80). */
-#define PTX_NIR_SM_CP_ASYNC 80
-
 /* The copy goes in words of four bytes: the destination of every size is aligned to its size. */
 enum { CP_WORD_BYTES = 4, CP_MAX_BYTES = 16, CP_CG_BYTES = 16 };
 
@@ -261,7 +258,7 @@ ptx_nir_lower_cp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_def *size = NULL;
    unsigned bytes;
 
-   if (!ptx_nir_require_sm(ctx, insn->line, PTX_NIR_SM_CP_ASYNC, "cp.async"))
+   if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_CP_ASYNC))
       return false;
    if (insn->nmodifiers == 0 || strcmp(insn->modifiers[0], "async")) {
       ptx_nir_fail(ctx, insn->line, "the instruction cp is not supported yet: only cp.async is built");
