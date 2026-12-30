@@ -164,6 +164,8 @@ test_fence_ldst(void)
       { "ld.acquire.gpu.global.b32 %r1, [%rd1];", SCOPE_DEVICE, NIR_MEMORY_ACQUIRE },
       { "ld.acquire.sys.global.b32 %r1, [%rd1];", SCOPE_CROSS_DEVICE, NIR_MEMORY_ACQUIRE },
       { "ld.acquire.cta.global.b32 %r1, [%rd1];", SCOPE_WORKGROUP, NIR_MEMORY_ACQUIRE },
+      { "ld.acquire.cluster.global.b32 %r1, [%rd1];", SCOPE_WORKGROUP, NIR_MEMORY_ACQUIRE },
+      { "st.release.cluster.global.b32 [%rd1], %r1;", SCOPE_WORKGROUP, NIR_MEMORY_RELEASE },
       { "ld.relaxed.gpu.global.b32 %r1, [%rd1];", SCOPE_NONE, 0 },
       { "ld.volatile.global.b32 %r1, [%rd1];", SCOPE_NONE, 0 },
       { "st.release.gpu.global.b32 [%rd1], %r1;", SCOPE_DEVICE, NIR_MEMORY_RELEASE },
@@ -229,6 +231,96 @@ test_fence_ldst(void)
    refused_table(refusals, ARRAY_SIZE(refusals));
 }
 
+/*
+ * The words of ld and st are those of the PTX ISA (9.5, ld, ld.global.nc and st): one state space, the cache operators of a load (ca, cg,
+ * cs, lu, cv) or of a store (wb, cg, cs, wt), the eviction priorities, L2::cache_hint, and for a load only the prefetch sizes and
+ * .nc and .proxy::readonly.  Any other word, also one that begins as a hint does (L1::, L2::, level::), is refused.
+ */
+static void
+test_ldst_words(void)
+{
+   static const char *const refusals[] = {
+      "ld with two state spaces\tld.shared.global.b32 %r1, [%rd1];\tnames more than one state space",
+      "st with two state spaces\tst.shared.global.b32 [%rd1], %r1;\tnames more than one state space",
+      "ld with a hint that begins as L1::\tld.global.L1::bogus.b32 %r1, [%rd1];\tis not a form of the instruction ld",
+      "ld with a hint that begins as L2::\tld.global.L2::evict_unchanged.b32 %r1, [%rd1];\tis not a form of the instruction ld",
+      "ld with level::\tld.global.level::cache_hint.b32 %r1, [%rd1];\tis not a form of the instruction ld",
+      "st with a hint that begins as L1::\tst.global.L1::evict_lst.b32 [%rd1], %r1;\tis not a form of the instruction st",
+      "st with a prefetch size\tst.global.L2::64B.b32 [%rd1], %r1;\tis not a form of the instruction st",
+      "st with .nc\tst.global.nc.b32 [%rd1], %r1;\tis not a form of the instruction st",
+      "st with proxy::readonly\tst.global.proxy::readonly.b32 [%rd1], %r1;\tis not a form of the instruction st",
+      "ld with two cache operators\tld.global.ca.cg.b32 %r1, [%rd1];\tmore than one cache operator",
+      "st with two cache operators\tst.global.wb.cg.b32 [%rd1], %r1;\tmore than one cache operator",
+      "ld with two L1 priorities\tld.global.L1::evict_first.L1::evict_last.b32 %r1, [%rd1];\tmore than one L1 eviction priority",
+      "ld with two prefetch sizes\tld.global.L2::64B.L2::128B.b32 %r1, [%rd1];\tmore than one prefetch size",
+      "ld.nc in the shared space\tld.shared.nc.b32 %r1, [%rd1];\tit needs .global",
+      "ld.nc with no space\tld.nc.b32 %r1, [%rd1];\tit needs .global",
+      "ld.global.nc with lu\tld.global.lu.nc.b32 %r1, [%rd1];\tcache operator ca, cg or cs",
+      "ld.shared with proxy::readonly\tld.shared.proxy::readonly.b32 %r1, [%rd1];\tproxy::readonly of ld is for the global state space",
+      "ld.proxy::readonly then .local\tld.proxy::readonly.local.b32 %r1, [%rd1];\tproxy::readonly of ld is for the global state space",
+      "st with a cache operator of a load\tst.global.ca.b32 [%rd1], %r1;\tis not a form of the instruction st",
+      "st with lu\tst.global.lu.b32 [%rd1], %r1;\tis not a form of the instruction st",
+      "ld with a cache operator of a store\tld.global.wb.b32 %r1, [%rd1];\tis not a form of the instruction ld",
+      "ld with wt\tld.global.wt.b32 %r1, [%rd1];\tis not a form of the instruction ld",
+   };
+   static const char *const accepted_words[] = {
+      "ld.global.ca.b32 %r1, [%rd1];", "ld.global.cg.b32 %r1, [%rd1];", "ld.global.cs.b32 %r1, [%rd1];",
+      "ld.global.lu.b32 %r1, [%rd1];", "ld.global.cv.b32 %r1, [%rd1];", "ld.global.nc.b32 %r1, [%rd1];",
+      "ld.global.L1::evict_normal.b32 %r1, [%rd1];", "ld.global.L1::evict_unchanged.b32 %r1, [%rd1];",
+      "ld.global.L1::evict_first.L2::evict_last.b32 %r1, [%rd1];", "ld.global.L1::no_allocate.b32 %r1, [%rd1];",
+      "ld.global.L2::128B.b32 %r1, [%rd1];", "ld.global.L2::64B.b32 %r1, [%rd1];", "ld.global.L2::256B.b32 %r1, [%rd1];",
+      "ld.global.L2::evict_normal.b32 %r1, [%rd1];", "ld.global.proxy::readonly.b32 %r1, [%rd1];", "st.global.wb.b32 [%rd1], %r1;", "st.global.cg.b32 [%rd1], %r1;",
+      "st.global.cs.b32 [%rd1], %r1;", "st.global.wt.b32 [%rd1], %r1;", "st.global.L1::evict_last.b32 [%rd1], %r1;",
+      "st.global.L2::evict_first.b32 [%rd1], %r1;", "st.global.L1::no_allocate.b32 [%rd1], %r1;",
+   };
+   unsigned i;
+
+   refused_rows(refusals, ARRAY_SIZE(refusals));
+   for (i = 0; i < ARRAY_SIZE(accepted_words); i++) {
+      void *ctx = ralloc_context(NULL);
+      char *body = ralloc_asprintf(ctx, ".visible .entry k()\n{\n\t.reg .b64 %%rd<2>;\n\t.reg .b32 %%r<4>;\n\t%s\n\tret;\n}\n",
+                                   accepted_words[i]);
+
+      check(accepted(ctx, accepted_words[i], body, "k") != NULL, "a word of the ISA for a load or a store is taken", "%s",
+            accepted_words[i]);
+      ralloc_free(ctx);
+   }
+}
+
+/*
+ * .shared::cluster is the block's own shared memory here (a cluster is one block), and the scope .cluster is the scope of the block:
+ * the NIR shows the shared access, with no global one, and the fence at the scope of the workgroup.
+ */
+static void
+test_cluster_nir(void)
+{
+   static const struct {
+      const char *insn;
+      const char *consumer; /* keeps the value of the instruction live; it is no access of the kind tested */
+      nir_intrinsic_op shared_op, global_op;
+   } cases[] = {
+      { "ld.shared::cluster.b32 %r1, [%q1];", "st.shared.b32 [%q1+4], %r1;", nir_intrinsic_load_shared, nir_intrinsic_load_global },
+      { "st.shared::cluster.b32 [%q1], %r1;", "", nir_intrinsic_store_shared, nir_intrinsic_store_global },
+      { "atom.shared::cluster.add.u32 %r1, [%q1], %r2;", "st.shared.b32 [%q1+4], %r1;", nir_intrinsic_shared_atomic,
+        nir_intrinsic_global_atomic },
+      { "red.shared::cluster.add.u32 [%q1], %r2;", "", nir_intrinsic_shared_atomic, nir_intrinsic_global_atomic },
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++) {
+      void *ctx = ralloc_context(NULL);
+      char *body = ralloc_asprintf(ctx, ".visible .entry k()\n{\n\t.reg .b64 %%q<3>;\n\t.reg .b32 %%r<3>;\n"
+                                        "\t.shared .align 4 .b32 sm[4];\n\tmov.u64 %%q1, sm;\n\t%s\n\t%s\n\tret;\n}\n",
+                                   cases[i].insn, cases[i].consumer);
+      nir_shader *s = accepted(ctx, cases[i].insn, body, "k");
+      unsigned shared = s ? count_intr(s, cases[i].shared_op) : 0, global = s ? count_intr(s, cases[i].global_op) : 1;
+
+      check(s && shared == 1 && global == 0, ".shared::cluster is an access to the shared memory of the block", "%s: %u shared, %u global",
+            cases[i].insn, shared, global);
+      ralloc_free(ctx);
+   }
+}
+
 /* Words that are no form of the instruction are refused with the form and the line, not ignored. */
 static void
 test_invalid_forms(void)
@@ -261,6 +353,8 @@ void
 run_fence(void)
 {
    test_invalid_forms();
+   test_ldst_words();
+   test_cluster_nir();
    test_fence_semantics();
    test_fence_atomics();
    test_fence_ldst();

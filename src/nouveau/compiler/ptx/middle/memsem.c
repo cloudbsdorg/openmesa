@@ -56,21 +56,58 @@ ptx_nir_cluster_space_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    return false;
 }
 
-/* The cache operators and the eviction and prefetch hints: they steer the caches and change no value. */
+/*
+ * The cache operators and the hints of ld and st, with the exact words of the PTX ISA (9.5, ld, ld.global.nc and st): they steer the
+ * caches and change no value.  The cache operators differ: a load takes ca, cg, cs, lu and cv, a store takes wb, cg, cs and wt.  The
+ * eviction priorities and the cache hint are those of both; the prefetch size, .nc (ld.global.nc)
+ * and .proxy::readonly are the ones of a load only.
+ */
 static bool
-is_cache_hint(const char *m)
+in_list(const char *m, const char *const *list, unsigned n)
 {
-   static const char *const ops[] = { "ca", "cg", "cs", "lu", "cv", "wb", "wt", "nc" };
-   static const char *const prefixes[] = { "L1::", "L2::", "level::" };
    unsigned i;
 
-   for (i = 0; i < ARRAY_SIZE(ops); i++)
-      if (!strcmp(m, ops[i]))
-         return true;
-   for (i = 0; i < ARRAY_SIZE(prefixes); i++)
-      if (!strncmp(m, prefixes[i], strlen(prefixes[i])))
+   for (i = 0; i < n; i++)
+      if (!strcmp(m, list[i]))
          return true;
    return false;
+}
+
+/* The kinds of cache word: an instruction takes at most one of each kind (a cache operator, an eviction priority of each level, ...). */
+enum hint_kind {
+   HINT_NONE,
+   HINT_OPERATOR,
+   HINT_L1_PRIORITY,
+   HINT_L2_PRIORITY,
+   HINT_CACHE_HINT,
+   HINT_PREFETCH,
+   HINT_NC,
+   HINT_PROXY,
+   HINT_KINDS,
+};
+
+static enum hint_kind
+hint_kind_of(const char *m, bool is_load)
+{
+   static const char *const load_ops[] = { "ca", "cg", "cs", "lu", "cv" };
+   static const char *const store_ops[] = { "wb", "cg", "cs", "wt" };
+   static const char *const l1[] = { "L1::evict_normal", "L1::evict_unchanged", "L1::evict_first", "L1::evict_last", "L1::no_allocate" };
+   static const char *const l2[] = { "L2::evict_normal", "L2::evict_first", "L2::evict_last" };
+   static const char *const prefetch[] = { "L2::64B", "L2::128B", "L2::256B" };
+
+   if (is_load ? in_list(m, load_ops, ARRAY_SIZE(load_ops)) : in_list(m, store_ops, ARRAY_SIZE(store_ops)))
+      return HINT_OPERATOR;
+   if (in_list(m, l1, ARRAY_SIZE(l1)))
+      return HINT_L1_PRIORITY;
+   if (in_list(m, l2, ARRAY_SIZE(l2)))
+      return HINT_L2_PRIORITY;
+   if (!strcmp(m, "L2::cache_hint"))
+      return HINT_CACHE_HINT;
+   if (!is_load)
+      return HINT_NONE;
+   if (in_list(m, prefetch, ARRAY_SIZE(prefetch)))
+      return HINT_PREFETCH;
+   return !strcmp(m, "nc") ? HINT_NC : !strcmp(m, "proxy::readonly") ? HINT_PROXY : HINT_NONE;
 }
 
 /* The vector widths of ld and st. */
@@ -106,18 +143,65 @@ take_cluster_scope(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 
 /* A word that is no space, type, vector width, cache hint, memory semantic or scope is refused. */
 static bool
-other_word_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, const char *m)
+other_word_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, const char *m, bool is_load)
 {
    struct ptx_nir_ty ty;
    enum ptx_nir_space space;
 
    if (ptx_nir_space_of_modifier(m, &space) || ptx_nir_ty_of_modifier(m, &ty) ||
-       is_vector_width(m) || is_cache_hint(m) || is_semantic(m) || !strcmp(m, "mmio"))
+       is_vector_width(m) || hint_kind_of(m, is_load) != HINT_NONE || is_semantic(m) || !strcmp(m, "mmio"))
       return true;
    ptx_nir_fail(ctx, insn->line, "the modifier %s is not a form of the instruction %s: "
                          "it is no space, type, vector width, cache hint, memory "
                          "semantic or scope of it", m, insn->opcode);
    return false;
+}
+
+/*
+ * What the cache and space words together must be: one state space, at most one cache word of each kind, and the qualifiers of the global
+ * space with it: .nc is ld.global.nc (a cache operator with it is ca, cg or cs), .proxy::readonly is for global memory.
+ */
+static bool
+check_words(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, bool is_load)
+{
+   static const char *const kind_names[HINT_KINDS] = {
+      "word", "cache operator", "L1 eviction priority", "L2 eviction priority", "L2::cache_hint", "prefetch size", ".nc", "proxy::readonly",
+   };
+   unsigned kinds[HINT_KINDS] = { 0 }, spaces = 0, i;
+   enum ptx_nir_space space, named = PTX_NIR_NSPACES;
+   bool lu_or_cv = false;
+
+   for (i = 0; i < insn->nmodifiers; i++) {
+      const char *m = insn->modifiers[i];
+
+      if (ptx_nir_space_of_modifier(m, &space)) {
+         spaces++;
+         named = space;
+      }
+      kinds[hint_kind_of(m, is_load)]++;
+      lu_or_cv |= !strcmp(m, "lu") || !strcmp(m, "cv");
+   }
+   if (spaces > 1) {
+      ptx_nir_fail(ctx, insn->line, "the instruction %s names more than one state space: write one", insn->opcode);
+      return false;
+   }
+   for (i = HINT_OPERATOR; i < HINT_KINDS; i++) {
+      if (kinds[i] > 1) {
+         ptx_nir_fail(ctx, insn->line, "the instruction %s names more than one %s: the ISA takes one", insn->opcode, kind_names[i]);
+         return false;
+      }
+   }
+   if (kinds[HINT_NC] && (named != PTX_NIR_GLOBAL || lu_or_cv)) {
+      ptx_nir_fail(ctx, insn->line, "the modifier nc of %s is ld.global.nc: it needs .global, and a cache operator ca, cg or cs",
+                   insn->opcode);
+      return false;
+   }
+   if (kinds[HINT_PROXY] && named != PTX_NIR_NSPACES && named != PTX_NIR_GLOBAL) {
+      ptx_nir_fail(ctx, insn->line, "the modifier proxy::readonly of %s is for the global state space: it "
+                            "cannot be used with another one", insn->opcode);
+      return false;
+   }
+   return true;
 }
 
 /* What the words together must be: one semantic, and a scope with it and with nothing else. */
@@ -205,10 +289,12 @@ ptx_nir_parse_access_sem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
          if (is_sys)
             a->scope = SCOPE_CROSS_DEVICE;
          a->have_scope = true;
-      } else if (!other_word_ok(ctx, insn, m)) {
+      } else if (!other_word_ok(ctx, insn, m, is_load)) {
          return false;
       }
    }
+   if (!check_words(ctx, insn, is_load))
+      return false;
    if (scopes > 1) {
       ptx_nir_fail(ctx, insn->line, "the instruction %s names more than one scope (.cta, .cluster, "
                             ".gpu, .sys): the ISA takes one", insn->opcode);
