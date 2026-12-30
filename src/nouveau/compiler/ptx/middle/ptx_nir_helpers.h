@@ -330,6 +330,7 @@ ptx_nir_emit_barrier(struct ptx_nir_ctx *ctx, mesa_scope exec, mesa_scope mem,
 bool
 ptx_nir_scope_of_modifier(const char *mod, mesa_scope *scope, bool *is_sys);
 
+
 /* The .branchtargets of a label, or NULL when it has none. */
 const struct ptx_branchtargets *
 ptx_nir_label_targets(struct ptx_nir_ctx *ctx, const char *name);

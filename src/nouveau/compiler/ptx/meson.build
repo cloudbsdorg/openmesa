@@ -80,6 +80,7 @@ libnvptx_nir = static_library(
     'middle/lower.c',
     'middle/match.c',
     'middle/mem.c',
+    'middle/memsem.c',
     'middle/paramscalar.c',
     'middle/memvec.c',
     'middle/operand.c',
@@ -95,7 +96,7 @@ libnvptx_nir = static_library(
   ),
   link_with : libnvptx,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.', 'frontend', 'middle'),
+  include_directories : include_directories('.', 'frontend', 'middle', '..'),
 )
 
 # CloudBSD fork: the counters of the checks, shared by the files of a test
@@ -204,7 +205,7 @@ nvptx_features_test = executable(
   ],
   link_with : libnvptx_nir,
   dependencies : [idep_nir, idep_mesautil],
-  include_directories : include_directories('.', 'tests', 'tests/features'),
+  include_directories : include_directories('.', 'tests', 'tests/features', '..'),
 )
 
 nvptx_layout_test = executable(
@@ -414,6 +415,13 @@ test(
   'nvptx_cvtf8',
   prog_python,
   args : [files('tests/nvptx_cvtf8_test.py'), nvptx_compile],
+  suite : ['nvptx'],
+)
+
+test(
+  'nvptx_memorder',
+  prog_python,
+  args : [files('tests/nvptx_memorder_test.py'), nvptx_compile],
   suite : ['nvptx'],
 )
 

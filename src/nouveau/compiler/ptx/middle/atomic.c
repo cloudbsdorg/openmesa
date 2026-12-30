@@ -9,6 +9,9 @@
 
 #include "ptx_nir_private.h"
 
+/* CloudBSD fork: NAK_ACCESS_SYSTEM_SCOPE */
+#include "nak.h"
+
 /* The atomic operations of PTX and the NIR operation of each form. */
 static const struct {
    const char *name;
@@ -143,14 +146,38 @@ check_atom_operands(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return !ctx->failed;
 }
 
+/* The atomic itself: shared or global, with or without a comparand.  A global
+ * atomic at the PTX scope .sys carries the access bit that makes NAK encode
+ * it at the system scope. */
+static nir_def *
+emit_atomic(nir_builder *bld, const struct ptx_nir_atom *a, nir_atomic_op aop,
+            nir_def *addr, nir_def *value, nir_def *cmp)
+{
+   unsigned access = a->sys ? NAK_ACCESS_SYSTEM_SCOPE : 0;
+
+   if (a->space == PTX_NIR_SHARED) {
+      nir_def *off = nir_u2u32(bld, addr);
+
+      if (cmp != NULL)
+         return nir_shared_atomic_swap(bld, a->ty.bits, off, value, cmp,
+                                       .base = 0, .atomic_op = aop);
+      return nir_shared_atomic(bld, a->ty.bits, off, value, .base = 0,
+                               .atomic_op = aop);
+   }
+   if (cmp != NULL)
+      return nir_global_atomic_swap(bld, a->ty.bits, addr, value, cmp,
+                                    .atomic_op = aop, .access = access);
+   return nir_global_atomic(bld, a->ty.bits, addr, value, .atomic_op = aop,
+                            .access = access);
+}
+
 /*
  * atom and red: an atomic read-modify-write of global or shared memory.
  * red is atom without the old value.  The semantic of the ISA (.release,
  * .acquire, .acq_rel) is a fence before, after or around the atomic;
  * .relaxed and none are the atomic alone.  The atomic is made at the scope
- * of the device whatever the scope says, which is enough for .cta and .gpu
- * and for the atomic itself at .sys (the memory it touches is the device's);
- * the fences of an acquire or a release take the scope the instruction names,
+ * of the device for .cta and .gpu and at the system scope for .sys; the
+ * fences of an acquire or a release take the scope the instruction names,
  * the system scope included.
  */
 bool
@@ -189,21 +216,7 @@ ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (a.release)
       ptx_nir_emit_barrier(ctx, SCOPE_NONE, a.scope, NIR_MEMORY_RELEASE, mode);
 
-   if (a.space == PTX_NIR_SHARED) {
-      nir_def *off = nir_u2u32(bld, addr);
-
-      if (nsrc == 2)
-         res = nir_shared_atomic_swap(bld, a.ty.bits, off, value, cmp,
-                                      .base = 0, .atomic_op = aop);
-      else
-         res = nir_shared_atomic(bld, a.ty.bits, off, value, .base = 0,
-                                 .atomic_op = aop);
-   } else if (nsrc == 2) {
-      res = nir_global_atomic_swap(bld, a.ty.bits, addr, value, cmp,
-                                   .atomic_op = aop);
-   } else {
-      res = nir_global_atomic(bld, a.ty.bits, addr, value, .atomic_op = aop);
-   }
+   res = emit_atomic(bld, &a, aop, addr, value, cmp);
 
    if (a.acquire)
       ptx_nir_emit_barrier(ctx, SCOPE_NONE, a.scope, NIR_MEMORY_ACQUIRE, mode);

@@ -2131,6 +2131,16 @@ impl<'a> ShaderFromNir<'a> {
         self.set_ssa(tex.def.as_def(), nir_dst);
     }
 
+    /// The memory order of a global atomic: strong at the scope of the
+    /// device, or of the system when the PTX scope .sys marked it.
+    fn atomic_order(&self, intrin: &nir_intrinsic_instr) -> MemOrder {
+        if (intrin.access() & NAK_ACCESS_SYSTEM_SCOPE) != 0 {
+            MemOrder::Strong(MemScope::System)
+        } else {
+            MemOrder::Strong(MemScope::GPU)
+        }
+    }
+
     fn get_atomic_type(&self, intrin: &nir_intrinsic_instr) -> AtomType {
         let bit_size = intrin.def.bit_size();
         let num_comps = intrin.def.num_components();
@@ -3107,7 +3117,7 @@ impl<'a> ShaderFromNir<'a> {
                     addr_offset: intrin.base(),
                     addr_stride: OffsetStride::X1,
                     mem_space: MemSpace::Global(MemAddrType::A64),
-                    mem_order: MemOrder::Strong(MemScope::GPU),
+                    mem_order: self.atomic_order(intrin),
                     mem_eviction_priority: MemEvictionPriority::Normal, // Note: no intrinic access
                 });
                 self.set_dst(&intrin.def, dst);
@@ -3134,7 +3144,7 @@ impl<'a> ShaderFromNir<'a> {
                     addr_offset: intrin.base(),
                     addr_stride: OffsetStride::X1,
                     mem_space: MemSpace::Global(MemAddrType::A64),
-                    mem_order: MemOrder::Strong(MemScope::GPU),
+                    mem_order: self.atomic_order(intrin),
                     mem_eviction_priority: MemEvictionPriority::Normal, // Note: no intrinic access
                 });
                 self.set_dst(&intrin.def, dst);

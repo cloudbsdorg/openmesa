@@ -17,6 +17,16 @@
 extern "C" {
 #endif
 
+/**
+ * CloudBSD fork: the bit of the access of a global atomic that the PTX scope
+ * .sys sets (the PTX builder, middle/atomic.c).  The atomic must be coherent
+ * with the host and the other devices, not only with the threads of this
+ * device: NAK makes it ATOM.STRONG.SYS.  No front end of Mesa sets it.  It
+ * is bit 23 of the access, the first one free of enum gl_access_qualifier
+ * (shader_enums.h ends at 1 << 22).
+ */
+#define NAK_ACCESS_SYSTEM_SCOPE (1u << 23)
+
 #define NAK_SUBGROUP_SIZE 32
 
 struct nak_compiler;

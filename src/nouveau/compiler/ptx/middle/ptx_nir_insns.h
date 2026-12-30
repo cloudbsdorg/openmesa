@@ -228,4 +228,14 @@ ptx_nir_lower_copysign(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
 nir_def *
 ptx_nir_sreg_value(struct ptx_nir_ctx *ctx, const char *name, unsigned line);
 
+/* The memory semantic of an access: ld.acquire.SCOPE and st.release.SCOPE. */
+struct ptx_nir_access_sem {
+   bool acquire, release, have_scope;
+   mesa_scope scope;
+};
+
+bool
+ptx_nir_parse_access_sem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
+                         struct ptx_nir_access_sem *a);
+
 #endif

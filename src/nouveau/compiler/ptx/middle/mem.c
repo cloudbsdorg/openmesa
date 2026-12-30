@@ -452,6 +452,8 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const char *verbs = is_load ? "reads" : "writes";
    bool vec_ok;
    unsigned nvec = ptx_nir_vector_width(ctx, insn, &vec_ok);
+   struct ptx_nir_access_sem sem;
+   nir_variable_mode mode;
 
    if (!vec_ok || !ptx_nir_ty_of_insn(ctx, insn, &ty))
       return false;
@@ -477,5 +479,14 @@ ptx_nir_lower_mem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    if (space == PTX_NIR_PARAM && ptx_nir_param_object(ctx, addr_op->base))
       space = PTX_NIR_LOCAL;
 
-   return lower_access(ctx, insn, space, addr_op, &ty, nvec);
+   if (!ptx_nir_parse_access_sem(ctx, insn, &sem))
+      return false;
+   mode = space == PTX_NIR_SHARED ? nir_var_mem_shared : nir_var_mem_global;
+   if (sem.release)
+      ptx_nir_emit_barrier(ctx, SCOPE_NONE, sem.scope, NIR_MEMORY_RELEASE, mode);
+   if (!lower_access(ctx, insn, space, addr_op, &ty, nvec))
+      return false;
+   if (sem.acquire)
+      ptx_nir_emit_barrier(ctx, SCOPE_NONE, sem.scope, NIR_MEMORY_ACQUIRE, mode);
+   return true;
 }

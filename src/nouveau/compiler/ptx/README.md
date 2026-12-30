@@ -92,6 +92,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/selpbfe.c` | selp and bfe |
 | `middle/bf16.c` | the conversions to and from bf16, in integer arithmetic |
 | `middle/mem.c` | ld and st |
+| `middle/memsem.c` | the modifiers .acquire and .release of ld and st, with the scope they need |
 | `middle/paramscalar.c` | which .param objects of a call are scalars (NIR variables): every access of the object, in the function that declares it and in every function it is passed to, loads or stores it whole; decided at the layout, before the build |
 | `middle/memvec.c` | the .v2 and .v4 forms of ld and st |
 | `middle/workgroup.c` | the work group size of a kernel |
