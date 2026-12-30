@@ -234,6 +234,10 @@ struct ptx_nir_access_sem {
    mesa_scope scope;
 };
 
+/* .shared::cluster: the window of a cluster of one block, from sm_90 (memsem.c). */
+bool
+ptx_nir_cluster_space_ok(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn);
+
 bool
 ptx_nir_parse_access_sem(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                          struct ptx_nir_access_sem *a);

@@ -180,6 +180,9 @@ test_cluster_directive(void)
            "the kernel k asks for more than one block in a cluster "
            "(.reqnctapercluster component z is 4): this device runs one "
            "block per cluster, so remove the directive or write 1, 1, 1");
+   refused(".explicitcluster is refused with its reason",
+           ralloc_asprintf(ctx, k, ".explicitcluster"), "k",
+           "asks to be launched with a cluster of its own, and this device runs one block per cluster");
    refused("a cluster size and a rank bound are refused together",
            ralloc_asprintf(ctx, k,
                            ".reqnctapercluster 1, 1, 1; .maxclusterrank 1"),
@@ -361,9 +364,113 @@ test_cluster_mapa(void)
    ralloc_free(ctx);
 }
 
+/*
+ * The qualifiers of a state space on ld, st, atom and red.  .shared::cluster
+ * names the shared window of the cluster; a cluster here is one block, so the
+ * window is the block's own memory and the form is taken from sm_90, where it
+ * exists; below it the refusal names the target.  That is right only while no
+ * cluster of more than one block can be made: test_cluster_contract holds
+ * that side, and the driver library's tests (tests/libcuda/kernel_launch_test.c)
+ * hold the launch.  .shared::cta is the block's own memory, the same as
+ * .shared.  A word that names no form of the instruction is refused, never
+ * read and dropped; the cache operators and the eviction hints are hints that
+ * change no value and are taken.
+ */
+/*
+ * The contract of the cluster of one block: the form above is right only
+ * while a kernel cannot ask for a cluster of more than one block.  This is the
+ * compiler's half: .reqnctapercluster above 1 is refused (the driver
+ * library's half is in tests/libcuda/kernel_launch_test.c).  If this check
+ * fails because the directive is accepted, ld, st, atom and red read
+ * .shared::cluster as the block's own memory (middle/memsem.c,
+ * ptx_nir_cluster_space_ok) and that is now wrong: build the window of the
+ * cluster first.
+ */
+static void
+test_cluster_contract(void)
+{
+   static const char *const sizes[] = { "2, 1, 1", "1, 2, 1", "1, 1, 2", "4, 2, 1" };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(sizes); i++) {
+      void *ctx = ralloc_context(NULL);
+      char *body = ralloc_asprintf(ctx, ".visible .entry k() .reqnctapercluster %s\n{\n\tret;\n}\n", sizes[i]);
+
+      refused("a cluster of more than one block is refused (the contract of .shared::cluster)", body, "k",
+              "this device runs one block per cluster");
+      ralloc_free(ctx);
+   }
+}
+
+static void
+test_space_qualifiers(void)
+{
+   static const char *const targets[] = { ".target sm_75", ".target sm_80", ".target sm_90", ".target sm_120" };
+   static const char *const forms[] = {
+      "ld.shared::cluster.b32 %r1, [%q1];", "st.shared::cluster.b32 [%q1], %r1;",
+      "atom.shared::cluster.add.u32 %r1, [%q1], %r2;", "red.shared::cluster.add.u32 [%q1], %r2;",
+      "ld.relaxed.cluster.shared::cluster.b32 %r1, [%q1];",
+   };
+   /* the forms that are taken: the block's own shared memory (a shared address), and the hints on a global one */
+   static const char *const shared_forms[] = {
+      "ld.shared::cta.b32 %r1, [%q1];", "st.shared::cta.b32 [%q1], %r1;",
+      "atom.shared::cta.add.u32 %r1, [%q1], %r2;", "red.shared::cta.add.u32 [%q1], %r2;",
+      "ld.shared.b32 %r1, [%q1];",
+   };
+   static const char *const global_forms[] = {
+      "ld.global.cg.b32 %r1, [%q1];", "ld.global.L1::no_allocate.b32 %r1, [%q1];",
+      "st.global.wt.b32 [%q1], %r1;", "ld.param::entry.u64 %q2, [p];", "ld.global.nc.v2.u32 {%r1, %r2}, [%q1];",
+      "ld.relaxed.gpu.global.b32 %r1, [%q1];",
+   };
+   static const char *const dropped_forms[] = {
+      "ld.global.nosuchword.b32 %r1, [%q1];", "st.global.cluster::cta.b32 [%q1], %r1;",
+      "ld.shared::cta::cta.b32 %r1, [%q1];", "ld.global::cta.b32 %r1, [%q1];",
+      "ld.gpu.global.b32 %r1, [%q1];", "st.sys.global.b32 [%q1], %r1;", "ld.global.cluster.b32 %r1, [%q1];",
+   };
+   unsigned t, i;
+
+   for (t = 0; t < ARRAY_SIZE(targets); t++) {
+      for (i = 0; i < ARRAY_SIZE(forms); i++) {
+         bool below = t < 2; /* sm_75, sm_80: the form does not exist */
+         void *ctx = ralloc_context(NULL);
+         char *name = ralloc_asprintf(ctx, "%s on %s", forms[i], targets[t]);
+
+         if (below) {
+            refused_insn_on(targets[t], name, forms[i], "needs a target of sm_90 or higher, and the module targets");
+         } else {
+            char *body = ralloc_asprintf(
+               ctx, "%s\n.visible .entry k()\n{\n\t.reg .b64 %%q<3>;\n\t.reg .b32 %%r<3>;\n"
+                    "\t.shared .align 4 .b32 sm[4];\n\tmov.u64 %%q1, sm;\n\t%s\n\tret;\n}\n",
+               targets[t], forms[i]);
+
+            check(accepted(ctx, name, body, "k") != NULL,
+                  "the window of a cluster of one block is the block's own memory, from sm_90", "%s", name);
+         }
+         ralloc_free(ctx);
+      }
+   }
+   for (i = 0; i < ARRAY_SIZE(shared_forms) + ARRAY_SIZE(global_forms); i++) {
+      void *ctx = ralloc_context(NULL);
+      bool shared = i < ARRAY_SIZE(shared_forms);
+      const char *insn = shared ? shared_forms[i] : global_forms[i - ARRAY_SIZE(shared_forms)];
+      char *body = ralloc_asprintf(
+         ctx, ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %%q<3>;\n\t.reg .b32 %%r<3>;\n"
+              "\t.shared .align 8 .b32 sm[4];\n"
+              "\t%s\n\t%s\n\tret;\n}\n",
+         shared ? "mov.u64 %q1, sm;" : "ld.param.u64 %q1, [p];\n\tcvta.to.global.u64 %q1, %q1;", insn);
+
+      check(accepted(ctx, insn, body, "k") != NULL, "an own-block or hint qualifier is a form", "%s", insn);
+      ralloc_free(ctx);
+   }
+   for (i = 0; i < ARRAY_SIZE(dropped_forms); i++)
+      refused_insn(dropped_forms[i], dropped_forms[i], i < 4 ? "is not a form of the instruction" : "is not a form by itself");
+}
+
 void
 run_cluster(void)
 {
+   test_space_qualifiers();
+   test_cluster_contract();
    test_cluster_target();
    test_cluster_registers();
    test_cluster_directive();

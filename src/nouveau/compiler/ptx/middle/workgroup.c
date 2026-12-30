@@ -46,11 +46,24 @@ wg_sizes(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
  * refused with its size.  A cluster of 1 x 1 x 1 is a block alone, which is
  * how every kernel runs: the cluster registers have the values of that one
  * block (operand.c) and barrier.cluster is the barrier of the block.
+ *
+ * The contract: ld, st, atom and red read .shared::cluster as the block's own
+ * shared memory (memsem.c, ptx_nir_cluster_space_ok) because of this refusal and
+ * the refusals of the driver library (cuda_launch_ex.c).  Whoever allows a
+ * larger cluster changes all three.
  */
 static bool
 check_cluster_size(struct ptx_nir_ctx *ctx, const struct ptx_func *func)
 {
    unsigned j;
+
+   if (func->explicitcluster) {
+      ptx_nir_fail(ctx, func->line, "the kernel %s names .explicitcluster: it asks to be launched with "
+                            "a cluster of its own, and this device runs one block per cluster "
+                            "(a launch takes a cluster of 1, 1, 1 only), so remove the directive",
+                   func->name);
+      return false;
+   }
 
    if ((func->nreqnctapercluster || func->maxclusterrank) &&
        !ptx_nir_require_sm(ctx, func->line, PTX_NIR_SM_CLUSTER,

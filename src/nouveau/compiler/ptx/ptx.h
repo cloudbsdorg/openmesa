@@ -309,6 +309,7 @@ struct ptx_func {
    unsigned reqnctapercluster[3]; /* .reqnctapercluster (CloudBSD fork) */
    unsigned nreqnctapercluster;
    unsigned maxclusterrank; /* 0 when absent */
+   bool explicitcluster; /* .explicitcluster: the kernel is launched with a cluster of its own */
    unsigned minnctapersm; /* 0 when absent */
    unsigned maxnreg;     /* 0 when absent */
    unsigned line;

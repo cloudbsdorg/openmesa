@@ -447,9 +447,9 @@ ptx_nir_lower_insn(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    }
    if (ptx_nir_is_op(insn, "cvta") &&
        !ptx_nir_refuse_foreign_modifiers(ctx, insn,
-                                         (const char *const[]){ "to", "global", "shared",
+                                         (const char *const[]){ "to", "global", "shared", "shared::cta",
                                                                 "local", "const", "param" },
-                                         6, false))
+                                         7, false))
       return false;
 
    /* An instruction that has no .ftz form is refused when it names one. */

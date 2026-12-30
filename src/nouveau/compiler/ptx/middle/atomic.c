@@ -8,6 +8,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /* CloudBSD fork: NAK_ACCESS_SYSTEM_SCOPE */
 #include "nak.h"
@@ -65,9 +66,20 @@ parse_atom_mods(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    for (i = 0; i < insn->nmodifiers; i++) {
       const char *m = insn->modifiers[i];
       mesa_scope s;
+      enum ptx_nir_space space;
       bool is_sys;
 
-      if (ptx_nir_space_of_modifier(m, &a->space) || !strcmp(m, "relaxed")) {
+      if (!strcmp(m, "shared::cluster") && !ptx_nir_cluster_space_ok(ctx, insn))
+         return false;
+      if (ptx_nir_space_of_modifier(m, &space)) {
+         if (a->space != PTX_NIR_NSPACES) {
+            ptx_nir_fail(ctx, insn->line, "the instruction %s names more than one state "
+                                  "space: write one", insn->opcode);
+            return false;
+         }
+         a->space = space;
+         continue;
+      } else if (!strcmp(m, "relaxed")) {
          continue;
       } else if (!strcmp(m, "acquire")) {
          a->acquire = true;

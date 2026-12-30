@@ -229,6 +229,8 @@ print_perf_directives(FILE *f, const struct ptx_func *fn)
    }
    if (fn->maxclusterrank)
       fprintf(f, ".maxclusterrank %u;\n", fn->maxclusterrank);
+   if (fn->explicitcluster)
+      fputs(".explicitcluster;\n", f);
    if (fn->minnctapersm)
       fprintf(f, ".minnctapersm %u;\n", fn->minnctapersm);
    if (fn->maxnreg)

@@ -225,6 +225,7 @@ enum perf_which {
    PERF_MINNCTAPERSM,
    PERF_MAXNREG,
    PERF_MAXCLUSTERRANK,
+   PERF_EXPLICITCLUSTER,
    PERF_PRAGMA,
 };
 
@@ -240,6 +241,7 @@ static const struct perf_directive perf_directives[] = {
    { ".minnctapersm", PERF_MINNCTAPERSM },
    { ".maxnreg", PERF_MAXNREG },
    { ".maxclusterrank", PERF_MAXCLUSTERRANK },
+   { ".explicitcluster", PERF_EXPLICITCLUSTER },
    { ".pragma", PERF_PRAGMA },
 };
 
@@ -363,6 +365,9 @@ ptx_parse_perf_directive(struct ptx_parser *p, struct ptx_func *f)
       return ptx_parse_perf_number(p, &f->maxnreg, d->name);
    case PERF_MAXCLUSTERRANK:
       return ptx_parse_perf_number(p, &f->maxclusterrank, d->name);
+   case PERF_EXPLICITCLUSTER:
+      f->explicitcluster = true;
+      return true;
    case PERF_PRAGMA:
       if (p->tok.kind != PTX_TOKEN_STRING)
          return ptx_error(p, &p->tok, "expected a string");

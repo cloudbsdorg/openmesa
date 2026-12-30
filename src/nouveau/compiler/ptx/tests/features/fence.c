@@ -198,27 +198,35 @@ test_fence_ldst(void)
       ralloc_free(ctx);
    }
 
-   refused_insn("ld.acquire without a scope", "ld.acquire.global.b32 %r1, [%rd1];",
-                "needs a scope");
-   refused_insn("st.release without a scope", "st.release.global.b32 [%rd1], %r1;",
-                "needs a scope");
-   refused_insn("ld.release", "ld.release.gpu.global.b32 %r1, [%rd1];",
-                "is not a form of the instruction ld");
-   refused_insn("st.acquire", "st.acquire.gpu.global.b32 [%rd1], %r1;",
-                "is not a form of the instruction st");
+   static const struct ptx_refusal refusals[] = {
+      { "ld.acquire without a scope", "ld.acquire.global.b32 %r1, [%rd1];",
+        "needs a scope" },
+      { "st.release without a scope", "st.release.global.b32 [%rd1], %r1;",
+        "needs a scope" },
+      { "ld.release", "ld.release.gpu.global.b32 %r1, [%rd1];",
+        "is not a form of the instruction ld" },
+      { "st.acquire", "st.acquire.gpu.global.b32 [%rd1], %r1;",
+        "is not a form of the instruction st" },
+      { "ld.relaxed without a scope", "ld.relaxed.global.b32 %r1, [%rd1];",
+        "with .relaxed needs a scope" },
+      { "st.relaxed without a scope", "st.relaxed.global.b32 [%rd1], %r1;",
+        "with .relaxed needs a scope" },
+      { "ld.relaxed with two scopes", "ld.relaxed.cta.gpu.global.b32 %r1, [%rd1];",
+        "names more than one scope" },
+      { "st.relaxed with two scopes in the other order", "st.relaxed.gpu.cta.global.b32 [%rd1], %r1;",
+        "names more than one scope" },
+      { "ld.acquire with .relaxed", "ld.acquire.relaxed.gpu.global.b32 %r1, [%rd1];",
+        "names more than one memory semantic" },
+      { "st.release with .relaxed", "st.release.relaxed.gpu.global.b32 [%rd1], %r1;",
+        "names more than one memory semantic" },
+      { "ld.acquire with .volatile", "ld.acquire.volatile.gpu.global.b32 %r1, [%rd1];",
+        "names more than one memory semantic" },
+      { "ld.weak with .relaxed", "ld.weak.relaxed.gpu.global.b32 %r1, [%rd1];",
+        "names more than one memory semantic" },
+   };
+
    /* the ISA writes one semantic, and .relaxed takes a scope (ld and st syntax) */
-   refused_insn("ld.relaxed without a scope", "ld.relaxed.global.b32 %r1, [%rd1];",
-                "with .relaxed needs a scope");
-   refused_insn("st.relaxed without a scope", "st.relaxed.global.b32 [%rd1], %r1;",
-                "with .relaxed needs a scope");
-   refused_insn("ld.acquire with .relaxed", "ld.acquire.relaxed.gpu.global.b32 %r1, [%rd1];",
-                "names more than one memory semantic");
-   refused_insn("st.release with .relaxed", "st.release.relaxed.gpu.global.b32 [%rd1], %r1;",
-                "names more than one memory semantic");
-   refused_insn("ld.acquire with .volatile", "ld.acquire.volatile.gpu.global.b32 %r1, [%rd1];",
-                "names more than one memory semantic");
-   refused_insn("ld.weak with .relaxed", "ld.weak.relaxed.gpu.global.b32 %r1, [%rd1];",
-                "names more than one memory semantic");
+   refused_table(refusals, ARRAY_SIZE(refusals));
 }
 
 /* Words that are no form of the instruction are refused with the form and the line, not ignored. */
@@ -228,6 +236,8 @@ test_invalid_forms(void)
    void *ctx = ralloc_context(NULL);
    nir_shader *s;
 
+   refused_insn("atom with two state spaces", "atom.shared.global.add.u32 %r1, [%rd1], %r2;",
+                "names more than one state space");
    refused_insn("red has no cas", "red.global.cas.b32 [%rd1], %r2, %r3;",
                 "red has no cas form");
    refused_insn("red has no exch", "red.global.exch.b32 [%rd1], %r2;",

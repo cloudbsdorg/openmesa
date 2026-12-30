@@ -202,6 +202,10 @@ ptx_nir_space_of_modifier(const char *mod, enum ptx_nir_space *space)
       { "param", PTX_NIR_PARAM },   { "global", PTX_NIR_GLOBAL },
       { "shared", PTX_NIR_SHARED }, { "local", PTX_NIR_LOCAL },
       { "const", PTX_NIR_CONST },
+      /* the aliases of the ISA: the memory of the block, the window of the cluster (one block: memsem.c), the parameters of a kernel and of a function */
+      { "shared::cta", PTX_NIR_SHARED }, { "shared::cluster", PTX_NIR_SHARED },
+      { "param::entry", PTX_NIR_PARAM },
+      { "param::func", PTX_NIR_PARAM },
    };
    unsigned i;
 
