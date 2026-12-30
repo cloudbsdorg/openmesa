@@ -68,6 +68,7 @@ libnvptx_nir = static_library(
     'middle/forms.c',
     'middle/griddep.c',
     'middle/layout.c',
+    'middle/modrelocs.c',
     'middle/modifiers.c',
     'middle/link.c',
     'middle/matrix.c',

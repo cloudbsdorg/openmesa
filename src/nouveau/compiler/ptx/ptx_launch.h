@@ -92,7 +92,15 @@ extern "C" {
  * buffer 0 of every launch.  An object is at that address plus its offset.
  * A launch that does not place the region must refuse an image that has one:
  * the kernels would read and write through a null base.
+ *
+ * The region lives as long as the module: it is allocated and filled once,
+ * when the module is loaded (libcuda: cuModuleLoadData), and the address is
+ * written at every launch, so a value one launch wrote is what the next one
+ * reads, until the module is unloaded.  The values travel in the image: the
+ * objects that carry values take at most PTX_MODDATA_MAX_INIT_BYTES in all
+ * (an object of zeros costs nothing in the image, however large).
  */
+#define PTX_MODDATA_MAX_INIT_BYTES (1u << 20)
 #define PTX_MODDATA_MAX_BYTES (1u << 30)
 #define PTX_MODDATA_MAX_VARS 65536
 #define PTX_MODDATA_MAX_ALIGN 4096

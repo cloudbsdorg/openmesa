@@ -74,6 +74,17 @@ struct ptx_nir_modvar {
 };
 
 /*
+ * An address inside the values of a .global object: the 8 bytes at `at` of
+ * the object `var` (an index of the modvars) hold the offset of another
+ * object in the region, and the launch adds the base of the region to them
+ * when it fills the region.
+ */
+struct ptx_nir_modreloc {
+   unsigned var;
+   uint64_t at;
+};
+
+/*
  * What the build tells the caller about the kernel it built.  The static
  * shared memory of the kernel (shader->info.shared_size) is padded up to the
  * alignment of the "extern .shared" arrays of the module, which start right
@@ -93,6 +104,8 @@ struct ptx_nir_out {
     */
    const struct ptx_nir_modvar *modvars;
    unsigned nmodvars;
+   const struct ptx_nir_modreloc *modrelocs;
+   unsigned nmodrelocs;
    uint64_t module_bytes;
    unsigned module_align;
 };

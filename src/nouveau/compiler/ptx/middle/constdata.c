@@ -96,7 +96,7 @@ int_fits(const struct ptx_operand *op, unsigned bits)
 static bool
 init_value_bits(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
                 const struct ptx_operand *op, unsigned index, unsigned line,
-                unsigned bits, uint64_t *out)
+                unsigned bits, uint64_t at, uint64_t *out)
 {
    switch (op->kind) {
    case PTX_OPERAND_IMM_INT:
@@ -131,10 +131,30 @@ init_value_bits(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
       return true;
 
    case PTX_OPERAND_SYMBOL:
-      ptx_nir_fail(ctx, line, "initializer of %s: the value %u is the address "
-                   "of %s, which is not supported yet: an initializer holds "
-                   "numbers", decl->name, index, op->name);
-      return false;
+      /*
+       * CloudBSD fork: the address of an object in the values of a .global
+       * object.  The place of the object in the region is known when the
+       * layout is done, and the base of the region only when the launch
+       * fills it: the bytes hold the offset and the image says that the base
+       * is to be added (ptx_nir_resolve_relocs).
+       */
+      if (decl->space != PTX_SPACE_GLOBAL) {
+         ptx_nir_fail(ctx, line, "initializer of %s: the value %u is the "
+                      "address of %s: only the values of a .global object "
+                      "hold addresses, because only the region of the "
+                      ".global objects has an address in memory",
+                      decl->name, index, op->name);
+         return false;
+      }
+      if (bits != 64) {
+         ptx_nir_fail(ctx, line, "initializer of %s: the value %u is the "
+                      "address of %s, which takes 64 bits, and the object "
+                      "holds %u-bit values: use .u64", decl->name, index,
+                      op->name, bits);
+         return false;
+      }
+      *out = 0;
+      return ptx_nir_note_reloc(ctx, decl, op->name, line, at);
 
    default:
       ptx_nir_fail(ctx, line, "initializer of %s: the value %u is not a number",
@@ -183,7 +203,8 @@ ptx_nir_encode_init(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    for (i = 0; i < decl->ninit; i++) {
       uint64_t value;
 
-      if (!init_value_bits(ctx, decl, &decl->init[i], i, line, bits, &value))
+      if (!init_value_bits(ctx, decl, &decl->init[i], i, line, bits,
+                           (uint64_t)i * bytes, &value))
          return false;
 
       for (b = 0; b < bytes; b++)

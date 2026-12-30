@@ -84,9 +84,10 @@ A module with data is answered as
 whose grammar is, in full:
 .Bd -literal -offset indent
 NVPTXIMG 2\en
-[ module <region_bytes> <region_align> <nvars>\en
+[ module <region_bytes> <region_align> <nvars> [<nrelocs>]\en
   var <name> <offset> <size> <init_bytes>\en    (nvars of them)
-  [<init_bytes bytes of values>\en]            (after a var with init_bytes > 0) ]
+  [<init_bytes bytes of values>\en]            (after a var with init_bytes > 0)
+  reloc <name> <at>\en                          (nrelocs of them) ]
 entry <name> <code_bytes> <gprs> <shared_bytes> <local_bytes> <const_bytes>\en
 <code_bytes bytes of code>\en
 <const_bytes bytes of constant data>\en
@@ -118,9 +119,31 @@ is 0 (the object holds zeros) or
 .Va size
 (its values follow, little endian).
 A name is unique and has no space.
+The objects with values carry at most 1 MiB of them in all
+.Pq Li moddata_max_init_bytes No of Fl \-\-json ;
+an object of zeros costs nothing in the image, however large.
 The launch allocates the region, writes the values, and puts its device
 address as a 64-bit value at offset 0x18 of constant buffer 0; the address of
 an object is that value plus its offset (ptx_launch.h).
+.Pp
+A value of a
+.Li .global
+object may be the address of another one
+.Pq Li .global .u64 p[2] = {a, b} .
+The values then hold the offset of the object in the region, and a line
+.Li reloc Va name Va at
+for each such value says that the 8 bytes at byte
+.Va at
+of the object
+.Va name
+are an offset to which the launch adds the address of the region when it
+writes the values.
+.Va nrelocs
+is the number of those lines, which follow the
+.Li var
+lines; the module line has the field only when it is not zero, so that a
+reader that does not know the field refuses the answer and never places a
+table of pointers wrongly.
 .Pp
 .Va const_bytes
 is the size of the constant data of the module, the values of its

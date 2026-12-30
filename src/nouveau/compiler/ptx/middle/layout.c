@@ -119,8 +119,9 @@ keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
                    "it once at module scope", decl->name);
       return false;
    }
+   /* the value is 1 + the index of the object in modvars */
    _mesa_hash_table_insert(ctx->modnames, ralloc_strdup(ctx->mem_ctx, decl->name),
-                           NULL);
+                           (void *)(uintptr_t)(ctx->nmodvars + 1));
    if (ctx->nmodvars >= PTX_MODDATA_MAX_VARS) {
       ptx_nir_fail(ctx, line, "the module holds more than %u .global objects: "
                    "merge small ones into an array", PTX_MODDATA_MAX_VARS);
@@ -131,6 +132,21 @@ keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
                    "limit %u: align it less", align, decl->name,
                    PTX_MODDATA_MAX_ALIGN);
       return false;
+   }
+   /* the values are written in the image: a small PTX text must not make a
+    * large answer (an object of zeros costs nothing) */
+   if (decl->has_init && size != 0) {
+      /* the sum is kept as the objects come: no scan of the earlier ones */
+      uint64_t carried = ctx->init_bytes + size;
+
+      if (size > PTX_MODDATA_MAX_INIT_BYTES || carried > PTX_MODDATA_MAX_INIT_BYTES) {
+         ptx_nir_fail(ctx, line, "the .global objects with values take %llu "
+                      "bytes with %s: the image carries at most %u bytes of "
+                      "values; give %s no values (it starts as zeros) or "
+                      "make it smaller", (unsigned long long)carried,
+                      decl->name, PTX_MODDATA_MAX_INIT_BYTES, decl->name);
+         return false;
+      }
    }
    /* checked before the room is taken: a size near 2^64 must not wrap */
    if (size > PTX_MODDATA_MAX_BYTES ||
@@ -162,6 +178,7 @@ keep_region_object(struct ptx_nir_ctx *ctx, const struct ptx_decl *decl,
    var->size = size;
    var->align = align;
    var->init = init;
+   ctx->init_bytes += init ? size : 0;
    return true;
 }
 

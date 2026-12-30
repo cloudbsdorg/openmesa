@@ -26,6 +26,8 @@
 struct module_data {
    struct ptx_nir_modvar *vars;
    unsigned nvars;
+   struct ptx_nir_modreloc *relocs;
+   unsigned nrelocs;
    uint64_t bytes;
    unsigned align;
 };

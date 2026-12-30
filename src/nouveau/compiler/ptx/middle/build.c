@@ -364,6 +364,9 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
    if (!set_workgroup_size(&ctx))
       goto out_fail;
 
+   if (!ptx_nir_resolve_relocs(&ctx))
+      goto out_fail;
+
    /* CloudBSD fork: the room the kernel takes in the shared and local space. */
    ctx.shader->info.shared_size = (unsigned)ctx.arenas[PTX_NIR_SHARED].used;
    if (ctx.out) {
@@ -373,6 +376,8 @@ ptx_to_nir_ex(void *mem_ctx, const struct ptx_module *module,
       ctx.out->const_bytes = ctx.shader->constant_data_size;
       ctx.out->modvars = ctx.modvars;
       ctx.out->nmodvars = ctx.nmodvars;
+      ctx.out->modrelocs = ctx.modrelocs;
+      ctx.out->nmodrelocs = ctx.nrelocs;
       ctx.out->module_bytes = ctx.nmodvars ? MAX2(ctx.region.used, 1) : 0;
       ctx.out->module_align = ctx.nmodvars ? ctx.region_align : 1;
    }

@@ -216,6 +216,11 @@ copy_module_data(void *ctx, const struct ptx_nir_out *out,
    unsigned i;
 
    md->nvars = out->nmodvars;
+   md->nrelocs = out->nmodrelocs;
+   md->relocs = ralloc_array(ctx, struct ptx_nir_modreloc,
+                             out->nmodrelocs ? out->nmodrelocs : 1);
+   for (i = 0; i < out->nmodrelocs; i++)
+      md->relocs[i] = out->modrelocs[i];
    md->bytes = out->module_bytes;
    md->align = out->module_align;
    md->vars = ralloc_array(ctx, struct ptx_nir_modvar,
@@ -245,6 +250,13 @@ module_data_difference(const struct module_data *a,
       return "it has another number of .global objects";
    if (a->bytes != out->module_bytes || a->align != out->module_align)
       return "its region has another size or alignment";
+   if (a->nrelocs != out->nmodrelocs)
+      return "it has another number of addresses in the values of its objects";
+   for (i = 0; i < a->nrelocs; i++) {
+      if (a->relocs[i].var != out->modrelocs[i].var ||
+          a->relocs[i].at != out->modrelocs[i].at)
+         return "an address in the values of its objects is another one";
+   }
    for (i = 0; i < a->nvars; i++) {
       const struct ptx_nir_modvar *x = &a->vars[i], *y = &out->modvars[i];
 
@@ -471,7 +483,7 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
 
    rc = compile_module(ctx, m, nak, sm, k, &nk);
    if (!rc) {
-      static const struct module_data none = { NULL, 0, 0, 1 };
+      static const struct module_data none = { .align = 1 };
       const struct module_data *md = nk ? &k[0].md : &none;
 
       if (json)

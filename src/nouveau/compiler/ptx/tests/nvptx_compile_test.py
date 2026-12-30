@@ -125,16 +125,48 @@ def parse_var(rd, names, end, total):
     return (name, off, size, init)
 
 
-def parse_module(rd, t):
-    """The module line and its var lines: (bytes, align, vars) or a reason."""
+class Module(tuple):
+    """(bytes, align, vars) of the module line; .relocs are the addresses in
+    the values of the variables: [(var name, byte)]."""
+    relocs = ()
+
+
+def module_line(t):
+    """(bytes, align, nvars, nrelocs) of a module line, or a reason."""
     f = t.split(" ")
-    if len(f) != 4 or not numbers(f[1:]):
+    if len(f) not in (4, 5) or not numbers(f[1:]):
         return "bad module line: " + t
-    total, align, nvars = (int(x) for x in f[1:])
-    if (nvars == 0 or nvars > MODDATA_MAX_VARS or total == 0 or
-            total > MODDATA_MAX_BYTES or align == 0 or align & (align - 1) or
-            align > MODDATA_MAX_ALIGN):
+    total, align, nvars = (int(x) for x in f[1:4])
+    nrelocs = int(f[4]) if len(f) == 5 else 0
+    bad_size = (nvars == 0 or nvars > MODDATA_MAX_VARS or total == 0 or
+                total > MODDATA_MAX_BYTES)
+    bad_align = align == 0 or align & (align - 1) or align > MODDATA_MAX_ALIGN
+    if bad_size or bad_align or (len(f) == 5 and nrelocs == 0):
         return "module line out of range: " + t
+    return total, align, nvars, nrelocs
+
+
+def parse_reloc(rd, vars_, total):
+    """One reloc line: (var name, byte) or a reason."""
+    line = rd.line()
+    g = line.split(" ") if line is not None else []
+    if len(g) != 3 or g[0] != "reloc" or not numbers(g[2:]):
+        return "bad reloc line: %s" % line
+    var = next((v for v in vars_ if v[0] == g[1]), None)
+    at = int(g[2])
+    if var is None or var[3] is None or at + 8 > var[2]:
+        return "a reloc outside the values of its var: " + line
+    if int.from_bytes(var[3][at:at + 8], "little") >= total:
+        return "a reloc to an offset outside the region: " + line
+    return (g[1], at)
+
+
+def parse_module(rd, t):
+    """The module line, its var lines and its reloc lines: a Module or a reason."""
+    head = module_line(t)
+    if isinstance(head, str):
+        return head
+    total, align, nvars, nrelocs = head
     vars_, names, end = [], set(), 0
     for _ in range(nvars):
         v = parse_var(rd, names, end, total)
@@ -142,7 +174,15 @@ def parse_module(rd, t):
             return v
         vars_.append(v)
         end = v[1] + v[2]
-    return (total, align, vars_)
+    relocs = []
+    for _ in range(nrelocs):
+        r = parse_reloc(rd, vars_, total)
+        if isinstance(r, str):
+            return r
+        relocs.append(r)
+    module = Module((total, align, vars_))
+    module.relocs = relocs
+    return module
 
 
 def parse_entry(rd, version, t):
@@ -891,8 +931,41 @@ check(rc == 0 and validate(doc, schema) is None and
       "--json reports the region and follows the schema", js[:300])
 rc, js, err = run(["--sm", "120", "--json"], HEADER + ".visible .entry k()\n{\n\tret;\n}\n")
 doc = json.loads(js) if rc == 0 else {}
-check(rc == 0 and doc["module_data"] == {"bytes": 0, "align": 1, "vars": []},
+check(rc == 0 and doc["module_data"] == {"bytes": 0, "align": 1, "vars": [], "relocs": []},
       "--json of a module without objects reports an empty region", js[:200])
+
+# A table of pointers: the values hold offsets in the region and the image says
+# where the base of the region is added (reloc lines, nvptx-compile(1)).
+PTRS = (HEADER + ".global .align 4 .b32 a[4] = {1, 2, 3, 4};\n"
+        ".global .align 4 .b32 pad[1];\n"
+        ".global .align 8 .b32 b[2] = {5, 6};\n"
+        ".global .align 8 .u64 tbl[3] = {b, a, tbl};\n"
+        ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<3>;\n"
+        "\tld.param.u64 %rd1, [p];\n\tld.global.u64 %rd2, [tbl+8];\n"
+        "\tst.global.u64 [%rd1], %rd2;\n\tret;\n}\n")
+rc, out, err = run(["--sm", "120"], PTRS)
+img = parse_image(out) if rc == 0 else err
+check(isinstance(img, dict) and img["module"].relocs == [("tbl", 0), ("tbl", 8), ("tbl", 16)],
+      "the addresses in the values of an object are in the image as relocs", (rc, err[:200], img))
+if isinstance(img, dict):
+    tbl = [v for v in img["module"][2] if v[0] == "tbl"][0]
+    offsets = [int.from_bytes(tbl[3][i:i + 8], "little") for i in (0, 8, 16)]
+    check(tbl[1] == 32 and offsets == [24, 0, 32],
+          "the values of a table of pointers are the offsets of its targets (b at 24, a at 0, tbl at 32)",
+          (tbl[1], offsets))
+rc, js, err = run(["--sm", "120", "--json"], PTRS)
+doc = json.loads(js) if rc == 0 else {}
+check(rc == 0 and validate(doc, schema) is None and
+      doc["module_data"]["relocs"] == [{"var": "tbl", "at": 0}, {"var": "tbl", "at": 8}, {"var": "tbl", "at": 16}],
+      "--json lists the relocs and follows the schema", js[:300])
+for why, text, msg in (
+        ("a name that is no object", PTRS.replace("{b, a, tbl}", "{b, nothing, tbl}"), "no .global object of that name"),
+        ("a .const object", PTRS.replace(".global .align 4 .b32 a[4]", ".const .align 4 .b32 a[4]"), "no .global object of that name"),
+        ("a 32-bit element", PTRS.replace(".u64 tbl[3]", ".u32 tbl[3]"), "holds 32-bit values"),
+        ("a .const object that holds one", PTRS.replace(".global .align 8 .u64 tbl[3]", ".const .align 8 .u64 tbl[3]"),
+         "only the values of a .global object hold addresses")):
+    rc, out, err = run(["--sm", "120"], text)
+    check(rc == 1 and msg in err, "the address of %s in a value is refused" % why, (rc, err[:200]))
 
 # Both a table and an object: one image, both parts.
 rc, out, err = run(["--sm", "120"], MODS.replace(".global .align 4 .b32 plain[3];",
@@ -1000,9 +1073,17 @@ mutate("an entry with a code size that is not a number",
        lambda b: re.sub(rb"\nentry k \d+ ", b"\nentry k x ", b, count=1), "bad entry line")
 
 # The refusals of the builder for a .global object.
-refused("a .global object with the address of an object as a value", ["--sm", "120"],
-        HEADER + ".global .align 4 .b32 t[1] = {1};\n.global .align 8 .u64 p[1] = {t};\n"
-        ".visible .entry k()\n{\n\tret;\n}\n", 1, "is the address of t")
+refused("a .const object with the address of an object as a value", ["--sm", "120"],
+        HEADER + ".global .align 4 .b32 t[1] = {1};\n.const .align 8 .u64 p[1] = {t};\n"
+        ".visible .entry k()\n{\n\tret;\n}\n", 1, "only the values of a .global object hold addresses")
+INIT_MAX = ABI["moddata_max_init_bytes"]
+refused("a small text with values for a whole gigabyte is refused", ["--sm", "120"],
+        HEADER + ".global .align 1 .b8 t[%d] = {1};\n.visible .entry k()\n{\n\tret;\n}\n" % MODDATA_MAX_BYTES,
+        1, "carries at most")
+rc, out, err = run(["--sm", "120"], HEADER + ".global .align 1 .b8 t[%d];\n.visible .entry k()\n{\n\tret;\n}\n" % MODDATA_MAX_BYTES)
+check(rc == 0 and len(out) < 4096, "a gigabyte of zeros costs nothing in the image", (rc, len(out), err[:100]))
+rc, out, err = run(["--sm", "120"], HEADER + ".global .align 1 .b8 t[%d] = {1};\n.visible .entry k()\n{\n\tret;\n}\n" % INIT_MAX)
+check(rc == 0 and len(out) > INIT_MAX, "values up to the limit of the image are carried", (rc, len(out), err[:100]))
 many = "".join(".global .align 1 .b8 v%d[1];\n" % i for i in range(MODDATA_MAX_VARS + 1))
 refused("more .global objects than the limit", ["--sm", "120"],
         HEADER + many + ".visible .entry k()\n{\n\tret;\n}\n", 1, "more than %d" % MODDATA_MAX_VARS)

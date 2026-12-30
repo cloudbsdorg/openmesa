@@ -117,6 +117,8 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/constdata.c` | the initializers: constant data of `.const` and `.global`, the stores of `.local` |
 | `middle/link.c` | the link of a module against our libdevice |
 | `middle/layout.c` | the layout of the state spaces |
+| `middle/modrelocs.c` | the addresses inside the values of a `.global` object (tables of pointers) |
+| `middle/ptx_nir_modrelocs.h` | the noted addresses and their functions (`modrelocs.c`) |
 | `middle/callgraph.c` | the walk of the calls and the layout of a module |
 | `middle/div.c` | div.rn.f32 from fused multiply-adds |
 | `middle/lower.c` | ptx_nir_lower: the lowering for NAK |
@@ -713,6 +715,10 @@ for a module with data) on standard
 output, a refusal as exit status 1 with the diagnostic on standard error (a
 wrong command line is 2, and a fault of the compiler itself, an internal error,
 is 3).
+A value of a `.global` object may be the address of another `.global` object
+(`.global .u64 p[2] = {a, b}`: a table of pointers); the image says where
+the base of the region is to be added (`reloc`, `nvptx-compile.1`).  The
+address of a `.const` object in such a value is refused.
 `--json` describes the kernels instead (`nvptx-compile.schema.json`).  See
 `nvptx-compile.1`.  It refuses: bad PTX, an instruction or a form that is not
 supported yet, a `.target` newer than the SM, an SM it does not know,

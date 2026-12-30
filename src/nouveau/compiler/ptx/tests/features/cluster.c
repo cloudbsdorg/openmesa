@@ -466,6 +466,25 @@ test_space_qualifiers(void)
       refused_insn(dropped_forms[i], dropped_forms[i], i < 4 ? "is not a form of the instruction" : "is not a form by itself");
 }
 
+/* %smid: the index of the multiprocessor, the system value of the hardware. */
+static void
+test_smid(void)
+{
+   void *ctx = ralloc_context(NULL);
+   nir_shader *s = accepted(ctx, "%smid lowers",
+                            ".visible .entry k(.param .u64 p)\n{\n"
+                            "\t.reg .b64 %rd<2>;\n\t.reg .b32 %r<2>;\n"
+                            "\tld.param.u64 %rd1, [p];\n\tmov.u32 %r1, %smid;\n"
+                            "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n", "k");
+
+   check(s && count_intr(s, nir_intrinsic_load_sm_id_nv) == 1,
+         "%smid is the system value of the multiprocessor", "");
+   refused("%smid has no second component", ".visible .entry k()\n{\n"
+           "\t.reg .b32 %r<2>;\n\tmov.u32 %r1, %smid.y;\n\tret;\n}\n", "k",
+           "does not exist");
+   ralloc_free(ctx);
+}
+
 void
 run_cluster(void)
 {
@@ -476,4 +495,5 @@ run_cluster(void)
    test_cluster_directive();
    test_cluster_barrier();
    test_cluster_mapa();
+   test_smid();
 }

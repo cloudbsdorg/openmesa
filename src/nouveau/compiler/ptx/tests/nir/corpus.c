@@ -167,8 +167,8 @@ test_errors(void)
 
    check_error("error: a special register that is not supported",
                ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"
-               "\tmov.u32 %r1, %smid;\n\tret;\n}\n",
-               "the special register %smid is not supported yet");
+               "\tmov.u32 %r1, %nsmid;\n\tret;\n}\n",
+               "the special register %nsmid is not supported yet");
 
    check_error("error: a fourth component of the work group index",
                ".visible .entry k()\n{\n\t.reg .b32 %r<2>;\n"

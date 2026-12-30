@@ -9,7 +9,7 @@
     "sm": { "type": "integer", "minimum": 50 },
     "abi": {
       "type": "object",
-      "required": ["cbuf_index", "nctaid_offset", "ntid_offset", "params_offset", "max_param_bytes", "const_cbuf_index", "max_const_bytes", "moddata_offset", "moddata_max_bytes", "moddata_max_vars", "moddata_max_align", "moddata_max_name"],
+      "required": ["cbuf_index", "nctaid_offset", "ntid_offset", "params_offset", "max_param_bytes", "const_cbuf_index", "max_const_bytes", "moddata_offset", "moddata_max_bytes", "moddata_max_vars", "moddata_max_align", "moddata_max_name", "moddata_max_init_bytes"],
       "additionalProperties": false,
       "properties": {
         "cbuf_index": { "type": "integer" },
@@ -23,12 +23,13 @@
         "moddata_max_bytes": { "type": "integer" },
         "moddata_max_vars": { "type": "integer" },
         "moddata_max_align": { "type": "integer" },
-        "moddata_max_name": { "type": "integer" }
+        "moddata_max_name": { "type": "integer" },
+        "moddata_max_init_bytes": { "type": "integer" }
       }
     },
     "module_data": {
       "type": "object",
-      "required": ["bytes", "align", "vars"],
+      "required": ["bytes", "align", "vars", "relocs"],
       "additionalProperties": false,
       "properties": {
         "bytes": { "type": "integer", "minimum": 0, "maximum": 1073741824 },
@@ -45,6 +46,18 @@
               "offset": { "type": "integer", "minimum": 0 },
               "size": { "type": "integer", "minimum": 0 },
               "initialized": { "type": "boolean" }
+            }
+          }
+        },
+        "relocs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["var", "at"],
+            "additionalProperties": false,
+            "properties": {
+              "var": { "type": "string", "maxLength": 255 },
+              "at": { "type": "integer", "minimum": 0 }
             }
           }
         }

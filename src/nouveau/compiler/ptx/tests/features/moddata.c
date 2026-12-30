@@ -300,14 +300,97 @@ test_access(void)
 }
 
 static void
+test_relocs(void)
+{
+   void *ctx = ralloc_context(NULL);
+   struct ptx_diag diag;
+   struct ptx_nir_out out;
+   nir_shader *s;
+   uint64_t v[3];
+
+   s = build(ctx, ".global .align 4 .b32 a[4] = {1, 2, 3, 4};\n"
+                  ".global .align 8 .b64 b = 5;\n"
+                  ".global .align 8 .u64 tbl[3] = {b, a, tbl};\n" KERNEL_K,
+             &out, &diag);
+   check(s && out.nmodvars == 3 && out.nmodrelocs == 3 &&
+         out.modrelocs[0].var == 2 && out.modrelocs[0].at == 0 &&
+         out.modrelocs[1].var == 2 && out.modrelocs[1].at == 8 &&
+         out.modrelocs[2].var == 2 && out.modrelocs[2].at == 16,
+         "each address in a value is a reloc of its object and byte", "%s",
+         diag.msg);
+   if (s && out.nmodvars == 3) {
+      memcpy(v, out.modvars[2].init, sizeof(v));
+      check(out.modvars[1].offset == 16 && out.modvars[2].offset == 24 &&
+            v[0] == 16 && v[1] == 0 && v[2] == 24,
+            "the values hold the offsets of the objects they name, a forward "
+            "and the object itself included", "%llu %llu %llu",
+            (unsigned long long)v[0], (unsigned long long)v[1],
+            (unsigned long long)v[2]);
+   }
+   /* an object used before it is declared: the table comes first */
+   s = build(ctx, ".global .align 8 .u64 tbl[1] = {later};\n"
+                  ".global .align 8 .b64 later = 9;\n" KERNEL_K, &out, &diag);
+   check(s && out.nmodrelocs == 1 && out.modvars[0].init[0] == 8,
+         "the address of an object declared later is resolved", "%s", diag.msg);
+   s = build(ctx, ".global .align 8 .b64 plain[2] = {1, 2};\n" KERNEL_K, &out,
+             &diag);
+   check(s && out.nmodrelocs == 0, "a module without addresses has no relocs", "");
+   ralloc_free(ctx);
+}
+
+/* cp.async reads global memory: a .global object is a source, at the base of
+ * the region plus its offset (it was refused while it was constant data). */
+static void
+test_cpasync_source(void)
+{
+   static const char *const forms[] = {
+      "\tcp.async.ca.shared.global [%rd2], [gi+8], 4;\n",
+      "\tmov.u64 %rd3, gi;\n\tcp.async.ca.shared.global [%rd2], [%rd3+8], 4;\n",
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(forms); i++) {
+      void *ctx = ralloc_context(NULL);
+      struct ptx_diag diag;
+      struct ptx_nir_out out;
+      char *text = ralloc_asprintf(ctx,
+         ".shared .align 16 .b8 sh[64];\n"
+         ".global .align 4 .u32 pad[4];\n"
+         ".global .align 4 .b32 gi[4] = {1, 2, 3, 4};\n"
+         ".visible .entry k()\n{\n\t.reg .b64 %%rd<4>;\n"
+         "\tmov.u64 %%rd2, sh;\n%s\tret;\n}\n", forms[i]);
+      nir_shader *s = build(ctx, text, &out, &diag);
+      nir_intrinsic_instr *ld = s ? find_intr(s, nir_intrinsic_load_global, 0) : NULL;
+      struct ev e = { 0 };
+      uint64_t addr = ~0ull;
+
+      if (ld) {
+         e.shader = s;
+         addr = ev_def(&e, ld->src[0].ssa);
+      }
+      check(ld && !e.bad && addr == 24 && count_base_loads(s) >= 1,
+            "cp.async from a .global object reads its address, the base plus 24",
+            "%s: %llu", s ? "built" : diag.msg, (unsigned long long)addr);
+      ralloc_free(ctx);
+   }
+}
+
+static void
 test_refused(void)
 {
    char body[256];
 
-   refused("the address of an object in a .global initializer is refused",
+   refused("the address of an object in a .const initializer is refused",
            ".global .align 4 .b32 t[1] = {1};\n"
-           ".global .align 8 .u64 p[1] = {t};\n" KERNEL_K, "k",
-           "is the address of t");
+           ".const .align 8 .u64 p[1] = {t};\n" KERNEL_K, "k",
+           "only the values of a .global object hold addresses");
+   refused("the address of an object in a .global initializer of 32 bits is refused",
+           ".global .align 4 .b32 t[1] = {1};\n"
+           ".global .align 4 .u32 p[1] = {t};\n" KERNEL_K, "k",
+           "holds 32-bit values");
+   refused("the address of an object that is not in the region is refused",
+           ".global .align 8 .u64 p[1] = {nowhere};\n" KERNEL_K, "k",
+           "no .global object of that name");
    snprintf(body, sizeof(body), ".global .align %u .b8 t[8];\n" KERNEL_K,
             (unsigned)PTX_MODDATA_MAX_ALIGN * 2);
    refused("a .global object above the alignment limit is refused", body, "k",
@@ -316,6 +399,15 @@ test_refused(void)
             (unsigned)PTX_MODDATA_MAX_BYTES + 1);
    refused("a .global region above the size limit is refused", body, "k",
            "does not fit in the region");
+   snprintf(body, sizeof(body), ".global .align 1 .b8 t[%u] = {1};\n" KERNEL_K,
+            (unsigned)PTX_MODDATA_MAX_INIT_BYTES + 1);
+   refused("an object with values above the limit of the image is refused",
+           body, "k", "carries at most");
+   /* the sum of the objects with values is what the image carries: two that fit alone do not fit together */
+   snprintf(body, sizeof(body), ".global .align 1 .b8 s[%u] = {1};\n.global .align 1 .b8 t[%u] = {1};\n" KERNEL_K,
+            (unsigned)PTX_MODDATA_MAX_INIT_BYTES / 2 + 1, (unsigned)PTX_MODDATA_MAX_INIT_BYTES / 2);
+   refused("two objects with values above the limit of the image together are refused",
+           body, "k", "carries at most");
    refused("a .global object that is declared twice is refused",
            ".global .align 4 .b32 t[1];\n.global .align 4 .b32 t[1];\n"
            KERNEL_K, "k", "declared twice");
@@ -332,5 +424,7 @@ run_moddata(void)
    test_use();
    test_address();
    test_access();
+   test_relocs();
+   test_cpasync_source();
    test_refused();
 }

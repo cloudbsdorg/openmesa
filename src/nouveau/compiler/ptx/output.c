@@ -29,6 +29,12 @@ write_json_module(FILE *f, const struct module_data *md)
               (unsigned long long)md->vars[i].size,
               md->vars[i].init ? "true" : "false");
    }
+   fprintf(f, "],\"relocs\":[");
+   for (i = 0; i < md->nrelocs; i++) {
+      fprintf(f, "%s{\"var\":", i ? "," : "");
+      json_string(f, md->vars[md->relocs[i].var].name);
+      fprintf(f, ",\"at\":%llu}", (unsigned long long)md->relocs[i].at);
+   }
    fprintf(f, "]},");
 }
 
@@ -46,12 +52,12 @@ nvptx_write_json(FILE *f, unsigned sm, const struct nvptx_kernel *k, unsigned nk
            "\"const_cbuf_index\":%d,\"max_const_bytes\":%d,"
            "\"moddata_offset\":%d,\"moddata_max_bytes\":%u,"
            "\"moddata_max_vars\":%u,\"moddata_max_align\":%u,"
-           "\"moddata_max_name\":%u},",
+           "\"moddata_max_name\":%u,\"moddata_max_init_bytes\":%u},",
            PTX_CBUF_INDEX, PTX_CBUF_NCTAID, PTX_CBUF_NTID, PTX_CBUF_PARAMS,
            PTX_CBUF_MAX_PARAM_BYTES, PTX_CBUF_CONST_INDEX,
            PTX_CBUF_CONST_MAX_BYTES, PTX_CBUF_MODDATA, PTX_MODDATA_MAX_BYTES,
            PTX_MODDATA_MAX_VARS, PTX_MODDATA_MAX_ALIGN,
-           PTX_MODDATA_NAME_MAX);
+           PTX_MODDATA_NAME_MAX, PTX_MODDATA_MAX_INIT_BYTES);
    write_json_module(f, md);
    fprintf(f, "\"kernels\":[");
    for (i = 0; i < nk; i++) {
@@ -95,8 +101,11 @@ nvptx_write_image(FILE *f, const struct nvptx_kernel *k, unsigned nk,
 
    fprintf(f, "NVPTXIMG %d\n", v2 ? 2 : 1);
    if (md->nvars) {
-      fprintf(f, "module %llu %u %u\n", (unsigned long long)md->bytes,
+      fprintf(f, "module %llu %u %u", (unsigned long long)md->bytes,
               md->align, md->nvars);
+      if (md->nrelocs)
+         fprintf(f, " %u", md->nrelocs);
+      fputc('\n', f);
       for (i = 0; i < md->nvars; i++) {
          const struct ptx_nir_modvar *v = &md->vars[i];
 
@@ -108,6 +117,9 @@ nvptx_write_image(FILE *f, const struct nvptx_kernel *k, unsigned nk,
             fputc('\n', f);
          }
       }
+      for (i = 0; i < md->nrelocs; i++)
+         fprintf(f, "reloc %s %llu\n", md->vars[md->relocs[i].var].name,
+                 (unsigned long long)md->relocs[i].at);
    }
    for (i = 0; i < nk; i++) {
       fprintf(f, "entry %s %u %u %u %u", k[i].name, k[i].bin->code_size,

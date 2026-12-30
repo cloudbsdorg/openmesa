@@ -13,6 +13,7 @@
 
 #include "ptx_nir.h"
 #include "ptx_nir_kinds.h"
+#include "ptx_nir_modrelocs.h"
 
 #include "nir_builder.h"
 #include "util/hash_table.h"
@@ -303,18 +304,19 @@ struct ptx_nir_ctx {
    /* The map of the spilled values at the rets of an inlined function. */
    struct ptx_nir_spill_set ret_spills;
 
-   /*
-    * CloudBSD fork: the constant data of the module: the values of the
-    * initialized .const and .global objects, in the order of their rooms in
-    * the const arena.  The bytes of the arena that no object covers (the
-    * padding of an alignment) are zero.  constdata.c fills them.
-    */
+   /* CloudBSD fork: the constant data of the module: the values of the initialized
+    * .const objects, in the order of their rooms in the const arena (zero between
+    * them); constdata.c fills them. */
    uint8_t *const_data;
    uint64_t const_cap;
-
    /* CloudBSD fork: the module data region: the .global objects. */
    struct ptx_nir_modvar *modvars;
    unsigned nmodvars;
+   uint64_t init_bytes; /* the bytes of values that the objects carry */
+   /* the addresses in the values of .global objects (modrelocs.c) */
+   struct ptx_nir_reloc *relocs;
+   unsigned nrelocs;
+   struct ptx_nir_modreloc *modrelocs;
    struct hash_table *modnames; /* the names of the objects of the region */
    struct ptx_nir_arena region;
    unsigned region_align;

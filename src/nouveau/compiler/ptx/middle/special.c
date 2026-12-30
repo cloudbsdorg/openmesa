@@ -54,6 +54,19 @@ load_nctaid(struct ptx_nir_ctx *ctx)
 }
 
 /*
+ * CloudBSD fork: %smid, the index of the multiprocessor the block runs on
+ * (the hardware's own number: it may have gaps, and it is not the count of
+ * multiprocessors).
+ */
+static nir_def *
+load_smid(struct ptx_nir_ctx *ctx)
+{
+   nir_builder *b = &ctx->b;
+
+   return nir_load_sm_id_nv(b);
+}
+
+/*
  * CloudBSD fork: the cluster registers.  Every launch runs clusters of one
  * block (a larger .reqnctapercluster is refused, workgroup.c), so the cluster
  * is the block: its index is the block's, the grid of clusters is the grid,
@@ -119,6 +132,7 @@ static const struct ptx_nir_sreg ptx_nir_sregs[] = {
    { "cluster_ctarank", load_zero, 1, PTX_NIR_SM_CLUSTER },
    { "cluster_nctarank", load_one, 1, PTX_NIR_SM_CLUSTER },
    { "is_explicit_cluster", load_explicit, 1, PTX_NIR_SM_CLUSTER },
+   { "smid", load_smid, 1 },
    { "tid", load_tid, 4 },
    { "ctaid", load_ctaid, 3 },
    { "ntid", load_ntid, 3 },
