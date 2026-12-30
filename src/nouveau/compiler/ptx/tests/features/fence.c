@@ -206,6 +206,19 @@ test_fence_ldst(void)
                 "is not a form of the instruction ld");
    refused_insn("st.acquire", "st.acquire.gpu.global.b32 [%rd1], %r1;",
                 "is not a form of the instruction st");
+   /* the ISA writes one semantic, and .relaxed takes a scope (ld and st syntax) */
+   refused_insn("ld.relaxed without a scope", "ld.relaxed.global.b32 %r1, [%rd1];",
+                "with .relaxed needs a scope");
+   refused_insn("st.relaxed without a scope", "st.relaxed.global.b32 [%rd1], %r1;",
+                "with .relaxed needs a scope");
+   refused_insn("ld.acquire with .relaxed", "ld.acquire.relaxed.gpu.global.b32 %r1, [%rd1];",
+                "names more than one memory semantic");
+   refused_insn("st.release with .relaxed", "st.release.relaxed.gpu.global.b32 [%rd1], %r1;",
+                "names more than one memory semantic");
+   refused_insn("ld.acquire with .volatile", "ld.acquire.volatile.gpu.global.b32 %r1, [%rd1];",
+                "names more than one memory semantic");
+   refused_insn("ld.weak with .relaxed", "ld.weak.relaxed.gpu.global.b32 %r1, [%rd1];",
+                "names more than one memory semantic");
 }
 
 void
