@@ -100,6 +100,59 @@ make_arena(struct ptx_nir_ctx *ctx, enum ptx_nir_space space,
 }
 
 /*
+ * The registers a thread may use, from the size of its block: the register
+ * file of 65536 over the threads (the block rounded up to whole groups of 4
+ * warps), in multiples of 8, at most 255.  This is the budget NAK gives the
+ * kernel (nak/ir.rs, gpr_limit_from_local_size); a block that is set at
+ * launch is taken at the hardware's 1024 threads.
+ */
+#define PTX_NIR_REGISTER_FILE 65536u
+#define PTX_NIR_MAX_GPRS 255u
+#define PTX_NIR_WARP_GROUP 128u
+#define PTX_NIR_GPR_UNIT 8u
+#define PTX_NIR_MAX_THREADS 1024u
+
+static unsigned
+register_budget(const struct ptx_nir_wg *wg)
+{
+   unsigned threads = wg->kind == WG_NONE
+      ? PTX_NIR_MAX_THREADS : wg->size[0] * wg->size[1] * wg->size[2];
+   unsigned budget;
+
+   threads = DIV_ROUND_UP(threads, PTX_NIR_WARP_GROUP) * PTX_NIR_WARP_GROUP;
+   budget = PTX_NIR_REGISTER_FILE / threads;
+   budget -= budget % PTX_NIR_GPR_UNIT;
+   return MIN2(budget, PTX_NIR_MAX_GPRS);
+}
+
+/*
+ * .maxnreg caps the registers of a thread.  NAK takes its budget from the
+ * size of the block only and has no field for a cap, so a cap below that
+ * budget cannot be kept, and the kernel is refused instead of compiled with
+ * more registers than it asked for.  A cap at or above the budget changes
+ * nothing and passes.
+ */
+static bool
+check_maxnreg(struct ptx_nir_ctx *ctx, const struct ptx_func *func,
+              const struct ptx_nir_wg *wg)
+{
+   unsigned budget;
+
+   if (!func->maxnreg)
+      return true;
+   budget = register_budget(wg);
+   if (func->maxnreg >= budget)
+      return true;
+
+   ptx_nir_fail(ctx, func->line, "the kernel %s asks for at most %u registers with "
+                         ".maxnreg, and the compiler gives a kernel the %u its "
+                         "block size allows and no fewer: .maxnreg is not applied "
+                         "below that budget; remove it, or ask for a number of "
+                         "at least %u", func->name, func->maxnreg, budget, budget);
+   return false;
+}
+
+/*
  * The work group of the shader.  A shader has one work group size, so the
  * kernels of a module must agree: all of them name the same .reqntid, or the
  * same .maxntid, or none of them names one.  With .reqntid the size is
@@ -120,7 +173,8 @@ set_workgroup_size(struct ptx_nir_ctx *ctx)
       if (!func->is_entry)
          continue;
 
-      if (!ptx_nir_kernel_workgroup(ctx, func, &mine))
+      if (!ptx_nir_kernel_workgroup(ctx, func, &mine) ||
+          !check_maxnreg(ctx, func, &mine))
          return false;
 
       if (!first) {

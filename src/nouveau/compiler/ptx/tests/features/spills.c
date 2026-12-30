@@ -232,9 +232,51 @@ test_two_returns(void)
    ralloc_free(ctx);
 }
 
+/*
+ * .maxnreg below the budget of the block cannot be kept (NAK takes the
+ * budget from the size of the block alone): it is refused, naming the budget.
+ * A cap at or above the budget changes nothing and is accepted.  The budget
+ * is 65536 registers over the threads (rounded up to 128), in multiples of 8,
+ * at most 255.
+ */
+static void
+test_maxnreg(void)
+{
+   static const struct {
+      const char *directives;
+      bool accepted;
+      const char *msg;
+   } cases[] = {
+      { ".maxnreg 40", false, "gives a kernel the 64 its block size allows" },
+      { ".maxnreg 63", false, "the 64 its block size allows" },
+      { ".maxnreg 64", true, NULL },
+      { ".maxnreg 255", true, NULL },
+      { ".maxntid 128, 1, 1 .maxnreg 200", false, "the 255 its block size allows" },
+      { ".maxntid 256, 1, 1 .maxnreg 100", false, "the 255 its block size allows" },
+      { ".maxntid 512, 1, 1 .maxnreg 100", false, "the 128 its block size allows" },
+      { ".reqntid 1024, 1, 1 .maxnreg 64", true, NULL },
+      { ".reqntid 1024, 1, 1 .maxnreg 56", false, "the 64 its block size allows" },
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++) {
+      void *ctx = ralloc_context(NULL);
+      char *body = ralloc_asprintf(
+         ctx, ".visible .entry k() %s\n{\n\tret;\n}\n", cases[i].directives);
+
+      if (cases[i].accepted)
+         check(accepted(ctx, cases[i].directives, body, "k") != NULL,
+               ".maxnreg at or above the budget is accepted", "%s", cases[i].directives);
+      else
+         refused(cases[i].directives, body, "k", cases[i].msg);
+      ralloc_free(ctx);
+   }
+}
+
 void
 run_spills(void)
 {
+   test_maxnreg();
    test_controls();
    test_join();
    test_vector();
