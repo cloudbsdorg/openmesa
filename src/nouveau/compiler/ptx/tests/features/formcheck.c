@@ -183,6 +183,38 @@ report(struct form *forms, unsigned n)
    }
 }
 
+struct line_stats {
+   unsigned lines, malformed;
+};
+
+/* One line of the file: a form (F) or a case (C) of a form that was declared before it.  False for a line that is neither. */
+static bool
+read_line(struct form *forms, unsigned *n, char *line, char *fields[])
+{
+   unsigned nf = split_tabs(line, fields, FIELDS_MAX);
+   struct form *f;
+
+   if (line[0] == 'F' && nf == 7 && *n < FORMS_MAX) {
+      f = &forms[(*n)++];
+      snprintf(f->id, sizeof(f->id), "%s", fields[1]);
+      snprintf(f->insn, sizeof(f->insn), "%s", fields[2]);
+      for (unsigned i = 0; i < 4; i++)
+         snprintf(f->reg[i], sizeof(f->reg[i]), "%s", fields[3 + i]);
+      build_form(f);
+      return true;
+   }
+   if (line[0] != 'C' || nf != 6)
+      return false;
+   f = find_form(forms, *n, fields[1]);
+   if (!f)
+      return false;
+   if (f->accepted)
+      run_one(f, strtoull(fields[2], NULL, 16), strtoull(fields[3], NULL, 16), strtoull(fields[4], NULL, 16), fields[5]);
+   else
+      f->cases++;
+   return true;
+}
+
 void
 run_formcheck(void)
 {
@@ -190,6 +222,7 @@ run_formcheck(void)
    static struct form forms[FORMS_MAX];
    unsigned n = 0;
    char line[LINE_MAX_BYTES], *fields[FIELDS_MAX];
+   struct line_stats stats = { 0, 0 };
    FILE *file;
 
    if (!path || !*path)
@@ -202,25 +235,15 @@ run_formcheck(void)
    memset(forms, 0, sizeof(forms));
    while (fgets(line, sizeof(line), file)) {
       line[strcspn(line, "\n")] = 0;
-      unsigned nf = split_tabs(line, fields, FIELDS_MAX);
-
-      if (line[0] == 'F' && nf == 7 && n < FORMS_MAX) {
-         struct form *f = &forms[n++];
-
-         snprintf(f->id, sizeof(f->id), "%s", fields[1]);
-         snprintf(f->insn, sizeof(f->insn), "%s", fields[2]);
-         for (unsigned i = 0; i < 4; i++)
-            snprintf(f->reg[i], sizeof(f->reg[i]), "%s", fields[3 + i]);
-         build_form(f);
-      } else if (line[0] == 'C' && nf == 6) {
-         struct form *f = find_form(forms, n, fields[1]);
-
-         if (f && f->accepted)
-            run_one(f, strtoull(fields[2], NULL, 16), strtoull(fields[3], NULL, 16), strtoull(fields[4], NULL, 16), fields[5]);
-         else if (f)
-            f->cases++;
-      }
+      if (line[0] == 0)
+         continue;
+      stats.lines++;
+      if (!read_line(forms, &n, line, fields))
+         stats.malformed++;
    }
    fclose(file);
+   check(stats.malformed == 0, "every line of the cases of the forms is a form or a case of a form",
+         "%u of %u lines are not (no F record for the case, or the wrong number of fields)", stats.malformed, stats.lines);
+   check(n > 0, "the cases of the forms hold a form", "no F record");
    report(forms, n);
 }

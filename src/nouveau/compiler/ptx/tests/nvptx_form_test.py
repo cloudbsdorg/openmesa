@@ -30,6 +30,32 @@ def family(form_id):
     return "cvt %s from %s" % (kind(m.group(1)), kind(m.group(2))) if m else form_id
 
 
+def count_form_cases(path):
+    """{form id: number of C lines}, with every F line present (a form with no case counts 0)."""
+    counts = {}
+    for line in open(path):
+        fields = line.rstrip("\n").split("\t")
+        if fields[0] == "F" and len(fields) == 7:
+            counts.setdefault(fields[1], 0)
+        elif fields[0] == "C" and len(fields) == 6:
+            counts[fields[1]] = counts.get(fields[1], 0) + 1
+    return counts
+
+
+def form_problems(seen, wanted):
+    """The forms the run reported against the forms of the file: none missing or invented, and every case counted."""
+    problems = []
+    if not wanted:
+        problems.append("the cases file holds no form")
+    for form_id, count in sorted(wanted.items()):
+        if form_id not in seen:
+            problems.append("%s is not reported" % form_id)
+        elif seen[form_id] != count:
+            problems.append("%s ran %d cases of %d" % (form_id, seen[form_id], count))
+    problems += ["%s is reported and not in the file" % f for f in sorted(set(seen) - set(wanted))]
+    return problems
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("features_test")
@@ -44,14 +70,17 @@ def main():
         if made.returncode:
             print("FAIL the cases could not be made")
             return 1
+        wanted = count_form_cases(cases)
         run = subprocess.run([os.path.abspath(args.features_test)], env=dict(os.environ, PTX_FORM_CASES=cases), cwd=os.path.join(HERE, "data"),
                              capture_output=True, text=True)
+    seen_forms = {}
     rows = collections.OrderedDict()
     wrong_forms = []
     for line in run.stdout.splitlines():
         m = re.match(r"# FORM (\S+) (accepted|refused) cases (\d+) wrong (\d+)", line)
         if not m:
             continue
+        seen_forms[m.group(1)] = int(m.group(3))
         fam = family(m.group(1))
         r = rows.setdefault(fam, {"accepted": 0, "refused": 0, "cases": 0, "wrong": 0})
         r[m.group(2)] += 1
@@ -66,6 +95,13 @@ def main():
     print(text)
     if args.table:
         open(args.table, "w").write(text)
+    if run.returncode:
+        print("FAIL the features program exits with status %d" % run.returncode)
+        return 1
+    problems = form_problems(seen_forms, wanted)
+    if problems:
+        print("FAIL the forms of the run are not the forms of the file: %s" % "; ".join(problems[:5]))
+        return 1
     if wrong_forms or not rows:
         print("FAIL wrong forms: %s" % ", ".join(wrong_forms[:10]))
         return 1
