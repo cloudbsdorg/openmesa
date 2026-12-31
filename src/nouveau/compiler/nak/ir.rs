@@ -1695,7 +1695,9 @@ impl FloatCmpOp {
             FloatCmpOp::UnordLe => FloatCmpOp::UnordGe,
             FloatCmpOp::UnordGt => FloatCmpOp::UnordLt,
             FloatCmpOp::UnordGe => FloatCmpOp::UnordLe,
-            FloatCmpOp::IsNum | FloatCmpOp::IsNan => panic!("Cannot flip unop"),
+            // CloudBSD fork: setp.num and setp.nan ask whether either of the two sources is a NaN, which is
+            // symmetric, so swapping the sources leaves them as they are.
+            FloatCmpOp::IsNum | FloatCmpOp::IsNan => self,
         }
     }
 }
@@ -10118,5 +10120,81 @@ impl fmt::Display for Shader<'_> {
             write!(f, "{}", func)?;
         }
         Ok(())
+    }
+}
+
+// CloudBSD fork (Track #3091): swapping the two sources of a float comparison.
+#[cfg(test)]
+mod float_cmp_tests {
+    use super::FloatCmpOp;
+
+    const ALL: [FloatCmpOp; 14] = [
+        FloatCmpOp::OrdEq,
+        FloatCmpOp::OrdNe,
+        FloatCmpOp::OrdLt,
+        FloatCmpOp::OrdLe,
+        FloatCmpOp::OrdGt,
+        FloatCmpOp::OrdGe,
+        FloatCmpOp::UnordEq,
+        FloatCmpOp::UnordNe,
+        FloatCmpOp::UnordLt,
+        FloatCmpOp::UnordLe,
+        FloatCmpOp::UnordGt,
+        FloatCmpOp::UnordGe,
+        FloatCmpOp::IsNum,
+        FloatCmpOp::IsNan,
+    ];
+
+    // The meaning of each operator, written out here and not taken from the code under test: (true when a NaN makes it true, the relation).
+    fn relation(op: FloatCmpOp) -> Option<(bool, fn(f64, f64) -> bool)> {
+        let eq: fn(f64, f64) -> bool = |a, b| a == b;
+        let ne: fn(f64, f64) -> bool = |a, b| a != b;
+        let lt: fn(f64, f64) -> bool = |a, b| a < b;
+        let le: fn(f64, f64) -> bool = |a, b| a <= b;
+        let gt: fn(f64, f64) -> bool = |a, b| a > b;
+        let ge: fn(f64, f64) -> bool = |a, b| a >= b;
+        match op {
+            FloatCmpOp::OrdEq => Some((false, eq)),
+            FloatCmpOp::OrdNe => Some((false, ne)),
+            FloatCmpOp::OrdLt => Some((false, lt)),
+            FloatCmpOp::OrdLe => Some((false, le)),
+            FloatCmpOp::OrdGt => Some((false, gt)),
+            FloatCmpOp::OrdGe => Some((false, ge)),
+            FloatCmpOp::UnordEq => Some((true, eq)),
+            FloatCmpOp::UnordNe => Some((true, ne)),
+            FloatCmpOp::UnordLt => Some((true, lt)),
+            FloatCmpOp::UnordLe => Some((true, le)),
+            FloatCmpOp::UnordGt => Some((true, gt)),
+            FloatCmpOp::UnordGe => Some((true, ge)),
+            FloatCmpOp::IsNum | FloatCmpOp::IsNan => None,
+        }
+    }
+
+    fn eval(op: FloatCmpOp, a: f64, b: f64) -> bool {
+        let nan = a.is_nan() || b.is_nan();
+        match relation(op) {
+            Some((on_nan, rel)) => if nan { on_nan } else { rel(a, b) },
+            None => nan == (op == FloatCmpOp::IsNan),
+        }
+    }
+
+    // a op b is b flip(op) a for every operator and every pair of values, the NaNs and the zeros among them
+    #[test]
+    fn flip_swaps_the_sources() {
+        let values = [0.0, -0.0, 1.0, -1.0, 2.5, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+        for op in ALL {
+            for a in values {
+                for b in values {
+                    assert_eq!(eval(op, a, b), eval(op.flip(), b, a));
+                }
+            }
+        }
+    }
+
+    // the two tests of a NaN keep their operator when the sources are swapped
+    #[test]
+    fn nan_tests_flip_to_themselves() {
+        assert!(FloatCmpOp::IsNum.flip() == FloatCmpOp::IsNum);
+        assert!(FloatCmpOp::IsNan.flip() == FloatCmpOp::IsNan);
     }
 }

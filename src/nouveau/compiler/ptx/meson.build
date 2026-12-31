@@ -407,6 +407,14 @@ test(
   timeout : 1800,
 )
 
+# CloudBSD fork (Track #3091): legal PTX that made the code generator panic compiles.
+test(
+  'nvptx_panic',
+  prog_python,
+  args : [files('tests/nvptx_panic_test.py'), nvptx_compile],
+  suite : ['nvptx'],
+)
+
 test(
   'nvptx_compile',
   prog_python,
