@@ -7283,12 +7283,13 @@ impl_display_for_op!(OpTrap);
 #[repr(C)]
 #[derive(SrcsAsSlice, DstsAsSlice)]
 pub struct OpWarpSync {
-    pub mask: u32,
+    #[src_type(ALU)]
+    pub mask: Src,
 }
 
 impl DisplayOp for OpWarpSync {
     fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "warpsync 0x{:x}", self.mask)
+        write!(f, "warpsync {}", self.mask)
     }
 }
 impl_display_for_op!(OpWarpSync);

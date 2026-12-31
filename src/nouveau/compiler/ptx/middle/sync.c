@@ -53,12 +53,58 @@ ptx_nir_scope_of_modifier(const char *mod, mesa_scope *scope, bool *is_sys)
 }
 
 /*
+ * CloudBSD fork: bar.warp.sync membermask.  The ISA: the executing thread waits until all the threads of the member mask have executed a
+ * bar.warp.sync with the same mask, and the barrier orders the memory accesses of the threads that take part (the CUDA guide, __syncwarp:
+ * "memory ordering among the participating threads").  It is lowered as the three things the sentence says: the release of the accesses of
+ * this thread (the barrier of NIR with the memory scope of the subgroup, which NAK makes a MEMBAR of the block: more than the threads
+ * that take part need), the wait of the hardware instruction WARPSYNC by the member mask (the NIR intrinsic warp_sync_nv; NAK emits it
+ * from sm_70, and the threads of an older warp run in step), and the acquire of the accesses of the others.
+ *
+ * The form is NOT PROVEN ON A CARD (the encoding of WARPSYNC with a register mask is from the encoder of NAK and no test of ours has run
+ * it), so it is refused unless CUDA_NATIVE_PTX_UNVERIFIED names warp-sync; the device row tests/cuda-native/warp_sync_device.cu of the
+ * driver is the test that can show it wrong.
+ */
+static bool
+ptx_nir_lower_bar_warp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   const struct ptx_operand *mask = insn->noperands == 1 ? &insn->operands[0] : NULL;
+   struct ptx_nir_ty ty = { 32, false, false, PTX_TYPE_B32 };
+   nir_def *value;
+
+   if (strcmp(insn->opcode, "bar") || insn->nmodifiers != 2 || !ptx_nir_has_modifier(insn, "sync")) {
+      ptx_nir_fail(ctx, insn->line, "only bar.warp.sync is a barrier of the warp: %s with .warp and these modifiers is not supported",
+                   insn->opcode);
+      return false;
+   }
+   if (!mask || (mask->kind != PTX_OPERAND_IMM_INT && mask->kind != PTX_OPERAND_REG)) {
+      ptx_nir_fail(ctx, insn->line, "bar.warp.sync takes one operand, the member mask: a constant or a 32-bit register");
+      return false;
+   }
+   if (!ptx_nir_unverified("warp-sync")) {
+      ptx_nir_fail(ctx, insn->line, "bar.warp.sync is not proven on a card (it is lowered to WARPSYNC): switch it on with "
+                            "CUDA_NATIVE_PTX_UNVERIFIED=warp-sync");
+      return false;
+   }
+   if (mask->kind == PTX_OPERAND_IMM_INT && ((int64_t)mask->imm_bits >= 0 ? mask->imm_bits > UINT32_MAX : (int64_t)mask->imm_bits < INT32_MIN)) {
+      ptx_nir_fail(ctx, insn->line, "the member mask 0x%llx of bar.warp.sync does not fit 32 bits", (unsigned long long)mask->imm_bits);
+      return false;
+   }
+   value = ptx_nir_operand_value(ctx, mask, &ty, insn);
+   if (!value)
+      return false;
+   ptx_nir_emit_barrier(ctx, SCOPE_NONE, SCOPE_SUBGROUP, NIR_MEMORY_RELEASE, PTX_NIR_SYNC_MODES);
+   nir_warp_sync_nv(&ctx->b, value);
+   ptx_nir_emit_barrier(ctx, SCOPE_NONE, SCOPE_SUBGROUP, NIR_MEMORY_ACQUIRE, PTX_NIR_SYNC_MODES);
+   return true;
+}
+
+/*
  * bar.sync and barrier.sync: every thread of the block waits for the others,
  * and the accesses they made to shared and global memory are ordered (the
  * ISA: the barrier orders the accesses of the threads that take part).
  */
-bool
-ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+static bool
+lower_bar_block(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
 {
    bool sync = false;
    unsigned i;
@@ -138,6 +184,15 @@ ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    ptx_nir_emit_barrier(ctx, SCOPE_WORKGROUP, SCOPE_WORKGROUP, NIR_MEMORY_ACQ_REL,
                         PTX_NIR_SYNC_MODES);
    return true;
+}
+
+/* bar.sync and barrier.sync (the block), or bar.warp.sync (the warp, when it is switched on). */
+bool
+ptx_nir_lower_bar(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
+{
+   if (ptx_nir_has_modifier(insn, "warp"))
+      return ptx_nir_lower_bar_warp(ctx, insn);
+   return lower_bar_block(ctx, insn);
 }
 
 /* What the modifiers of a fence name so far. */

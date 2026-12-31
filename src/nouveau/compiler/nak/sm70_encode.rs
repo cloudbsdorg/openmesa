@@ -4372,12 +4372,18 @@ impl SM70Op for OpTrap {
 }
 
 impl SM70Op for OpWarpSync {
-    fn legalize(&mut self, _b: &mut LegalizeBuilder) {
-        // Nothing to do
+    fn legalize(&mut self, b: &mut LegalizeBuilder) {
+        // CloudBSD fork: the member mask is a register or a constant; WARPSYNC
+        // has no uniform form, so a uniform register is copied to a GPR.
+        b.copy_alu_src_if_not_reg_or_imm(
+            &mut self.mask,
+            RegFile::GPR,
+            SrcType::ALU,
+        );
     }
 
     fn encode(&self, e: &mut SM70Encoder<'_>) {
-        e.encode_alu(0x148, None, None, Some(&Src::from(self.mask)), None);
+        e.encode_alu(0x148, None, None, Some(&self.mask), None);
         e.set_pred_src(87..90, 90, &SrcRef::True.into());
     }
 }

@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /* Report the first error of the build and stop. */
 static void
@@ -417,5 +418,27 @@ ptx_nir_symbol_offset(struct ptx_nir_ctx *ctx, const char *name, uint64_t *offse
       return true;
    }
 
+   return false;
+}
+
+/*
+ * Is the form of this name switched on although its lowering is not proven on a card?  The environment variable
+ * CUDA_NATIVE_PTX_UNVERIFIED holds the names of the forms, separated by commas (CUDA_NATIVE_PTX_UNVERIFIED=warp-sync); a form that is
+ * not named is refused with a message that says what is unproven.
+ */
+bool
+ptx_nir_unverified(const char *name)
+{
+   const char *list = getenv("CUDA_NATIVE_PTX_UNVERIFIED");
+   size_t n = strlen(name);
+
+   while (list && *list) {
+      const char *end = strchr(list, ',');
+      size_t len = end ? (size_t)(end - list) : strlen(list);
+
+      if (len == n && !strncmp(list, name, n))
+         return true;
+      list += len + (end ? 1 : 0);
+   }
    return false;
 }

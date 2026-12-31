@@ -252,4 +252,8 @@ enum arith_form {
 enum arith_form
 ptx_nir_lower_half_forms(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_ty *ty);
 
+/* CloudBSD fork: is the form named in CUDA_NATIVE_PTX_UNVERIFIED (a comma list; see util.c)? */
+bool
+ptx_nir_unverified(const char *name);
+
 #endif

@@ -516,10 +516,19 @@ SM it needs, and the dry run reports the form.
 - the vector types, the warp-level instructions other than `shfl.sync`,
   `vote.sync` and `redux.sync`, and
   the rest of the ISA: each is refused with a message that names it.
+- `bar.warp.sync membermask` is refused unless `CUDA_NATIVE_PTX_UNVERIFIED=warp-sync` (the variable holds the names of the forms that are
+  switched on although no test has shown them right on a card, separated by commas).  Switched on, it is the three things the ISA says: the
+  release of this thread's memory accesses (a NIR barrier with the memory scope of the subgroup, which NAK makes a MEMBAR of the block), the
+  wait of the hardware WARPSYNC by the member mask (the NIR intrinsic `warp_sync_nv`; the mask is a constant or a 32-bit register; NAK
+  emits it from sm_70 and the threads of an older warp run in step), and the acquire of the accesses of the others.  What is unproven: the
+  encoding of WARPSYNC with a register mask is from the encoder of NAK (the constant form was there), and the latency class of WARPSYNC
+  with a register source is chosen as decoupled; the device row `tests/cuda-native/warp_sync_device.cu` of the driver is the test that
+  can show the form wrong (threads of one warp on different paths and delays, with a full and with partial masks, and a control without
+  the barrier that must fail).  The refusal says what is unproven and how to switch the form on.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the
-  `.reqntid` size, `bar.warp.sync`, calls through a register, calls of
+  `.reqntid` size, calls through a register, calls of
   a function with no body, and recursion that is not decided by constants (a function
   that calls itself or another, copies of it one inside the other, the argument of the inner call a
   constant: `middle/recursion.c`).

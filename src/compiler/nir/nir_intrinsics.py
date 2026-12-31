@@ -3043,6 +3043,10 @@ intrinsic("subgroup_barrier_index_intel", dest_comp=1, src_comp=[],
 
 # NVIDIA-specific intrinsics
 # src[] = { index, offset }.
+# CloudBSD fork: WARPSYNC of NVIDIA hardware (sm_70 and later): the executing thread waits until every thread of the member mask (the
+# source, 32 bits) has executed a warp sync with the same mask.  PTX bar.warp.sync.
+intrinsic("warp_sync_nv", src_comp=[1])
+
 intrinsic("ldc_nv", dest_comp=0, src_comp=[1, 1],
           indices=[BASE, ACCESS, ALIGN_MUL, ALIGN_OFFSET],
           flags=[CAN_ELIMINATE, CAN_REORDER])

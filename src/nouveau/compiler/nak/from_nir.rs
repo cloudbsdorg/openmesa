@@ -2322,6 +2322,110 @@ impl<'a> ShaderFromNir<'a> {
         }
     }
 
+    // CloudBSD fork: the barrier intrinsics, taken out of parse_intrinsic: the
+    // barrier of NIR as it was (its steps are the functions below, each of the
+    // code that was in the arm) and warp_sync_nv, the WARPSYNC of PTX
+    // bar.warp.sync with its member mask.
+    fn parse_barrier_intrinsic(
+        &mut self,
+        b: &mut impl SSABuilder,
+        intrin: &nir_intrinsic_instr,
+    ) {
+        if intrin.intrinsic == nir_intrinsic_warp_sync_nv {
+            // WARPSYNC exists from sm_70; the threads of an older warp run in
+            // step.
+            let mask = self.get_src(&intrin.srcs_as_slice()[0]);
+            if self.sm.sm() >= 70 {
+                b.push_op(OpWarpSync { mask });
+            }
+            return;
+        }
+        let modes = intrin.memory_modes();
+        let semantics = intrin.memory_semantics();
+        self.push_barrier_release(b, modes, semantics);
+        match intrin.execution_scope() {
+            SCOPE_NONE => (),
+            SCOPE_WORKGROUP => {
+                assert!(
+                    self.nir.info.stage() == MESA_SHADER_COMPUTE
+                        || self.nir.info.stage() == MESA_SHADER_KERNEL
+                );
+                self.info.num_control_barriers = 1;
+                b.push_op(OpBar {});
+            }
+            _ => panic!("Unhandled execution scope"),
+        }
+        if intrin.memory_scope() != SCOPE_NONE {
+            b.push_op(OpMemBar {
+                scope: Self::barrier_mem_scope(intrin),
+            });
+        }
+        Self::push_barrier_acquire(b, modes, semantics);
+    }
+
+    fn push_barrier_release(
+        &self,
+        b: &mut impl SSABuilder,
+        modes: nir_variable_mode,
+        semantics: nir_memory_semantics,
+    ) {
+        if (modes & nir_var_mem_global) != 0
+            && (semantics & NIR_MEMORY_RELEASE) != 0
+        {
+            // Pre-Volta doesn't have WBAll but it also seems that we
+            // don't need it.
+            if self.sm.sm() >= 70 {
+                b.push_op(OpCCtl {
+                    op: CCtlOp::WBAll,
+                    mem_space: MemSpace::Global(MemAddrType::A64),
+                    addr: 0.into(),
+                    addr_offset: 0,
+                });
+            }
+        }
+    }
+
+    fn barrier_mem_scope(intrin: &nir_intrinsic_instr) -> MemScope {
+        match intrin.memory_scope() {
+            SCOPE_INVOCATION | SCOPE_SUBGROUP => MemScope::CTA,
+            // A membar.gpu is very expensive so use .cta whenever
+            // possible.
+            // TODO: Figure out under which conditions we can relax
+            //       them for global memory/images to CTA.
+            SCOPE_WORKGROUP => {
+                let global_modes =
+                    nir_var_image | nir_var_mem_global | nir_var_mem_ssbo;
+                if intrin.memory_modes() & global_modes != 0 {
+                    MemScope::GPU
+                } else {
+                    MemScope::CTA
+                }
+            }
+            SCOPE_QUEUE_FAMILY | SCOPE_DEVICE => MemScope::GPU,
+            // CloudBSD fork: PTX .sys is the scope of the whole
+            // system (MEMBAR.SYS), wider than the device.
+            SCOPE_CROSS_DEVICE => MemScope::System,
+            _ => panic!("Unhandled memory scope"),
+        }
+    }
+
+    fn push_barrier_acquire(
+        b: &mut impl SSABuilder,
+        modes: nir_variable_mode,
+        semantics: nir_memory_semantics,
+    ) {
+        if (modes & nir_var_mem_global) != 0
+            && (semantics & NIR_MEMORY_ACQUIRE) != 0
+        {
+            b.push_op(OpCCtl {
+                op: CCtlOp::IVAll,
+                mem_space: MemSpace::Global(MemAddrType::A64),
+                addr: 0.into(),
+                addr_offset: 0,
+            });
+        }
+    }
+
     fn parse_intrinsic(
         &mut self,
         b: &mut impl SSABuilder,
@@ -3674,70 +3778,8 @@ impl<'a> ShaderFromNir<'a> {
                     dst: handle.into(),
                 });
             }
-            nir_intrinsic_barrier => {
-                let modes = intrin.memory_modes();
-                let semantics = intrin.memory_semantics();
-                if (modes & nir_var_mem_global) != 0
-                    && (semantics & NIR_MEMORY_RELEASE) != 0
-                {
-                    // Pre-Volta doesn't have WBAll but it also seems that we
-                    // don't need it.
-                    if self.sm.sm() >= 70 {
-                        b.push_op(OpCCtl {
-                            op: CCtlOp::WBAll,
-                            mem_space: MemSpace::Global(MemAddrType::A64),
-                            addr: 0.into(),
-                            addr_offset: 0,
-                        });
-                    }
-                }
-                match intrin.execution_scope() {
-                    SCOPE_NONE => (),
-                    SCOPE_WORKGROUP => {
-                        assert!(
-                            self.nir.info.stage() == MESA_SHADER_COMPUTE
-                                || self.nir.info.stage() == MESA_SHADER_KERNEL
-                        );
-                        self.info.num_control_barriers = 1;
-                        b.push_op(OpBar {});
-                    }
-                    _ => panic!("Unhandled execution scope"),
-                }
-                if intrin.memory_scope() != SCOPE_NONE {
-                    let mem_scope = match intrin.memory_scope() {
-                        SCOPE_INVOCATION | SCOPE_SUBGROUP => MemScope::CTA,
-                        // A membar.gpu is very expensive so use .cta whenever
-                        // possible.
-                        // TODO: Figure out under which conditions we can relax
-                        //       them for global memory/images to CTA.
-                        SCOPE_WORKGROUP => {
-                            let global_modes = nir_var_image
-                                | nir_var_mem_global
-                                | nir_var_mem_ssbo;
-                            if intrin.memory_modes() & global_modes != 0 {
-                                MemScope::GPU
-                            } else {
-                                MemScope::CTA
-                            }
-                        }
-                        SCOPE_QUEUE_FAMILY | SCOPE_DEVICE => MemScope::GPU,
-                        // CloudBSD fork: PTX .sys is the scope of the whole
-                        // system (MEMBAR.SYS), wider than the device.
-                        SCOPE_CROSS_DEVICE => MemScope::System,
-                        _ => panic!("Unhandled memory scope"),
-                    };
-                    b.push_op(OpMemBar { scope: mem_scope });
-                }
-                if (modes & nir_var_mem_global) != 0
-                    && (semantics & NIR_MEMORY_ACQUIRE) != 0
-                {
-                    b.push_op(OpCCtl {
-                        op: CCtlOp::IVAll,
-                        mem_space: MemSpace::Global(MemAddrType::A64),
-                        addr: 0.into(),
-                        addr_offset: 0,
-                    });
-                }
+            nir_intrinsic_barrier | nir_intrinsic_warp_sync_nv => {
+                self.parse_barrier_intrinsic(b, intrin)
             }
             nir_intrinsic_quad_broadcast
             | nir_intrinsic_read_invocation

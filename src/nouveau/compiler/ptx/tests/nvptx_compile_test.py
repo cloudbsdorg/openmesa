@@ -1194,6 +1194,69 @@ check(rc32o == 0 and rc64o == 0 and rc32z == 0 and out32o.startswith(b"NVPTXIMG"
       "ldmatrix with a 32-bit register and a displacement makes the code of the 64-bit register with it, and not the code without it",
       (rc32o, err32o[:200], rc64o, err64o[:200], rc32z))
 
+# bar.warp.sync: the hardware WARPSYNC with the member mask, between the release and the acquire of the memory accesses.  It is not proven on
+# a card, so it is refused unless CUDA_NATIVE_PTX_UNVERIFIED names warp-sync.  The IR of NAK (NAK_DEBUG=print) shows it.
+def warp_barrier_program(barrier):
+    return (".version 8.7\n.target sm_120\n.address_size 64\n.visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n\t.reg .b32 %r<3>;\n"
+            "\tld.param.u64 %rd1, [p];\n\tld.global.b32 %r1, [%rd1];\n\tst.global.b32 [%rd1+4], %r1;\n" + barrier +
+            "\tld.global.b32 %r2, [%rd1+4];\n\tst.global.b32 [%rd1+8], %r2;\n\tret;\n}\n")
+
+
+def nak_ir(program):
+    p = subprocess.run([helper, "--sm", "120"], input=program.encode(), capture_output=True,
+                       env=dict(os.environ, NAK_DEBUG="print", CUDA_NATIVE_PTX_UNVERIFIED="warp-sync"))
+    return p.returncode, p.stdout, p.stderr.decode(errors="replace")
+
+
+def run_unverified(program, switch="warp-sync"):
+    p = subprocess.run([helper, "--sm", "120"], input=program.encode(), capture_output=True,
+                       env=dict(os.environ, CUDA_NATIVE_PTX_UNVERIFIED=switch))
+    return p.returncode, p.stdout, p.stderr.decode(errors="replace")
+
+
+rc_c, img_c, ir_c = nak_ir(warp_barrier_program("\tbar.warp.sync -1;\n"))
+rc_r, img_r, ir_r = nak_ir(warp_barrier_program("\t.reg .b32 %m;\n\tmov.u32 %m, %tid.x;\n\tbar.warp.sync %m;\n"))
+rc_n, img_n, ir_n = nak_ir(warp_barrier_program(""))
+rc_s, img_s, ir_s = nak_ir(warp_barrier_program("\tbar.warp.sync 7;\n"))
+def barrier_order(ir):
+    """The membars and the warpsync of the last NAK IR of the kernel, in order: the release, the wait, the acquire."""
+    last = ir[ir.rindex("NAK IR"):]
+    return [("warpsync" if "warpsync" in l else "membar") for l in last.splitlines() if "warpsync" in l or "membar" in l]
+
+
+check(barrier_order(ir_c)[-3:] == ["membar", "warpsync", "membar"], "the WARPSYNC is between a release and an acquire membar", barrier_order(ir_c))
+for old_sm, expect in (("61", False), ("70", True), ("75", True), ("120", True)):
+    prog = warp_barrier_program("\tbar.warp.sync -1;\n").replace("sm_120", "sm_" + old_sm)
+    p_sm = subprocess.run([helper, "--sm", old_sm], input=prog.encode(), capture_output=True,
+                          env=dict(os.environ, NAK_DEBUG="print", CUDA_NATIVE_PTX_UNVERIFIED="warp-sync"))
+    check(p_sm.returncode == 0 and (b"warpsync" in p_sm.stderr) == expect and b"membar" in p_sm.stderr,
+          "WARPSYNC is made from sm_70 on and not before (sm_" + old_sm + "), the membars always", (p_sm.returncode, expect))
+check(rc_c == 0 and "warpsync 0xffffffff" in ir_c and "membar" in ir_c and "warpsync" not in ir_n,
+      "bar.warp.sync -1 makes a WARPSYNC of the whole warp with the memory barriers, and the program without it has none", (rc_c, ir_c[-160:]))
+check(rc_s == 0 and "warpsync 0x7" in ir_s, "bar.warp.sync 7 makes a WARPSYNC with the mask 7", (rc_s, ir_s[-160:]))
+check(rc_r == 0 and re.search(r"warpsync %r\d+", ir_r) is not None, "bar.warp.sync with a register makes a WARPSYNC of that register", (rc_r, ir_r[-160:]))
+rc_a, img_a, err_a = run_unverified(warp_barrier_program("\tbar.warp.sync 0xffffffff;\n"))
+check(rc_c == 0 and rc_a == 0 and img_a == img_c and img_a != img_n and img_s != img_c,
+      "the constants -1 and 0xffffffff make one code, which is not the code without the barrier and not the code of the mask 7", (rc_a, err_a[:100]))
+# the member mask is 32 bits: a 64-bit register or a constant over 32 bits is refused
+rc_w, _, err_w = run_unverified(warp_barrier_program("\t.reg .b64 %w;\n\tmov.u64 %w, 7;\n\tbar.warp.sync %w;\n"))
+check(rc_w == 1 and err_w, "a 64-bit register as the member mask is refused", (rc_w, err_w[:120]))
+rc_w, _, err_w = run_unverified(warp_barrier_program("\tbar.warp.sync 0x100000000;\n"))
+check(rc_w == 1 and "member mask" in err_w, "a constant of more than 32 bits as the member mask is refused", (rc_w, err_w[:120]))
+# by default the form is refused, and the refusal says what is unproven and how to switch it on; a switch of another name does not do it
+for switch in ("", "scale-thread", "warp-syncs", "warp"):
+    rc_d, _, err_d = run_unverified(warp_barrier_program("\tbar.warp.sync -1;\n"), switch)
+    check(rc_d == 1 and "not proven on a card" in err_d and "CUDA_NATIVE_PTX_UNVERIFIED=warp-sync" in err_d,
+          "bar.warp.sync is refused unless the switch warp-sync is on (switch '" + switch + "')", (rc_d, err_d[:160]))
+rc_l, _, err_l = run_unverified(warp_barrier_program("\tbar.warp.sync -1;\n"), "scale-thread,warp-sync")
+check(rc_l == 0, "the switch is one name of a list", (rc_l, err_l[:160]))
+for other in ("\tbar.warp.sync;\n", "\tbar.warp.arrive 7;\n", "\tbar.warp 7;\n"):
+    for switch in ("warp-sync", ""):
+        rc_x, _, err_x = run_unverified(warp_barrier_program(other), switch)
+        check(rc_x == 1 and err_x and "not proven" not in err_x,
+              "a barrier of the warp of another form is refused as that form, not for the switch (switch '" + switch + "'): " + other.strip(),
+              (rc_x, err_x[:100]))
+
 # mma lowers to NAK's HMMA and IMMA through the cooperative-matrix intrinsic.
 MMA = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
        "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"

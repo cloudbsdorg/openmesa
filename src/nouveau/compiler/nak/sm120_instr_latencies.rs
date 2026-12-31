@@ -85,6 +85,11 @@ fn op_reg_latency(op: &Op, reader: bool, op_reg_idx: usize) -> RegLatencySM100 {
         Op::Hmma(_) => Hmma,
         Op::Ipa(_) => DecoupledAgu,
         Op::MuFu(_) => Decoupled,
+        // CloudBSD fork: WARPSYNC with the member mask in a register.  THE CLASS IS A
+        // GUESS (decoupled, like the barriers of the warp): no table of ours gives
+        // it, and the device row tests/cuda-native/warp_sync_device.cu of the
+        // driver is the test that can show it wrong.
+        Op::WarpSync(_) => Decoupled,
 
         // Conversion functions all Decoupled
         Op::F2F(_) => Decoupled,

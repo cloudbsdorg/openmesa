@@ -69,7 +69,7 @@ test_barriers(void)
            "is not supported");
    refused("bar.warp.sync is refused",
            ".visible .entry k()\n{\n\tbar.warp.sync -1;\n\tret;\n}\n", "k",
-           "bar.warp.sync is not supported");
+           "bar.warp.sync is not proven on a card");
    refused("bar.sync 1 is refused",
            ".visible .entry k()\n{\n\tbar.sync 1;\n\tret;\n}\n", "k",
            "the barrier 1 of bar.sync is not supported");
