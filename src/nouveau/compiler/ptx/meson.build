@@ -14,6 +14,7 @@ libnvptx = static_library(
     'frontend/parse_instructions.c',
     'frontend/parse_module.c',
     'frontend/parse_names.c',
+    'frontend/parse_regscope.c',
     'frontend/ptx_layout.c',
     'frontend/lex_chars.c',
     'frontend/lex_number.c',
@@ -394,6 +395,16 @@ nvptx_compile = executable(
   include_directories : [include_directories('.'), inc_src],
   install : true,
   install_dir : get_option('libexecdir') / 'cuda-native',
+)
+
+# CloudBSD fork (Track #3090): a register declared again in a block is a register of its own; random programs written with shadowed names and
+# with unique names must compile to the same code.
+test(
+  'nvptx_regscope',
+  prog_python,
+  args : [files('tests/regscope_diff.py'), nvptx_compile, '600', '1'],
+  suite : ['nvptx'],
+  timeout : 1800,
 )
 
 test(

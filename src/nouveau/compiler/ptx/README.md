@@ -47,6 +47,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `frontend/parse_declarations.c` | the parser: declarations and parameter lists |
 | `frontend/parse_instructions.c` | the parser: operands and instructions |
 | `frontend/parse_function.c` | the parser: statements, scopes and functions |
+| `frontend/parse_regscope.c` | the registers of a function by block: a name declared again gets a name of its own |
 | `frontend/parse_names.c` | the parser: the names of types, state spaces, special registers and linkages |
 | `frontend/parse_core.c` | the parser: growing arrays, errors, limits and the token stream |
 | `frontend/ptx_parse_private.h` | what the files of the parser share |
@@ -194,6 +195,14 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
   bases, the float literals, the addresses, the vectors and the sink;
 - the errors: an unknown directive, an unsupported version, a missing `;`
   and the rest, each with the line and the column.
+
+Registers are scoped by the block that declares them, as PTX says: an inner block may declare a name again (`{ .reg .b32 %x; ... }` inside a
+body that has a `%x`), and the name means the inner register inside the block and the outer one after it.  The builder keeps the registers of a
+function in one table by name, so the parser gives every declaration of a name that the function declared before (nested or side by side, a
+single register or a family `%r<9>`) a name of its own (`%x$2`, `%r$3_` with the elements `%r$3_0` ...) and renames the uses inside its block
+(`frontend/parse_regscope.c`).  A name declared once keeps its name.  Without this an inner block overwrote the outer register of the same name,
+and the program was compiled to wrong code without a message (Track #3090).  `tests/regscope_diff.py` writes random programs with shadowed names
+and with unique names and requires the same code for both (`meson test nvptx_regscope`).
 
 The literals follow the PTX ISA: an integer literal is signed unless its
 magnitude does not fit in `.s64` or it carries the `U` suffix, and a decimal

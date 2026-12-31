@@ -239,7 +239,8 @@ ptx_parse_body(struct ptx_parser *p, struct ptx_func *f)
    /* The list of the statements copied its elements when it grew. */
    p->copies += stmts.copies;
 
-   return true;
+   /* CloudBSD fork: a name declared again in a block is a register of its own. */
+   return ptx_scope_registers(p, f);
 }
 
 /*

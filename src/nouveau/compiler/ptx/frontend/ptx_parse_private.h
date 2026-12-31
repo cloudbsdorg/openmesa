@@ -115,6 +115,10 @@ ptx_is_sreg(const char *name);
 bool
 ptx_note_reg(struct ptx_parser *p, const struct ptx_decl *d);
 
+/* Give the registers of a function names that are not declared twice (parse_regscope.c). */
+bool
+ptx_scope_registers(struct ptx_parser *p, struct ptx_func *f);
+
 /* Does the name belong to such a register of an open scope? */
 bool
 ptx_is_declared_reg(const struct ptx_parser *p, const char *name);
