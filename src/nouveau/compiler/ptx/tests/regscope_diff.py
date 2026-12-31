@@ -179,14 +179,46 @@ FIXTURES = [
      '.reg .b32 %x; .reg .b32 %x$1; ld.global.b32 %x,[%d1]; ld.global.b32 %x$1,[%d1+4];\n'
      '{ .reg .b32 %x$2; ld.global.b32 %x$2,[%d1+8]; st.global.b32 [%d1+12],%x$2; }\n'
      'st.global.b32 [%d1+16],%x$1; st.global.b32 [%d1+20],%x;'),
+    # a name shadowed twice, one block inside the other: each close gives back the alias it hid
+    ('a name shadowed twice, each close gives back the one it hid',
+     '.reg .b32 %x; ld.global.b32 %x,[%d1];\n'
+     '{ .reg .b32 %x; ld.global.b32 %x,[%d1+4];\n'
+     '{ .reg .b32 %x; ld.global.b32 %x,[%d1+8]; st.global.b32 [%d1+12],%x; }\n'
+     'st.global.b32 [%d1+16],%x; }\n'
+     'st.global.b32 [%d1+20],%x;',
+     '.reg .b32 %x; ld.global.b32 %x,[%d1];\n'
+     '{ .reg .b32 %x$1; ld.global.b32 %x$1,[%d1+4];\n'
+     '{ .reg .b32 %x$2; ld.global.b32 %x$2,[%d1+8]; st.global.b32 [%d1+12],%x$2; }\n'
+     'st.global.b32 [%d1+16],%x$1; }\n'
+     'st.global.b32 [%d1+20],%x;'),
 ]
+
+
+def same_code(a, b):
+    """Both compiled, both made code (an image, not nothing), and it is the same."""
+    return a[0] == 0 and b[0] == 0 and a[1].startswith(b'NVPTXIMG') and a[1] == b[1]
+
+
+def control_failed(nc):
+    """The control of the comparison: two programs that mean different things (another register is stored) must make different code."""
+    one = fixture('.reg .b32 %r<2>; ld.global.b32 %r0,[%d1]; ld.global.b32 %r1,[%d1+4]; st.global.b32 [%d1+8],%r0;')
+    other = fixture('.reg .b32 %r<2>; ld.global.b32 %r0,[%d1]; ld.global.b32 %r1,[%d1+4]; st.global.b32 [%d1+8],%r1;')
+    a, b = compile_ptx(nc, one), compile_ptx(nc, other)
+    for name, result in (('the first', a), ('the second', b)):
+        if result[0] != 0 or not result[1].startswith(b'NVPTXIMG'):
+            print(f'the control failed: {name} program did not compile to an image (exit {result[0]})')
+            return 1
+    if a[1] == b[1]:
+        print('the control failed: two different programs made the same code')
+        return 1
+    return 0
 
 
 def fixtures_failed(nc):
     bad = 0
     for name, shadowed, unique in FIXTURES:
         a, b = compile_ptx(nc, fixture(shadowed)), compile_ptx(nc, fixture(unique))
-        if a[0] != 0 or b[0] != 0 or a[1] != b[1]:
+        if not same_code(a, b):
             bad += 1
             print(f'fixture "{name}": shadowed rc={a[0]} unique rc={b[0]} same code={a[1] == b[1]} {a[2][:100]!r} {b[2][:100]!r}')
     return bad
@@ -196,11 +228,11 @@ def main():
     nc = sys.argv[1]
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 300
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else 1
-    bad = fixtures_failed(nc)
+    bad = fixtures_failed(nc) + control_failed(nc)
     for i in range(count):
         a, b = program(seed * 100000 + i, False), program(seed * 100000 + i, True)
         ra, rb = compile_ptx(nc, a), compile_ptx(nc, b)
-        if ra[0] != 0 or rb[0] != 0 or ra[1] != rb[1]:
+        if not same_code(ra, rb):
             bad += 1
             if bad <= 3:
                 print(f'program {seed * 100000 + i}: shadowed rc={ra[0]} unique rc={rb[0]} same code={ra[1] == rb[1]} {ra[2][:120]!r} {rb[2][:120]!r}')

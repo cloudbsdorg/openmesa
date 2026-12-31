@@ -24,16 +24,18 @@
 
 #include "util/hash_table.h"
 
-/* The alias of a name inside the blocks that are open. */
+/* The alias of a name inside the blocks that are open; prev is the alias it hides (NULL when it hides none), put back when the block closes. */
 struct reg_alias {
    const char *name;
    const char *alias;
+   const char *prev;
 };
 
 struct regscope {
    void *ctx;
-   struct hash_table *seen; /* every name declared so far in the function */
-   struct ptx_dyn open;     /* struct reg_alias, newest last; cut when a block closes */
+   struct hash_table *seen;   /* every name declared so far in the function */
+   struct hash_table *active; /* the name of a register to its alias in the blocks that are open */
+   struct ptx_dyn open;       /* struct reg_alias, newest last; undone when a block closes */
    unsigned made;           /* the aliases made so far, for their numbers */
    bool failed;
 };
@@ -41,15 +43,12 @@ struct regscope {
 static const char *
 resolve(const struct regscope *rs, const char *name)
 {
-   const struct reg_alias *open = rs->open.data;
+   const struct hash_entry *e;
 
    if (!name)
       return NULL;
-   for (unsigned i = rs->open.n; i-- > 0;) {
-      if (!strcmp(open[i].name, name))
-         return open[i].alias;
-   }
-   return name;
+   e = _mesa_hash_table_search(rs->active, name);
+   return e ? (const char *)e->data : name;
 }
 
 static void
@@ -76,10 +75,34 @@ rename_insn(const struct regscope *rs, struct ptx_insn *insn)
 static void
 push_alias(struct regscope *rs, const char *name, const char *alias)
 {
-   struct reg_alias entry = { name, alias };
+   struct reg_alias entry = { name, alias, NULL };
 
-   if (!name || !alias || !ptx_dyn_add(&rs->open, &entry))
+   if (!name || !alias) {
       rs->failed = true;
+      return;
+   }
+   entry.prev = resolve(rs, name) == name ? NULL : resolve(rs, name);
+   if (!ptx_dyn_add(&rs->open, &entry) || !_mesa_hash_table_insert(rs->active, name, (void *)alias))
+      rs->failed = true;
+}
+
+/* A block closes: the aliases it made go, and the ones they hid come back. */
+static void
+undo_aliases(struct regscope *rs, unsigned mark)
+{
+   const struct reg_alias *open = rs->open.data;
+
+   for (unsigned i = rs->open.n; i-- > mark;) {
+      struct hash_entry *e = _mesa_hash_table_search(rs->active, open[i].name);
+
+      if (!e)
+         continue;
+      if (open[i].prev)
+         e->data = (void *)open[i].prev;
+      else
+         _mesa_hash_table_remove(rs->active, e);
+   }
+   rs->open.n = mark;
 }
 
 /* The name of the element i of a declaration, as the builder makes it. */
@@ -182,13 +205,14 @@ walk(struct regscope *rs, struct ptx_stmt *stmts, unsigned n)
       else if (s->kind == PTX_STMT_SCOPE)
          walk(rs, s->u.scope.stmts, s->u.scope.nstmts);
    }
-   rs->open.n = mark;
+   undo_aliases(rs, mark);
 }
 
 /*
  * Give the registers of a function names that are not declared twice.
- * Time: O(n) in the statements and the operands Space: O(r) in the
- * registers that are declared again.  False when memory ran out.
+ * Time: O(n) in the statements and the operands (an alias is found and
+ * undone in a table) Space: O(d) in the names that are declared.  False when
+ * memory ran out.
  */
 bool
 ptx_scope_registers(struct ptx_parser *p, struct ptx_func *f)
@@ -196,11 +220,13 @@ ptx_scope_registers(struct ptx_parser *p, struct ptx_func *f)
    struct regscope rs = { .ctx = p->ctx };
 
    rs.seen = _mesa_string_hash_table_create(p->ctx);
-   if (!rs.seen)
+   rs.active = _mesa_string_hash_table_create(p->ctx);
+   if (!rs.seen || !rs.active)
       return ptx_oom(p);
    ptx_dyn_init(&rs.open, p->ctx, sizeof(struct reg_alias));
    walk(&rs, f->stmts, f->nstmts);
    ralloc_free(rs.seen);
+   ralloc_free(rs.active);
    ralloc_free(rs.open.data);
    if (rs.failed)
       return ptx_oom(p);
