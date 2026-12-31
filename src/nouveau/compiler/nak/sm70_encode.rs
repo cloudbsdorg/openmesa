@@ -1943,21 +1943,31 @@ impl SM70Op for OpISetP {
 }
 
 /// CloudBSD fork: the legalization that OpLea and OpLeaX share: the first
-/// source and the third (the high part) are registers.  With a
-/// constant-buffer operand in the third place the encoder writes form 3 of the
-/// ALU encoding (see encode_alu_base: "TODO set_src_cx"), which the RTX 3060
-/// refused with "Illegal Instruction Encoding" (the kernel of cublasSgemv);
-/// no card has run it.
+/// source is a register, and so is the third (the high part) when it is a
+/// constant buffer.  With a constant-buffer operand in the third place the
+/// encoder writes form 3 of the ALU encoding (see encode_alu_base: "TODO
+/// set_src_cx"), which the RTX 3060 refused with "Illegal Instruction
+/// Encoding" (the kernel of cublasSgemv).  Nothing else changes: a third
+/// operand that is a uniform register or an immediate stays as it was (no
+/// card has run those forms, and none has refused them), and the second
+/// operand's rule is the old one (the third is copied when neither is a
+/// register).
 fn legalize_lea_sources(
     b: &mut LegalizeBuilder,
     gpr: RegFile,
     a: &mut Src,
+    second: &Src,
     dst_high: bool,
     a_high: &mut Src,
 ) {
     b.copy_alu_src_if_not_reg(a, gpr, SrcType::ALU);
-    if dst_high {
-        b.copy_alu_src_if_not_reg(a_high, gpr, SrcType::ALU);
+    if !dst_high {
+        return;
+    }
+    if matches!(a_high.src_ref, SrcRef::CBuf(_)) {
+        b.copy_alu_src(a_high, gpr, SrcType::ALU);
+    } else {
+        b.copy_alu_src_if_both_not_reg(second, a_high, gpr, SrcType::ALU);
     }
 }
 
@@ -1968,6 +1978,7 @@ impl SM70Op for OpLea {
             b,
             gpr,
             &mut self.a,
+            &self.b,
             self.dst_high,
             &mut self.a_high,
         );
@@ -2021,6 +2032,7 @@ impl SM70Op for OpLeaX {
             b,
             op_gpr(self),
             &mut self.a,
+            &self.b,
             self.dst_high,
             &mut self.a_high,
         )

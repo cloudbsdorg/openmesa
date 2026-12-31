@@ -1234,6 +1234,28 @@ for sm in ("75", "80", "86", "87", "89", "90", "100", "120", "121"):
     check(rc_l3 == 0 and lea_total > 0 and lea_bad == 0,
           "the code has LEA instructions and none has a constant-buffer third operand at sm_" + sm, (rc_l3, err_l3[:100], lea_total, lea_bad))
 
+# The repair copies a constant-buffer third operand only: a third operand that is a UNIFORM register stays (form 7 of the ALU encoding: no card has
+# run it and none has refused it), so a program that compiled before makes the code it made.  The program is the loop of a copy kernel of the
+# inference program, reduced: its LEA.X with a uniform register stays one instruction (opcode 0xe11), without the move of the register to a general
+# register that the first form of the repair added at every capability.
+with open(os.path.join(data, "lea_ureg.ptx")) as f:
+    LEA_UREG = f.read()
+
+
+def opcodes_of(image):
+    code = code_of(image)
+    return [struct.unpack("<Q", code[j:j + 8])[0] & 0xfff for j in range(0, len(code) - 15, 16)]
+
+
+for sm in ("75", "80", "86", "87", "89", "90", "100", "120", "121"):
+    program_u = LEA_UREG.replace("sm_120", "sm_" + sm)
+    if sm == "121":
+        program_u = program_u.replace(".version 8.7", ".version 8.8")
+    rc_u, img_u, err_u = run(["--sm", sm], program_u)
+    ops_u = opcodes_of(img_u) if img_u.startswith(b"NVPTXIMG") else []
+    check(rc_u == 0 and ops_u.count(0xe11) == 1 and ops_u.count(0x611) == 0,
+          "a LEA with a uniform register third operand stays one instruction at sm_" + sm, (rc_u, err_u[:100], ops_u.count(0xe11), ops_u.count(0x611)))
+
 # bar.warp.sync: the hardware WARPSYNC with the member mask, between the release and the acquire of the memory accesses.  It is not proven on
 # a card, so it is refused unless CUDA_NATIVE_PTX_UNVERIFIED names warp-sync.  The IR of NAK (NAK_DEBUG=print) shows it.
 def warp_barrier_program(barrier):
