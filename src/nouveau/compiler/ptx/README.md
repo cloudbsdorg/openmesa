@@ -239,6 +239,17 @@ The tree of a module has a size, and every limit says what it counts:
   body.  The parser reads a nested scope with a recursive call, so that depth
   is the depth of the C stack that the parse uses.
 
+The library keeps these limits: it compiles inside the program of somebody else, and a module that holds gigabytes there is not acceptable.
+`nvptx-compile --large` raises them together to one named set for the kernels that are built ahead of time (`ptx_limits_large` in `ptx.h`):
+`PTX_LARGE_STMTS_PER_FUNC` (524288), `PTX_LARGE_MODULE_NODES` (1048576), `PTX_LARGE_OPERANDS_PER_MODULE` (4194304) and
+`PTX_LARGE_INPUT_BYTES` (256 MiB); the parser takes the set as an argument (`ptx_parse_limited`, `ptx_parse` is the same with
+`ptx_limits_default`).  The memory is about 4.5 KB for each statement end to end (the 816 bytes of the comment at `PTX_MAX_MODULE_NODES` are
+the tree alone): measured with generated functions, 65000 statements take 1.3 s and 285 MB, 130000 take 2.8 s and 575 MB, 260000 take 6.5 s
+and 1.1 GB, 520000 take 15 s and 2.3 GB; the time per doubling is 2.1 to 2.3 times, the parse alone is linear, and the pass that makes it a
+little more than n log n above 130000 statements is not named yet.  `nvptx-compile --large` prints one line on standard error when a module
+really is over the normal limits and refuses by name, before the compile, a module whose memory is more than the machine or the limits of
+the process give.
+
 A module that holds more than a limit is refused with a named error: "the
 function holds more than 65536 statements", "the module holds more than
 1048576 operands", "the module holds more than 524288 nodes" and "the scopes

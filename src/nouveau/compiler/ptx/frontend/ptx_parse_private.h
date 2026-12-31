@@ -47,6 +47,7 @@ struct ptx_parser {
    bool in_call; /* the instruction being read is a call: it takes lists */
    bool in_tensor; /* it is a tensor instruction: an address takes coordinates */
    struct ptx_diag diag;
+   const struct ptx_limits *limits; /* what the module may hold */
    /* The number of elements the lists of the module copied when they
     * grew.
     */
@@ -65,6 +66,7 @@ struct ptx_parser {
     * limit, so that a module cannot grow its tree without bound.
     */
    unsigned func_stmts;
+   unsigned max_func_stmts; /* the most statements of one function so far */
    uint64_t operands;
    uint64_t nodes;
 };

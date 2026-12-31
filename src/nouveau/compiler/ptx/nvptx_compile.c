@@ -29,8 +29,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
-#define NVPTX_INPUT_MAX (64UL * 1024 * 1024)
+/* Memory that compiling a module takes for each statement, end to end (measured: 285 MB for 65000 statements, 2.3 GB for 520000). */
+#define NVPTX_BYTES_PER_STATEMENT 4500ULL
+
+/* The part of the memory that a compile leaves free, in percent: the estimate above is not exact. */
+#define NVPTX_MEMORY_HEADROOM_PERCENT 10ULL
+
+/* The limits of the parser: the defaults, or with --large the raised set. */
+static const struct ptx_limits *parse_limits = &ptx_limits_default;
 #define NVPTX_MAX_THREADS 1024
 #define NVPTX_NAME_MAX 255 /* libcuda keeps 256 bytes with the end */
 _Static_assert(NVPTX_NAME_MAX == PTX_MODDATA_NAME_MAX, "one name limit");
@@ -70,7 +79,7 @@ static void
 usage(FILE *f)
 {
    fprintf(f,
-           "usage: nvptx-compile --sm <major*10+minor> [--json] [--dry]\n"
+           "usage: nvptx-compile --sm <major*10+minor> [--json] [--dry] [--large]\n"
            "                     [--libdevice <ptx>]\n"
            "       nvptx-compile --version [--json]\n"
            "       nvptx-compile --help\n"
@@ -82,13 +91,24 @@ usage(FILE *f)
            "written.  --libdevice names our libdevice as a PTX module: the\n"
            "functions the module calls are copied into it (and inlined); with\n"
            "--dry the calls that are neither in the module nor in the libdevice\n"
-           "are reported on standard error.  Exit status 0 is success, 1 a\n"
+           "are reported on standard error.  --large raises the limits of the\n"
+           "parser together, for a module that is built ahead of time: %u\n"
+           "statements in a function (%u without it), %u nodes (%u), %u\n"
+           "operands (%u) and %u MiB of input (%u).  A module at those limits\n"
+           "takes about 4.5 KB of memory for each statement to compile, so up to\n"
+           "about %u GB; one line on standard error says when a module really\n"
+           "goes over the normal limits, and the compile is refused by name when\n"
+           "the memory it needs is more than the machine or the limits of the\n"
+           "process give.  Exit status 0 is success, 1 a\n"
            "refusal (the diagnostic is on standard error), 2 a wrong command\n"
            "line, 3 a fault of the compiler.  --version prints the openmesa\n"
            "revision this compiler was built from and whether that tree had\n"
            "changes that were not recorded in it (yes, no or unknown), as text\n"
            "or with --json as one JSON object (schema version %d).\n",
-           NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION, VERSION_JSON_SCHEMA_VERSION);
+           NVPTX_JSON_SCHEMA_VERSION, DRY_JSON_SCHEMA_VERSION, PTX_LARGE_STMTS_PER_FUNC, PTX_MAX_STMTS_PER_FUNC,
+           PTX_LARGE_MODULE_NODES, PTX_MAX_MODULE_NODES, PTX_LARGE_OPERANDS_PER_MODULE, PTX_MAX_OPERANDS_PER_MODULE,
+           PTX_LARGE_INPUT_BYTES >> 20, (unsigned)(ptx_limits_default.input_bytes >> 20),
+           (unsigned)((PTX_LARGE_MODULE_NODES * NVPTX_BYTES_PER_STATEMENT) >> 30) + 1, VERSION_JSON_SCHEMA_VERSION);
 }
 
 static bool
@@ -106,13 +126,13 @@ read_all(FILE *f, char **text, size_t *len)
       if (n == cap) {
          char *g;
 
-         if (cap >= NVPTX_INPUT_MAX) {
+         if (cap >= parse_limits->input_bytes) {
             /* The buffer is full at the limit: one more byte is too much. */
             if (fgetc(f) == EOF)
                break;
             free(buf);
             fprintf(stderr, "nvptx-compile: the PTX is larger than %lu bytes\n",
-                    NVPTX_INPUT_MAX);
+                    (unsigned long)parse_limits->input_bytes);
             exit(1);
          }
          g = realloc(buf, cap * 2);
@@ -403,6 +423,8 @@ parse_args(int argc, char **argv, unsigned *sm, bool *json, bool *dry,
          *json = true;
       } else if (!strcmp(argv[i], "--dry")) {
          *dry = true;
+      } else if (!strcmp(argv[i], "--large")) {
+         parse_limits = &ptx_limits_large;
       } else if (!strcmp(argv[i], "--libdevice") && i + 1 < argc) {
          *libdevice = argv[++i];
       } else if (!strcmp(argv[i], "--sm") && i + 1 < argc) {
@@ -536,6 +558,55 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
    return rc;
 }
 
+/* The bytes of memory that the machine gives this process: the smaller of the physical memory and the limits of the process. */
+static unsigned long long
+memory_available(void)
+{
+   unsigned long long avail = ~0ULL;
+   long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+   struct rlimit rl;
+
+   if (pages > 0 && size > 0)
+      avail = (unsigned long long)pages * (unsigned long long)size;
+   if (getrlimit(RLIMIT_DATA, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < avail)
+      avail = rl.rlim_cur;
+   if (getrlimit(RLIMIT_AS, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < avail)
+      avail = rl.rlim_cur;
+   return avail;
+}
+
+/*
+ * With --large: say once on standard error when the module really is over the normal limits, and refuse by name, before the code
+ * generator starts, a module whose compile needs more memory than the installed memory and the limits of the process give, with a
+ * headroom (a failed allocation in the code generator would end the process without a word).  A dry run builds nothing, so it is not
+ * asked for the memory of a compile.  The parser has its own check: an allocation that fails there is the diagnostic "out of memory".
+ */
+static int
+large_module_check(const struct ptx_module *m, size_t len, bool dry)
+{
+   const struct ptx_limits *d = &ptx_limits_default;
+   const double gb = 1024.0 * 1024.0 * 1024.0;
+   unsigned long long need = (unsigned long long)m->nodes * NVPTX_BYTES_PER_STATEMENT, avail, usable;
+
+   if (m->max_func_stmts > d->stmts_per_func || m->operands > d->operands_per_module || m->nodes > d->module_nodes ||
+       len > d->input_bytes) {
+      fprintf(stderr,
+              "nvptx-compile: the module is over the normal limits (%u statements in its largest function, %llu operands, %llu nodes, "
+              "%zu bytes): compiling it takes about %.1f GB of memory\n",
+              m->max_func_stmts, (unsigned long long)m->operands, (unsigned long long)m->nodes, len, (double)need / gb);
+   }
+   if (dry)
+      return 0;
+   avail = memory_available();
+   usable = avail - avail / 100 * NVPTX_MEMORY_HEADROOM_PERCENT;
+   if (need > usable) {
+      return refuse("the module needs about %.1f GB of memory to compile and this process can have about %.1f GB, of which %.1f GB "
+                    "can be used (%llu%% stay free): not started",
+                    (double)need / gb, (double)avail / gb, (double)usable / gb, NVPTX_MEMORY_HEADROOM_PERCENT);
+   }
+   return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -574,9 +645,11 @@ main(int argc, char **argv)
    glsl_type_singleton_init_or_ref();
    ctx = ralloc_context(NULL);
 
-   m = ptx_parse(ctx, text, len, &diag);
+   m = ptx_parse_limited(ctx, text, len, &diag, parse_limits);
    if (!m)
       rc = refuse("%u:%u: %s", diag.line, diag.col, diag.msg);
+   else if (parse_limits != &ptx_limits_default)
+      rc = large_module_check(m, len, dry);
 
    if (!rc && libdevice)
       rc = read_libdevice(ctx, libdevice, &lib, &libtext, &liblen, &diag);

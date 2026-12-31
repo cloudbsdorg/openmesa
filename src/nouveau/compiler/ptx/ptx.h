@@ -214,12 +214,41 @@ struct ptx_operand {
  * The limit is 524288 nodes.  A module that reaches the limit of the
  * operands holds 262146 nodes, so the budget is above it and the error a
  * module gets names the limit that it really reached.  In the worst case
- * every node is a statement of 816 bytes, so the tree of a module is
- * bounded at about 430 MiB.  A real module holds far fewer nodes: a kernel
+ * every node is a statement of 816 bytes, so the TREE of a module is
+ * bounded at about 430 MiB.  That is the tree only: compiling the module
+ * takes about 4.4 KB of memory for each statement end to end (measured
+ * with generated functions: 285 MB for 65000 statements, 1.1 GB for
+ * 260000, 2.3 GB for 520000), so a module at the limit takes about 2.3 GB
+ * to compile.  A real module holds far fewer nodes: a kernel
  * of nvcc holds a few thousand and a whole program a few tens of
  * thousands.
  */
 #define PTX_MAX_MODULE_NODES 524288u
+
+/*
+ * The limits of the parser as one set.  The library that compiles inside the
+ * program of somebody else uses ptx_limits_default (the three limits above
+ * and 64 MiB of input).  The command nvptx-compile --large uses
+ * ptx_limits_large, for the kernels that are built ahead of time, where the
+ * time and the memory are the builder's: the limits are raised together to
+ * one named maximum.  The memory that a module at the large limits may need
+ * is about 4.4 KB for each statement (see PTX_MAX_MODULE_NODES), so 1048576
+ * statements take about 4.6 GB.
+ */
+#define PTX_LARGE_STMTS_PER_FUNC 524288u
+#define PTX_LARGE_OPERANDS_PER_MODULE 4194304u
+#define PTX_LARGE_MODULE_NODES 1048576u
+#define PTX_LARGE_INPUT_BYTES (256u * 1024u * 1024u)
+
+struct ptx_limits {
+   unsigned stmts_per_func;
+   unsigned operands_per_module;
+   unsigned module_nodes;
+   size_t input_bytes;
+};
+
+extern const struct ptx_limits ptx_limits_default;
+extern const struct ptx_limits ptx_limits_large;
 
 /*
  * The deepest nesting of scopes the parser accepts.
@@ -343,6 +372,13 @@ struct ptx_module {
     * element at a time copies the square of it.
     */
    uint64_t list_copies;
+   /* What the module holds, for the caller that wants to know whether it is
+    * over the default limits (nvptx-compile --large): the statements of the
+    * biggest function, the operands and the nodes of the tree.
+    */
+   unsigned max_func_stmts;
+   uint64_t operands;
+   uint64_t nodes;
 };
 
 /* Where an error is and what it says. */
@@ -365,6 +401,10 @@ struct ptx_diag {
  */
 struct ptx_module *
 ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag);
+
+/* ptx_parse with the limits of the set (ptx_limits_default is what ptx_parse uses). */
+struct ptx_module *
+ptx_parse_limited(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag, const struct ptx_limits *limits);
 
 /*
  * Print a module as canonical PTX text: one statement per line, a single

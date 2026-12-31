@@ -96,11 +96,13 @@ bool
 ptx_count_stmt(struct ptx_parser *p)
 {
    p->func_stmts++;
+   if (p->func_stmts > p->max_func_stmts)
+      p->max_func_stmts = p->func_stmts;
 
-   if (p->func_stmts > PTX_MAX_STMTS_PER_FUNC) {
+   if (p->func_stmts > p->limits->stmts_per_func) {
       return ptx_error(p, &p->tok,
                        "the function holds more than %u statements",
-                       PTX_MAX_STMTS_PER_FUNC);
+                       p->limits->stmts_per_func);
    }
 
    return true;
@@ -115,9 +117,9 @@ ptx_count_operand(struct ptx_parser *p)
 {
    p->operands++;
 
-   if (p->operands > PTX_MAX_OPERANDS_PER_MODULE) {
+   if (p->operands > p->limits->operands_per_module) {
       return ptx_error(p, &p->tok, "the module holds more than %u operands",
-                       PTX_MAX_OPERANDS_PER_MODULE);
+                       p->limits->operands_per_module);
    }
 
    return true;
@@ -139,9 +141,9 @@ ptx_count_node(struct ptx_parser *p)
 {
    p->nodes++;
 
-   if (p->nodes > PTX_MAX_MODULE_NODES) {
+   if (p->nodes > p->limits->module_nodes) {
       return ptx_error(p, &p->tok, "the module holds more than %u nodes",
-                       PTX_MAX_MODULE_NODES);
+                       p->limits->module_nodes);
    }
 
    return true;

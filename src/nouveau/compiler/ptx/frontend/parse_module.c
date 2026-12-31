@@ -15,8 +15,22 @@
 
 #include "ptx_parse_private.h"
 
-/* The biggest module the parser accepts. */
+/* The biggest module the parser accepts by default. */
 #define PTX_MAX_INPUT (64u * 1024u * 1024u)
+
+const struct ptx_limits ptx_limits_default = {
+   .stmts_per_func = PTX_MAX_STMTS_PER_FUNC,
+   .operands_per_module = PTX_MAX_OPERANDS_PER_MODULE,
+   .module_nodes = PTX_MAX_MODULE_NODES,
+   .input_bytes = PTX_MAX_INPUT,
+};
+
+const struct ptx_limits ptx_limits_large = {
+   .stmts_per_func = PTX_LARGE_STMTS_PER_FUNC,
+   .operands_per_module = PTX_LARGE_OPERANDS_PER_MODULE,
+   .module_nodes = PTX_LARGE_MODULE_NODES,
+   .input_bytes = PTX_LARGE_INPUT_BYTES,
+};
 
 /* Read a module scope declaration. */
 static bool
@@ -140,7 +154,7 @@ ptx_parse_module(struct ptx_parser *p, struct ptx_module *m)
 }
 
 struct ptx_module *
-ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag)
+ptx_parse_limited(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag, const struct ptx_limits *limits)
 {
    struct ptx_parser p;
    struct ptx_module *m;
@@ -148,9 +162,9 @@ ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag)
 
    memset(&early, 0, sizeof(early));
 
-   if (len > PTX_MAX_INPUT) {
+   if (len > limits->input_bytes) {
       snprintf(early.msg, sizeof(early.msg),
-               "the module is larger than %u bytes", PTX_MAX_INPUT);
+               "the module is larger than %zu bytes", limits->input_bytes);
       early.line = 1;
       early.col = 1;
       if (diag)
@@ -169,6 +183,7 @@ ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag)
 
    memset(&p, 0, sizeof(p));
    p.ctx = mem_ctx;
+   p.limits = limits;
    ptx_lex_init(&p.lex, text, len);
    ptx_dyn_init(&p.targets, mem_ctx, sizeof(struct ptx_target));
    ptx_dyn_init(&p.target_flags, mem_ctx, sizeof(char *));
@@ -217,9 +232,19 @@ ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag)
    m->list_copies = p.copies + p.targets.copies + p.target_flags.copies +
                     p.funcs.copies + p.decls.copies;
 
+   m->max_func_stmts = p.max_func_stmts;
+   m->operands = p.operands;
+   m->nodes = p.nodes;
+
    /* The module is good: the caller sees no error. */
    if (diag)
       memset(diag, 0, sizeof(*diag));
 
    return m;
+}
+
+struct ptx_module *
+ptx_parse(void *mem_ctx, const char *text, size_t len, struct ptx_diag *diag)
+{
+   return ptx_parse_limited(mem_ctx, text, len, diag, &ptx_limits_default);
 }

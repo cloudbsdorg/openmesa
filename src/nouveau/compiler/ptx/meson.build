@@ -415,6 +415,15 @@ test(
   suite : ['nvptx'],
 )
 
+# CloudBSD fork: the limits of the parser and nvptx-compile --large.
+test(
+  'nvptx_large',
+  prog_python,
+  args : [files('tests/nvptx_large_test.py'), nvptx_compile],
+  suite : ['nvptx'],
+  timeout : 600,
+)
+
 test(
   'nvptx_compile',
   prog_python,
