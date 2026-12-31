@@ -574,7 +574,9 @@ SM it needs, and the dry run reports the form.
   `nir_intrinsic_cmat_load_shared_nv`.  The destination is a vector of one,
   two or four 32-bit registers, two 16-bit elements in each.  The other
   shapes and modifiers are refused, and an address that does not name the
-  shared space is refused.
+  shared space is refused.  The address register may be 32 bits wide (the low 32 bits of a pointer
+  converted to the shared space, which clang writes for an address given
+  through inline assembly) or 64 bits; LDSM takes the low 32 bits either way.
 - `mma.sync.aligned.{m16n8k16,m16n8k32}.row.col.{dtype}.{atype}.{btype}.{ctype}`
   is the warp-level matrix multiply-add.  The operands are written `d, a, b,
   c`, in the register order the ISA documents, and every register is `.b32`:

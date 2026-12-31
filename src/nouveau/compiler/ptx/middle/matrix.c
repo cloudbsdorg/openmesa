@@ -104,6 +104,30 @@ ldmatrix_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 }
 
 /*
+ * CloudBSD fork: the per-lane address of ldmatrix as the 32-bit shared offset NAK's LDSM takes.  The ISA lets the address of a shared
+ * access be a 32-bit register (the program takes the low 32 bits of a pointer converted with cvta.to.shared, which is what clang writes
+ * for an address given through inline assembly), and a 64-bit one is the same offset in its low 32 bits.
+ */
+static nir_def *
+ldmatrix_offset(struct ptx_nir_ctx *ctx, const struct ptx_operand *addr_op, const struct ptx_insn *insn)
+{
+   nir_builder *b = &ctx->b;
+   struct ptx_nir_reg *reg = addr_op->base && addr_op->base->kind == PTX_OPERAND_REG ? ptx_nir_find_reg(ctx, addr_op->base->name) : NULL;
+   nir_def *value;
+
+   if (reg && reg->ty.bits == 32) {
+      struct ptx_nir_ty ty = reg->ty;
+
+      value = ptx_nir_operand_value(ctx, addr_op->base, &ty, insn);
+      if (!value)
+         return NULL;
+      return addr_op->offset ? nir_iadd_imm(b, value, addr_op->offset) : value;
+   }
+   value = ptx_nir_address_value(ctx, addr_op, insn);
+   return value ? nir_u2u32(b, value) : NULL;
+}
+
+/*
  * ldmatrix.sync.aligned.m8n8.x{1,2,4}.b16{.trans} d, [a]: the load of one,
  * two or four 8x8 matrices of 16-bit values from shared memory.  Each thread
  * gives its own address; the matrices go to the registers of the vector d,
@@ -118,7 +142,7 @@ ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    const struct ptx_operand *addr_op;
    enum ptx_nir_space space;
    nir_builder *b = &ctx->b;
-   nir_def *addr, *off, *zero, *r;
+   nir_def *off, *zero, *r;
    unsigned i;
 
    if (!ptx_nir_require_isa_form(ctx, insn->line, PTX_NIR_ISA_FORM_LDMATRIX))
@@ -181,11 +205,9 @@ ptx_nir_lower_ldmatrix(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
       return false;
    }
 
-   addr = ptx_nir_address_value(ctx, addr_op, insn);
-   if (!addr)
+   off = ldmatrix_offset(ctx, addr_op, insn);
+   if (!off)
       return false;
-
-   off = nir_u2u32(b, addr);
    /*
     * LDSM takes the per-lane address alone; the uniform base of the
     * intrinsic is zero, and the offset is the one in the address.

@@ -1172,6 +1172,28 @@ check(any(l.startswith("ldmatrix.sync.aligned.m8n8.x4.b16 ") and
           for l in out.decode(errors="replace").splitlines()),
       "the dry run reports ldmatrix as lowered", out[:200])
 
+# ldmatrix takes the address of a lane as a 32-bit register too (the low 32 bits of a pointer converted to the shared space, which is what
+# clang writes for an address passed through inline assembly): the code is the code of the 64-bit register that holds the same pointer.
+def ldmatrix_with(address_lines, address):
+    return (".version 8.7\n.target sm_120\n.address_size 64\n.visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<4>;\n\t.reg .b32 %r<8>;\n"
+            "\t.shared .align 16 .b8 smem[512];\n\tld.param.u64 %rd1, [p];\n\tmov.u64 %rd2, smem;\n"
+            "\tcvt.u32.u32 %r6, %tid.x;\n\tshl.b32 %r6, %r6, 4;\n\tcvt.u64.u32 %rd3, %r6;\n\tadd.u64 %rd2, %rd2, %rd3;\n" + address_lines +
+            "\tldmatrix.sync.aligned.m8n8.x2.shared.b16 {%r1, %r2}, [" + address + "];\n"
+            "\tst.global.b32 [%rd1], %r1;\n\tst.global.b32 [%rd1+4], %r2;\n\tret;\n}\n")
+
+
+rc32, out32, err32 = run(["--sm", "120"], ldmatrix_with("\tcvt.u32.u64 %r7, %rd2;\n\tadd.u32 %r7, %r7, 16;\n", "%r7"))
+rc64, out64, err64 = run(["--sm", "120"], ldmatrix_with("\tadd.u64 %rd2, %rd2, 16;\n", "%rd2"))
+check(rc32 == 0 and rc64 == 0 and out32.startswith(b"NVPTXIMG") and out32 == out64,
+      "ldmatrix with a 32-bit address register makes the code of the 64-bit register that holds the same pointer", (rc32, err32[:200], rc64, err64[:200]))
+# and with the displacement in the address: [%r7+16] is the code of [%rd2+16], and 16 is not 0 (an ignored or doubled displacement shows)
+rc32o, out32o, err32o = run(["--sm", "120"], ldmatrix_with("\tcvt.u32.u64 %r7, %rd2;\n", "%r7+16"))
+rc64o, out64o, err64o = run(["--sm", "120"], ldmatrix_with("", "%rd2+16"))
+rc32z, out32z, err32z = run(["--sm", "120"], ldmatrix_with("\tcvt.u32.u64 %r7, %rd2;\n", "%r7"))
+check(rc32o == 0 and rc64o == 0 and rc32z == 0 and out32o.startswith(b"NVPTXIMG") and out32o == out64o and out32o != out32z,
+      "ldmatrix with a 32-bit register and a displacement makes the code of the 64-bit register with it, and not the code without it",
+      (rc32o, err32o[:200], rc64o, err64o[:200], rc32z))
+
 # mma lowers to NAK's HMMA and IMMA through the cooperative-matrix intrinsic.
 MMA = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
        "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
