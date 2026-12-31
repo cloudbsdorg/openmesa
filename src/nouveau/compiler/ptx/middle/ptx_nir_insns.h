@@ -259,4 +259,7 @@ ptx_nir_unverified(const char *name);
 /* An access with no state space through a pointer of no known origin took the global space: count the instruction (assumed.c). */
 void ptx_nir_note_assumed_global(const struct ptx_insn *insn);
 
+/* The number of bar.warp.sync of the shader that are not provably executed with the whole warp together (warpdiv.c). */
+unsigned ptx_nir_divergent_warp_syncs(const nir_shader *shader);
+
 #endif

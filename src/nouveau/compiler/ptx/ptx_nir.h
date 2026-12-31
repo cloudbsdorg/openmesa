@@ -317,6 +317,11 @@ ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
 /* The first device with the trap: NAK encodes BPT.TRAP from SM 7.0. */
 #define PTX_NIR_DEVICE_SM_TRAP 70
 
+/* The number of instructions whose pointer has no known space and that took the global space (assumed.c), for the warning of the compiler. */
+unsigned ptx_nir_assumed_global_count(void);
+/* Start the count again for the next compile: the set is process-wide and not for concurrent compiles. */
+void ptx_nir_assumed_global_reset(void);
+
 /* The deepest chain of calls the link follows. */
 #define PTX_NIR_LINK_MAX_DEPTH 64
 
@@ -325,11 +330,6 @@ ptx_nir_link_module(void *mem_ctx, struct ptx_module *m,
  * order they are read.  *cut is set when a chain of calls was deeper than
  * PTX_NIR_LINK_MAX_DEPTH: the list is then not complete.
  */
-/* The number of instructions whose pointer has no known space and that took the global space (mem.c), for the warning of the compiler. */
-unsigned ptx_nir_assumed_global_count(void);
-/* Start the count again for the next compile: the set is process-wide and not for concurrent compiles. */
-void ptx_nir_assumed_global_reset(void);
-
 const char **
 ptx_nir_unresolved_calls(void *mem_ctx, const struct ptx_module *m,
                          const struct ptx_module *lib, unsigned *count,

@@ -108,6 +108,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/nanosleep.c` | nanosleep |
 | `middle/griddep.c` | griddepcontrol, built to nothing (the launch contract) |
 | `middle/sync.c` | bar, membar and fence |
+| `middle/warpdiv.c` | whether a `bar.warp.sync` is provably executed with the whole warp together (the divergence analysis of NIR on a copy) |
 | `middle/warp.c` | shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
 | `middle/assumed.c` | the count of the accesses that took the global space for a pointer of no known origin (the warning of the compiler) |
@@ -517,15 +518,20 @@ SM it needs, and the dry run reports the form.
 - the vector types, the warp-level instructions other than `shfl.sync`,
   `vote.sync` and `redux.sync`, and
   the rest of the ISA: each is refused with a message that names it.
-- `bar.warp.sync membermask` is refused unless `CUDA_NATIVE_PTX_UNVERIFIED=warp-sync` (the variable holds the names of the forms that are
-  switched on although no test has shown them right on a card, separated by commas).  Switched on, it is the three things the ISA says: the
-  release of this thread's memory accesses (a NIR barrier with the memory scope of the subgroup, which NAK makes a MEMBAR of the block), the
-  wait of the hardware WARPSYNC by the member mask (the NIR intrinsic `warp_sync_nv`; the mask is a constant or a 32-bit register; NAK
-  emits it from sm_70 and the threads of an older warp run in step), and the acquire of the accesses of the others.  What is unproven: the
-  encoding of WARPSYNC with a register mask is from the encoder of NAK (the constant form was there), and the latency class of WARPSYNC
-  with a register source is chosen as decoupled; the device row `tests/cuda-native/warp_sync_device.cu` of the driver is the test that
-  can show the form wrong (threads of one warp on different paths and delays, with a full and with partial masks, and a control without
-  the barrier that must fail).  The refusal says what is unproven and how to switch the form on.
+- `bar.warp.sync membermask` is the three things the ISA says: the release of this thread's memory accesses (a NIR barrier with the memory
+  scope of the subgroup, which NAK makes a MEMBAR of the block), the wait of the hardware WARPSYNC by the member mask (the NIR intrinsic
+  `warp_sync_nv`; the mask is a constant or a 32-bit register; NAK emits it from sm_70 and the threads of an older warp run in step), and
+  the acquire of the accesses of the others.  What a card has shown (an RTX 3060, sm_86, three boots on 2026-12-31): it does not hang
+  where the whole warp is together (constant mask and register mask, full mask and two half masks) or at one barrier after the join of
+  divergent paths; it HANGS, with no error, where lanes of different paths meet it each at its own barrier, with a constant or a register
+  mask, with or without the read scoreboard of the register mask and with or without the yield bit of the instruction.  The compiler
+  therefore accepts the form where its divergence analysis proves the warp together (`middle/warpdiv.c`: no enclosing `if` with a
+  divergent condition and no enclosing loop with a divergent exit, loads of memory counted as divergent) and refuses it in every other
+  code, naming the count and the kernel; no switch opens it.  Acceptance where the warp is together is measured on sm_86 only; on the
+  other capabilities it is accepted by the same reasoning (the instruction is the same), not by a run.  What the rows show is "does not
+  hang": no row has shown that the ORDER of the memory accesses around the barrier is kept, because the controls that were to fail
+  without the barrier did not fail.  The latency class of WARPSYNC with a register source (chosen as decoupled) is unproven.  Not known:
+  where two bar.warp.sync of one program may stand when the lanes are not together.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the

@@ -60,9 +60,10 @@ ptx_nir_scope_of_modifier(const char *mod, mesa_scope *scope, bool *is_sys)
  * that take part need), the wait of the hardware instruction WARPSYNC by the member mask (the NIR intrinsic warp_sync_nv; NAK emits it
  * from sm_70, and the threads of an older warp run in step), and the acquire of the accesses of the others.
  *
- * The form is NOT PROVEN ON A CARD (the encoding of WARPSYNC with a register mask is from the encoder of NAK and no test of ours has run
- * it), so it is refused unless CUDA_NATIVE_PTX_UNVERIFIED names warp-sync; the device row tests/cuda-native/warp_sync_device.cu of the
- * driver is the test that can show it wrong.
+ * What a card has shown (an RTX 3060, sm_86, three boots on 2026-12-31): the barrier does not hang where the whole warp is together or
+ * after the join of divergent paths, and it hangs where lanes of different paths each meet their own bar.warp.sync (not the scoreboard of the
+ * register mask, not the yield bit: both were tried).  So it is lowered where the divergence analysis proves the warp together (warpdiv.c)
+ * and refused otherwise, with no switch.  "Does not hang" is all the rows show: the order of the memory accesses is not shown by any row.
  */
 static bool
 ptx_nir_lower_bar_warp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
@@ -78,11 +79,6 @@ ptx_nir_lower_bar_warp(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    }
    if (!mask || (mask->kind != PTX_OPERAND_IMM_INT && mask->kind != PTX_OPERAND_REG)) {
       ptx_nir_fail(ctx, insn->line, "bar.warp.sync takes one operand, the member mask: a constant or a 32-bit register");
-      return false;
-   }
-   if (!ptx_nir_unverified("warp-sync")) {
-      ptx_nir_fail(ctx, insn->line, "bar.warp.sync is not proven on a card (it is lowered to WARPSYNC): switch it on with "
-                            "CUDA_NATIVE_PTX_UNVERIFIED=warp-sync");
       return false;
    }
    if (mask->kind == PTX_OPERAND_IMM_INT && ((int64_t)mask->imm_bits >= 0 ? mask->imm_bits > UINT32_MAX : (int64_t)mask->imm_bits < INT32_MIN)) {

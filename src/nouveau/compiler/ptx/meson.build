@@ -97,6 +97,7 @@ libnvptx_nir = static_library(
     'middle/selpbfe.c',
     'middle/sqrt.c',
     'middle/sync.c',
+    'middle/warpdiv.c',
     'middle/vecmov.c',
     'middle/video.c',
     'middle/util.c',

@@ -34,6 +34,7 @@
  */
 
 #include "ptx_nir.h"
+#include "ptx_nir_insns.h"
 
 #include "nir_builder.h"
 #include "util/ralloc.h"
@@ -446,6 +447,21 @@ ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
    nir_shader_intrinsics_pass(shader, lower_launch_values, nir_metadata_none,
                               NULL);
    nir_opt_dce(shader);
+
+   /* bar.warp.sync is accepted where the warp is provably together (the card runs it there) and refused in other code, with no switch: on
+    * every card tried a barrier met at different places by lanes of different paths does not end. */
+   {
+      unsigned divergent = ptx_nir_divergent_warp_syncs(shader);
+
+      if (divergent) {
+         lower_fail(&ctx, line_of_func(module, entry->function->name),
+                    "%u bar.warp.sync of the kernel %s may be executed by lanes that took different paths, or by a warp that the compiler "
+                    "cannot prove together (a branch on a thread number or on a value loaded from memory): on the card tried (sm_86) such a "
+                    "barrier does not end, so it is refused",
+                    divergent, entry->function->name);
+         goto fail;
+      }
+   }
 
    nir_validate_shader(shader, "ptx_nir_lower");
 
