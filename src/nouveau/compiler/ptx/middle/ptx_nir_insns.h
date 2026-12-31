@@ -260,6 +260,6 @@ ptx_nir_unverified(const char *name);
 void ptx_nir_note_assumed_global(const struct ptx_insn *insn);
 
 /* The number of bar.warp.sync of the shader that are not provably executed with the whole warp together (warpdiv.c). */
-unsigned ptx_nir_divergent_warp_syncs(const nir_shader *shader);
+unsigned ptx_nir_divergent_warp_syncs(nir_shader *shader);
 
 #endif

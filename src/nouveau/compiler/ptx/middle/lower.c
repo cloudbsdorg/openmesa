@@ -449,15 +449,15 @@ ptx_nir_lower(struct nir_shader *shader, const struct ptx_module *module,
    nir_opt_dce(shader);
 
    /* bar.warp.sync is accepted where the warp is provably together (the card runs it there) and refused in other code, with no switch: on
-    * every card tried a barrier met at different places by lanes of different paths does not end. */
+    * the one card tried a barrier met at different places by lanes of different paths does not end. */
    {
       unsigned divergent = ptx_nir_divergent_warp_syncs(shader);
 
       if (divergent) {
          lower_fail(&ctx, line_of_func(module, entry->function->name),
-                    "%u bar.warp.sync of the kernel %s may be executed by lanes that took different paths, or by a warp that the compiler "
-                    "cannot prove together (a branch on a thread number or on a value loaded from memory): on the card tried (sm_86) such a "
-                    "barrier does not end, so it is refused",
+                    "%u bar.warp.sync not provably executed by the whole warp together (a branch, a return or a member mask that depends on a "
+                    "thread number, or a loaded value; it hangs on the one card tried, sm_86): move it out of the branch, or make the condition "
+                    "and the mask the same for the warp (kernel %s)",
                     divergent, entry->function->name);
          goto fail;
       }

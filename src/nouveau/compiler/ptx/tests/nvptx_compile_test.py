@@ -1280,7 +1280,7 @@ check(rc_w == 1 and err_w, "a 64-bit register as the member mask is refused", (r
 rc_w, _, err_w = run_unverified(warp_barrier_program("\tbar.warp.sync 0x100000000;\n"))
 check(rc_w == 1 and "member mask" in err_w, "a constant of more than 32 bits as the member mask is refused", (rc_w, err_w[:120]))
 # where the warp is provably together the form is accepted (the card ran it there), whatever the switch says; in divergent code (a branch on the
-# thread number, or a loop that some lanes leave) it is refused by name unless the switch warp-sync is on; a switch of another name does not do it
+# thread number, or a loop that some lanes leave) it is refused by name whatever the switch says: no switch opens it
 DIVERGENT = "\t.reg .pred %pq;\n\tmov.u32 %r2, %tid.x;\n\tand.b32 %r2, %r2, 1;\n\tsetp.ne.u32 %pq, %r2, 0;\n\t@!%pq bra SKIP;\n\tbar.warp.sync -1;\nSKIP:\n"
 UNIFORM_IF = ("\t.reg .pred %pq;\n\tmov.u32 %r2, %ctaid.x;\n\tsetp.ne.u32 %pq, %r2, 0;\n\t@!%pq bra SKIP;\n\tbar.warp.sync -1;\nSKIP:\n")
 for switch in ("", "scale-thread", "warp-syncs", "warp", "warp-sync"):
@@ -1290,7 +1290,7 @@ for switch in ("", "scale-thread", "warp-syncs", "warp", "warp-sync"):
     check(rc_u == 0 and img_u.startswith(b"NVPTXIMG"), "bar.warp.sync under a branch on the block number is accepted (switch '" + switch + "')", (rc_u, err_u[:160]))
 for switch in ("", "scale-thread", "warp-syncs", "warp", "warp-sync", "scale-thread,warp-sync"):
     rc_d, _, err_d = run_unverified(warp_barrier_program(DIVERGENT), switch)
-    check(rc_d == 1 and "may be executed by lanes that took different paths" in err_d and "UNVERIFIED" not in err_d,
+    check(rc_d == 1 and "not provably executed by the whole warp together" in err_d and "UNVERIFIED" not in err_d and "move it out of the branch" in err_d,
           "bar.warp.sync under a branch on the thread number is refused whatever the switch says (switch '" + switch + "')", (rc_d, err_d[:160]))
 
 # what is the same for the warp only because of the input is not "together": a branch on a value loaded from memory (the lanes may see different
@@ -1311,19 +1311,27 @@ def helper_program(call_site):
 
 
 rc_h1, _, err_h1 = run(["--sm", "120"], helper_program("\t@!%pq bra SKIP;\n\tcall helper, ();\nSKIP:\n"))
-check(rc_h1 == 1 and "may be executed by lanes that took different paths" in err_h1, "a function with the barrier called under a branch on the thread number is refused", (rc_h1, err_h1[:140]))
+check(rc_h1 == 1 and "not provably executed by the whole warp together" in err_h1, "a function with the barrier called under a branch on the thread number is refused", (rc_h1, err_h1[:140]))
 rc_h2, img_h2, err_h2 = run(["--sm", "120"], helper_program("\tcall helper, ();\n"))
 check(rc_h2 == 0 and img_h2.startswith(b"NVPTXIMG"), "a function with the barrier called where the warp is together is accepted", (rc_h2, err_h2[:140]))
+# an early return: the lanes that stay meet the barrier alone when the condition depends on the thread number; with a condition the same for the
+# warp it is accepted; a break out of a loop followed by a barrier after the loop is accepted (the lanes meet again at the join of the loop)
+RET_DIVERGENT = "\t.reg .pred %pq;\n\tmov.u32 %r2, %tid.x;\n\tsetp.ge.u32 %pq, %r2, 17;\n\t@%pq ret;\n\tbar.warp.sync -1;\n"
+RET_UNIFORM = "\t.reg .pred %pq;\n\tmov.u32 %r2, %ctaid.x;\n\tsetp.ge.u32 %pq, %r2, 3;\n\t@%pq ret;\n\tbar.warp.sync -1;\n"
+BREAK_THEN_BARRIER = ("\t.reg .pred %pq, %pl;\n\tmov.u32 %r2, %tid.x;\n\tsetp.ge.u32 %pq, %r2, 17;\n\tmov.u32 %r1, 0;\nAGAIN:\n\tadd.u32 %r1, %r1, 1;\n"
+                      "\t@%pq bra OUT;\n\tsetp.lt.u32 %pl, %r1, 4;\n\t@%pl bra AGAIN;\nOUT:\n\tbar.warp.sync -1;\n")
 for name, body, ok_expected in (("a branch on a value loaded from memory", LOADED, False), ("a branch on a kernel parameter", PARAM_IF, True),
                                 ("a loop with a constant count", LOOP_UNIFORM, True), ("a loop that the lanes leave at different times", LOOP_DIVERGENT, False),
+                                ("a return that only some lanes take, before it", RET_DIVERGENT, False), ("a return that all lanes take or none, before it", RET_UNIFORM, True),
+                                ("a divergent break out of a loop, the barrier after the loop", BREAK_THEN_BARRIER, True),
                                 ("a member mask that differs between the lanes", MASK_TID, False), ("a member mask made from a kernel parameter", MASK_PARAM, True)):
     rc_p, img_p, err_p = run_unverified(warp_barrier_program(body), "")
-    check((rc_p == 0 and img_p.startswith(b"NVPTXIMG")) == ok_expected and (ok_expected or "may be executed" in err_p),
+    check((rc_p == 0 and img_p.startswith(b"NVPTXIMG")) == ok_expected and (ok_expected or ("not provably executed" in err_p and "the mask" in err_p)),
           "bar.warp.sync under " + name + (" is accepted" if ok_expected else " is refused"), (rc_p, err_p[:140]))
 for other in ("\tbar.warp.sync;\n", "\tbar.warp.arrive 7;\n", "\tbar.warp 7;\n"):
     for switch in ("warp-sync", ""):
         rc_x, _, err_x = run_unverified(warp_barrier_program(other), switch)
-        check(rc_x == 1 and err_x and "may be executed" not in err_x,
+        check(rc_x == 1 and err_x and "not provably executed" not in err_x,
               "a barrier of the warp of another form is refused as that form, not for the switch (switch '" + switch + "'): " + other.strip(),
               (rc_x, err_x[:100]))
 
