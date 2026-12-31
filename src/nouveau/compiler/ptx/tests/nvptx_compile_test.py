@@ -475,8 +475,12 @@ check(len(big) == LIMIT and run(["--sm", "120"], big)[0] == 0,
 refused("an input one byte over the limit", ["--sm", "120"], big + b"x", 1,
         "larger than")
 refused("SM zero", ["--sm", "0"], GOOD, 1, "the SM 0 is not known")
-refused("no kernel", ["--sm", "120"], HEADER + ".func f()\n{\n\tret;\n}\n", 1,
-        "the module has no kernel")
+# a module with no kernel (device functions only, or nothing) is an image with no entry; with data and no kernel it is refused by name
+for what, text in (("functions only", HEADER + ".func f()\n{\n\tret;\n}\n"), ("nothing", HEADER)):
+    rc_nk, img_nk, err_nk = run(["--sm", "120"], text)
+    check(rc_nk == 0 and img_nk == b"NVPTXIMG 1\nend\n", "a module with no kernel (" + what + ") is an image with no entry", (rc_nk, err_nk[:100], img_nk[:40]))
+refused("no kernel but data", ["--sm", "120"], HEADER + ".global .align 4 .b32 g;\n.func f()\n{\n\tret;\n}\n", 1,
+        "the module has no kernel and holds 1 data declarations")
 refused("oversized params", ["--sm", "120"],
         HEADER + ".visible .entry k(.param .align 1 .b8 p[40000])\n{\n\tret;\n}\n", 1,
         "weigh 40000 bytes")

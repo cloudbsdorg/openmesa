@@ -532,6 +532,8 @@ SM it needs, and the dry run reports the form.
   hang": no row has shown that the ORDER of the memory accesses around the barrier is kept, because the controls that were to fail
   without the barrier did not fail.  The latency class of WARPSYNC with a register source (chosen as decoupled) is unproven.  Not known:
   where two bar.warp.sync of one program may stand when the lanes are not together.
+- A module with no kernel (device functions only, or nothing) is an image with no entry (`NVPTXIMG 1`, then `end`): it loads and has nothing to
+  launch.  A module with data and no kernel is refused by name: the data region is placed by the kernels that use it.
 - refused on purpose, with the reason in the message: `bar.arrive` and
   `bar.red` (NAK has one barrier that arrives and waits together), a barrier
   number other than 0, a thread count of `bar.sync` that is not the

@@ -469,8 +469,12 @@ compile_module(void *ctx, const struct ptx_module *m,
          (*nk)++;
    }
 
-   if (!rc && *nk == 0)
-      rc = refuse("the module has no kernel");
+   /*
+    * A module with no kernel (device functions only, or nothing) is an image with no entry: it loads and has nothing to launch.  Module data
+    * (a global or a constant) is placed per kernel, so a module that holds data and no kernel has no region to put it in: refused by name.
+    */
+   if (!rc && *nk == 0 && m->ndecls)
+      rc = refuse("the module has no kernel and holds %u data declarations: the data region is placed by the kernels that use it", m->ndecls);
    return rc;
 }
 
