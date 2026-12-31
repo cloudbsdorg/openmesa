@@ -1,0 +1,47 @@
+// Copyright (c) 2026 REVYTECH, Inc.
+// SPDX-License-Identifier: MIT
+//
+// A byte copy in which both pointers advance by a stride that is the same for every thread: the add of a 64-bit uniform stride to a pointer makes a
+// LEA.X whose third operand is a uniform register (form 7 of the ALU encoding).  The RTX 3060 refuses that form ("Illegal Instruction Encoding"): the
+// compiler must never write it.  The target line is the one the test rewrites to the capability.
+.version 9.0
+.target sm_70
+.address_size 64
+
+.visible .entry row_leau(
+	.param .u64 p_src,
+	.param .u64 p_dst,
+	.param .u32 p_rows,
+	.param .u32 p_n
+)
+.maxntid 32
+{
+	.reg .pred %p<4>;
+	.reg .b16 %rs<4>;
+	.reg .b32 %r<12>;
+	.reg .b64 %rd<80>;
+
+	ld.param.u64 %rd1, [p_src];
+	ld.param.u64 %rd2, [p_dst];
+	ld.param.u32 %r3, [p_rows];
+	ld.param.u32 %r2, [p_n];
+	cvta.to.global.u64 %rd1, %rd1;
+	cvta.to.global.u64 %rd2, %rd2;
+	mul.lo.s32 %r8, %r3, 17;
+	cvt.s64.s32 %rd7, %r8;
+	shl.b64 %rd10, %rd7, 8;
+	mov.u32 %r1, %tid.x;
+	cvt.u64.u32 %rd11, %r1;
+	add.s64 %rd68, %rd1, %rd11;
+	add.s64 %rd27, %rd2, %rd11;
+	mov.u32 %r9, %r1;
+$L2:
+	ld.global.b8 %rs1, [%rd68];
+	st.global.b8 [%rd27], %rs1;
+	add.s64 %rd68, %rd68, %rd10;
+	add.s64 %rd27, %rd27, %rd10;
+	add.s32 %r9, %r9, 32;
+	setp.lt.s32 %p2, %r9, %r2;
+	@%p2 bra $L2;
+	ret;
+}
