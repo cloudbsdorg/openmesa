@@ -628,7 +628,11 @@ SM it needs, and the dry run reports the form.
   from), the register must have that selp as its only write, and the selp must not be under a
   predicate (a guarded selp may leave the old address in the register), or the access is refused;
   an access that names a space is believed, not split (a `.global` access of a local address is
-  refused).  A `selp` of two addresses of one space is an ordinary register, with the ordinary
+  refused).  One of the two addresses may be the address of a kernel parameter or of a table (clang's
+  `p ? *p : field`) for a READ: the copy that reads it reads the constant buffer and the global load
+  of the other copy runs only where the pointer is not null; the other address must be a pointer of no
+  special kind (two constant-buffer addresses, or one with a shared or local address, stay refused), and a
+  write through such a selp stays refused.  A `selp` of two addresses of one space is an ordinary register, with the ordinary
   rules of the flow (a label, another write or a guard between the `selp` and the access are
   no refusal).  An atomic through a selp of two spaces takes the space of each address (shared or
   global); local memory has no atomics, so a selp with a local address is refused for an atom or

@@ -132,20 +132,36 @@ check_const_buffer(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
 }
 
 /*
- * The two addresses a selp chose from may be built as two accesses when each is
- * a local or a shared address, or a pointer of no special kind: not the address of a
- * table or of a parameter (a constant buffer, read only), and not a value that was lost.
+ * The two addresses a selp chose from may be built as two accesses when each is a local or a shared address, or a pointer of no special
+ * kind; not the address of a table or of a parameter (a constant buffer, read only), and not a value that was lost.  CloudBSD fork: for a
+ * READ, one of the two may be the address of a table or of a parameter when the other is a pointer of no special kind ("p ? *p : field":
+ * the copy through the pointer is a global load behind the predicate, the other reads the constant buffer); two constant-buffer addresses,
+ * or one of them and a local or shared address, stay refused.
  */
 static bool
-split_sources_ok(struct ptx_nir_ctx *ctx, const struct ptx_nir_reg *reg)
+split_sources_ok(struct ptx_nir_ctx *ctx, const struct ptx_nir_reg *reg, bool writes)
 {
+   enum ptx_nir_kind kinds[ARRAY_SIZE(reg->split_names)];
+   unsigned read_only = 0;
+
    for (unsigned i = 0; i < ARRAY_SIZE(reg->split_names); i++) {
       struct ptx_operand op = { .kind = PTX_OPERAND_REG, .name = reg->split_names[i] };
-      enum ptx_nir_kind k = ptx_nir_operand_kval(ctx, &op).kind;
 
-      if (k != PTX_KIND_NONE && k != PTX_KIND_LOCAL && k != PTX_KIND_LOCALX && k != PTX_KIND_SHARED)
+      kinds[i] = ptx_nir_operand_kval(ctx, &op).kind;
+      read_only += kinds[i] == PTX_KIND_PARAM || kinds[i] == PTX_KIND_TABLE;
+   }
+   for (unsigned i = 0; i < ARRAY_SIZE(kinds); i++) {
+      bool is_read_only = kinds[i] == PTX_KIND_PARAM || kinds[i] == PTX_KIND_TABLE;
+
+      if (is_read_only && !writes && read_only == 1)
+         continue;
+      if (kinds[i] != PTX_KIND_NONE && kinds[i] != PTX_KIND_LOCAL && kinds[i] != PTX_KIND_LOCALX && kinds[i] != PTX_KIND_SHARED)
          return false;
    }
+   /* the one constant-buffer address is paired with a pointer of no special kind alone */
+   for (unsigned i = 0; read_only == 1 && i < ARRAY_SIZE(kinds); i++)
+      if (kinds[i] != PTX_KIND_PARAM && kinds[i] != PTX_KIND_TABLE && kinds[i] != PTX_KIND_NONE)
+         return false;
    return true;
 }
 
@@ -161,7 +177,7 @@ is_split_address(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
        ptx_nir_named_space(insn) != PTX_NIR_NSPACES)
       return false;
    reg = ptx_nir_find_reg(ctx, addr->base->name);
-   return reg && reg->split_ok && split_sources_ok(ctx, reg);
+   return reg && reg->split_ok && split_sources_ok(ctx, reg, writes_memory(insn));
 }
 
 /* An address of a shared or a local object, in a register or as a name: it may name its own space or none. */

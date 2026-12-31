@@ -1293,6 +1293,98 @@ for other in ("\tbar.warp.sync;\n", "\tbar.warp.arrive 7;\n", "\tbar.warp 7;\n")
               "a barrier of the warp of another form is refused as that form, not for the switch (switch '" + switch + "'): " + other.strip(),
               (rc_x, err_x[:100]))
 
+# "p ? *p : field": a selp between a pointer and the address of a field of the kernel parameter, and one load through the result (clang writes
+# a scalar that is read through a pointer or taken from the parameter this way).  It is built as two accesses behind the predicate of the
+# selp: the global load runs only on the side where the pointer is not null (a global load from address 0 is a fault on a card), the
+# parameter is read on the other.  Checked in the NIR that NAK is given after its own optimisation (NAK_DEBUG=print), where a pass may
+# have moved a load: the global load is in the block that the test "pointer is not zero" leads to, and in no other block.
+SELP_PARAM = (".version 8.7\n.target sm_120\n.address_size 64\n.visible .entry k(.param .align 8 .b8 job[16], .param .u64 outp)\n{\n"
+              "\t.reg .pred %p<3>;\n\t.reg .b32 %r<3>;\n\t.reg .b64 %rd<10>;\n\tmov.u64 %rd1, job;\n\tcvta.param.u64 %rd2, %rd1;\n"
+              "\tld.param.u64 %rd3, [job+8];\n\tcvta.to.global.u64 %rd4, %rd3;\n\tsetp.eq.u64 %p1, %rd4, 0;\n"
+              "\tselp.b64 %rd5, %rd2, %rd4, %p1;\n\tACCESS\n\tld.param.u64 %rd6, [outp];\n\tcvta.to.global.u64 %rd7, %rd6;\n"
+              "\tst.global.b32 [%rd7], %r1;\n\tret;\n}\n")
+
+
+def final_nir_blocks(program):
+    """The blocks of the NIR of the compute shader as NAK is given it: (the text of each block by its name, the `goto` that ends the first)."""
+    p = subprocess.run([helper, "--sm", "120"], input=program.encode(), capture_output=True, env=dict(os.environ, NAK_DEBUG="print"))
+    text = p.stderr.decode(errors="replace")
+    start = text.find("NIR for compute shader:")
+    if start < 0:
+        return p.returncode or 1, {}
+    section = text[start:text.index("NAK IR:", start)]
+    blocks, name = {}, None
+    for line in section.splitlines():
+        m = re.search(r"block (b\d+):", line)
+        if m:
+            name = m.group(1)
+            blocks[name] = []
+        elif name:
+            blocks[name].append(line)
+    return p.returncode, blocks
+
+
+rc_sp, blocks_sp = final_nir_blocks(SELP_PARAM.replace("ACCESS", "ld.b32 %r1, [%rd5];"))
+gotos = [(b, re.search(r"goto (b\d+) if %(\d+) else (b\d+)", "\n".join(lines))) for b, lines in blocks_sp.items()]
+gotos = [(b, m) for b, m in gotos if m]
+if rc_sp == 0 and len(gotos) == 1:
+    head, m = gotos[0]
+    taken, other, cond = m.group(1), m.group(3), m.group(2)
+    tested = re.search(r"%" + cond + r" = ine %\d+, %\d+ \(0x0\)", "\n".join(blocks_sp[head])) is not None
+    where = [b for b, lines in blocks_sp.items() if any("load_global_nv" in l for l in lines)]
+    check(tested and where == [taken] and not any("load_global_nv" in l for l in blocks_sp[other]) and
+          any("ldc_nv" in l and "base=32" in l for l in blocks_sp[other]),
+          "p ? *p : field is two accesses: the global load only in the block taken when the pointer is not zero, the parameter read in the other",
+          (tested, where, taken, other))
+    check(all("access=none" in l for lines in blocks_sp.values() for l in lines if "load_global_nv" in l),
+          "the global load of the split is not marked as one that may be speculated", None)
+else:
+    check(False, "p ? *p : field compiles and has one branch on the pointer", (rc_sp, [b for b, _ in gotos]))
+# a store through such a selp has no copy that writes the parameter: it stays refused, by name
+rc_st, _, err_st = run(["--sm", "120"], SELP_PARAM.replace("ACCESS", "mov.b32 %r1, 7;\n\tst.b32 [%rd5], %r1;"))
+check(rc_st == 1 and "through" in err_st, "a store through the selp of a pointer and a parameter address is refused", (rc_st, err_st[:120]))
+
+# The same for the other sources, each in a program of its own: the address of a table with a pointer is split (as the parameter address is);
+# a parameter address with a shared one, and a parameter address with a table address, have no global load to put behind the predicate and
+# stay refused.
+def selp_two(first, second, decls):
+    return (".version 8.7\n.target sm_120\n.address_size 64\n" + decls + ".visible .entry k(.param .align 8 .b8 job[16], .param .u64 outp)\n{\n"
+            "\t.reg .pred %p<3>;\n\t.reg .b32 %r<3>;\n\t.reg .b64 %rd<12>;\n\tmov.u64 %rd1, job;\n\tcvta.param.u64 %rd2, %rd1;\n"
+            "\tld.param.u64 %rd3, [job+8];\n\tcvta.to.global.u64 %rd4, %rd3;\n\tmov.u64 %rd9, tab;\n\tcvta.const.u64 %rd10, %rd9;\n"
+            "\tmov.u64 %rd11, sh;\n\tcvta.shared.u64 %rd8, %rd11;\n\tsetp.eq.u64 %p1, %rd4, 0;\n"
+            "\tselp.b64 %rd5, " + first + ", " + second + ", %p1;\n\tld.b32 %r1, [%rd5];\n\tld.param.u64 %rd6, [outp];\n"
+            "\tcvta.to.global.u64 %rd7, %rd6;\n\tst.global.b32 [%rd7], %r1;\n\tret;\n}\n")
+
+
+SELP_DECLS = ".const .align 4 .b8 tab[16] = {1,0,0,0,2,0,0,0,3,0,0,0,4,0,0,0};\n.shared .align 4 .b8 sh[16];\n"
+rc_tp, img_tp, err_tp = run(["--sm", "120"], selp_two("%rd10", "%rd4", SELP_DECLS))
+check(rc_tp == 0 and img_tp.startswith(b"NVPTXIMG"), "a selp of a table address and a pointer is split for a read", (rc_tp, err_tp[:120]))
+rc_ps, _, err_ps = run(["--sm", "120"], selp_two("%rd2", "%rd8", SELP_DECLS))
+check(rc_ps == 1 and "through" in err_ps, "a selp of a parameter address and a shared address stays refused", (rc_ps, err_ps[:120]))
+rc_pt, _, err_pt = run(["--sm", "120"], selp_two("%rd2", "%rd10", SELP_DECLS))
+check(rc_pt == 1 and "through" in err_pt, "a selp of a parameter address and a table address stays refused", (rc_pt, err_pt[:120]))
+# the value of the split reaches the result: the continuation block takes the global load from the block of the pointer and the parameter
+# read from the other (the phi), and the load takes the pointer itself as its address
+if rc_sp == 0 and len(gotos) == 1:
+    cont = "\n".join(l for b, lines in blocks_sp.items() for l in lines if " = phi " in l)
+    load_ids = [re.search(r"(%\d+) = @load_global_nv", l).group(1) for lines in blocks_sp.values() for l in lines if "load_global_nv" in l]
+    ldc_ids = [re.search(r"(%\d+) = @ldc_nv.*base=32,", l).group(1) for lines in blocks_sp.values() for l in lines if re.search(r"@ldc_nv.*base=32,", l)]
+    check(len(load_ids) == 1 and len(ldc_ids) == 1 and re.search(taken + r": " + load_ids[0] + r", " + other + r": " + ldc_ids[0], cont) is not None,
+          "the result of the split takes the global load from the pointer's block and the parameter read from the other", (cont, load_ids, ldc_ids))
+
+
+
+rc_ag, img_ag, err_ag = run(["--sm", "86"], atom_program("\tatom.add.u32 %r1, [%rd1], %r2;\n"))
+rc_an, img_an, err_an = run(["--sm", "86"], atom_program("\tatom.global.add.u32 %r1, [%rd1], %r2;\n"))
+check(rc_ag == 0 and rc_an == 0 and img_ag.startswith(b"NVPTXIMG") and img_ag == img_an,
+      "an atom with no space through a plain pointer is the atom.global", (rc_ag, err_ag[:100], rc_an))
+rc_sg, img_sg, err_sg = run(["--sm", "86"], atom_program("\tmov.u64 %rd3, sh;\n\tcvta.shared.u64 %rd4, %rd3;\n\tatom.add.u32 %r1, [%rd4], %r2;\n"))
+rc_sn, img_sn, err_sn = run(["--sm", "86"], atom_program("\tmov.u64 %rd3, sh;\n\tatom.shared.add.u32 %r1, [%rd3], %r2;\n"))
+check(rc_sg == 0 and rc_sn == 0 and img_sg.startswith(b"NVPTXIMG") and img_sg == img_sn and img_sg != img_ag,
+      "an atom with no space through a cvta.shared address is the atom.shared, and not the atom.global", (rc_sg, err_sg[:100], rc_sn, err_sn[:100]))
+rc_lg, _, err_lg = run(["--sm", "86"], atom_program("\tmov.u64 %rd3, lo;\n\tcvta.local.u64 %rd4, %rd3;\n\tatom.add.u32 %r1, [%rd4], %r2;\n"))
+check(rc_lg == 1 and "needs .global or .shared" in err_lg, "an atom with no space through a local address is refused by name", (rc_lg, err_lg[:120]))
+
 # mma lowers to NAK's HMMA and IMMA through the cooperative-matrix intrinsic.
 MMA = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"
        "\t.reg .b32 %r<11>;\n\tld.param.u64 %rd1, [p];\n"
