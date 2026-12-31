@@ -1194,6 +1194,42 @@ check(rc32o == 0 and rc64o == 0 and rc32z == 0 and out32o.startswith(b"NVPTXIMG"
       "ldmatrix with a 32-bit register and a displacement makes the code of the 64-bit register with it, and not the code without it",
       (rc32o, err32o[:200], rc64o, err64o[:200], rc32z))
 
+# LEA.X with a constant-buffer THIRD operand: the encoder writes the constant buffer of the third operand where the second operand's goes
+# (form 3 of the ALU encoding, "TODO set_src_cx" in sm70_encode.rs), and the RTX 3060 stopped the kernel of cublasSgemv, which had two of
+# them, with "Illegal Instruction Encoding".  The legalizer of LEA copies that operand into a register now: no code of any capability has
+# the instruction.  The program is the part of that kernel that makes it (a 64-bit address from a parameter and a pointer).
+def lea_x_with_constant_buffer(code):
+    """(the LEA instructions of the code, those with a constant-buffer THIRD operand).  The constant buffer of the second operand is form 5
+    (encode_alu_base: a register third operand and a constant-buffer second one), so form 3 is the third operand's alone."""
+    total = bad = 0
+    for j in range(0, len(code) - 15, 16):
+        op = struct.unpack("<Q", code[j:j + 8])[0] & 0xfff
+        if (op & 0x1ff) == 0x011:
+            total += 1
+            bad += ((op >> 9) & 7) == 3
+    return total, bad
+
+
+def code_of(image):
+    start = image.index(b"NVPTXIMG")
+    first = image.index(b"\n", start)
+    second = image.index(b"\n", first + 1)
+    size = int(image[first + 1:second].split()[2])
+    return image[second + 1:second + 1 + size]
+
+
+with open(os.path.join(data, "lea_form3.ptx")) as f:
+    LEA_FORM3 = f.read()
+for sm in ("75", "80", "86", "87", "89", "90", "100", "120", "121"):
+    program_l3 = LEA_FORM3.replace("sm_86", "sm_" + sm)
+    if sm == "121":
+        program_l3 = program_l3.replace(".version 8.7", ".version 8.8")
+    rc_l3, img_l3, err_l3 = run(["--sm", sm], program_l3)
+    lea_total, lea_bad = lea_x_with_constant_buffer(code_of(img_l3)) if img_l3.startswith(b"NVPTXIMG") else (0, -1)
+    # the program must make LEA instructions at all (a change that lowers its additions to IADD3 would pass the count of the bad ones)
+    check(rc_l3 == 0 and lea_total > 0 and lea_bad == 0,
+          "the code has LEA instructions and none has a constant-buffer third operand at sm_" + sm, (rc_l3, err_l3[:100], lea_total, lea_bad))
+
 # bar.warp.sync: the hardware WARPSYNC with the member mask, between the release and the acquire of the memory accesses.  It is not proven on
 # a card, so it is refused unless CUDA_NATIVE_PTX_UNVERIFIED names warp-sync.  The IR of NAK (NAK_DEBUG=print) shows it.
 def warp_barrier_program(barrier):

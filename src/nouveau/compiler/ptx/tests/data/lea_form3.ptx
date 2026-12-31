@@ -1,0 +1,32 @@
+
+.version 8.7
+.target sm_86
+.address_size 64
+.visible .entry k(
+	.param .align 16 .b8 k_param_0[192],
+	.param .u32 k_param_1
+)
+{
+	.reg .pred 	%p<53>;
+	.reg .b32 	%r<64>;
+	.reg .b64 	%rd<209>;
+	ld.param.v4.b32 	{%r16, %r6, %r21, %r7}, [k_param_0+176];
+	mov.u32 	%r19, %tid.x;
+	mad.lo.s32 	%r8, %r17, %r18, %r19;
+	setp.ge.u32 	%p3, %r8, %r16;
+	@%p3 bra 	$L__BB0_50;
+	ld.global.b64 	%rd193, [%rd12];
+	ld.param.v2.b64 	{%rd9, %rd10}, [k_param_0+144];
+	ld.b64 	%rd28, [%rd143];
+	cvta.to.global.u64 	%rd30, %rd193;
+	shl.b64 	%rd150, %rd9, 3;
+	add.s64 	%rd37, %rd30, %rd150;
+	mov.b64 	%rd199, 0d0000000000000000;
+	ld.global.b64 	%rd162, [%rd161];
+	add.s64 	%rd165, %rd37, %rd164;
+	ld.global.b64 	%rd166, [%rd165];
+	fma.rn.f64 	%rd199, %rd162, %rd166, %rd199;
+	mul.f64 	%rd200, %rd28, %rd199;
+	st.global.b64 	[%rd42], %rd200;
+$L__BB0_50:
+}

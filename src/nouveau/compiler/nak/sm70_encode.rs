@@ -1942,18 +1942,35 @@ impl SM70Op for OpISetP {
     }
 }
 
+/// CloudBSD fork: the legalization that OpLea and OpLeaX share: the first
+/// source and the third (the high part) are registers.  With a
+/// constant-buffer operand in the third place the encoder writes form 3 of the
+/// ALU encoding (see encode_alu_base: "TODO set_src_cx"), which the RTX 3060
+/// refused with "Illegal Instruction Encoding" (the kernel of cublasSgemv);
+/// no card has run it.
+fn legalize_lea_sources(
+    b: &mut LegalizeBuilder,
+    gpr: RegFile,
+    a: &mut Src,
+    dst_high: bool,
+    a_high: &mut Src,
+) {
+    b.copy_alu_src_if_not_reg(a, gpr, SrcType::ALU);
+    if dst_high {
+        b.copy_alu_src_if_not_reg(a_high, gpr, SrcType::ALU);
+    }
+}
+
 impl SM70Op for OpLea {
     fn legalize(&mut self, b: &mut LegalizeBuilder) {
         let gpr = op_gpr(self);
-        b.copy_alu_src_if_not_reg(&mut self.a, gpr, SrcType::ALU);
-        if self.dst_high {
-            b.copy_alu_src_if_both_not_reg(
-                &self.b,
-                &mut self.a_high,
-                gpr,
-                SrcType::ALU,
-            );
-        }
+        legalize_lea_sources(
+            b,
+            gpr,
+            &mut self.a,
+            self.dst_high,
+            &mut self.a_high,
+        );
     }
 
     fn encode(&self, e: &mut SM70Encoder<'_>) {
@@ -2000,16 +2017,13 @@ impl SM70Op for OpLea {
 
 impl SM70Op for OpLeaX {
     fn legalize(&mut self, b: &mut LegalizeBuilder) {
-        let gpr = op_gpr(self);
-        b.copy_alu_src_if_not_reg(&mut self.a, gpr, SrcType::ALU);
-        if self.dst_high {
-            b.copy_alu_src_if_both_not_reg(
-                &self.b,
-                &mut self.a_high,
-                gpr,
-                SrcType::ALU,
-            );
-        }
+        legalize_lea_sources(
+            b,
+            op_gpr(self),
+            &mut self.a,
+            self.dst_high,
+            &mut self.a_high,
+        )
     }
 
     fn encode(&self, e: &mut SM70Encoder<'_>) {
