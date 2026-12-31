@@ -256,4 +256,7 @@ ptx_nir_lower_half_forms(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, s
 bool
 ptx_nir_unverified(const char *name);
 
+/* An access with no state space through a pointer of no known origin took the global space: count the instruction (assumed.c). */
+void ptx_nir_note_assumed_global(const struct ptx_insn *insn);
+
 #endif

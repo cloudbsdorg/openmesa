@@ -178,8 +178,11 @@ builds("a value read from a table is data (the -O0 lookup)",
 # --- tables that are refused ----------------------------------------------------
 refused("a table and a global pointer selected, read with ld.global",
         kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, %rd8, %p1;\n" + LD), MIXED)
-refused("a table and a global pointer selected, read through the generic address",
-        kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, %rd8, %p1;\n\tld.u32 %r2, [%rd4];\n"), MIXED)
+# (a read through the generic address is split behind the predicate of the selp since the selp of a pointer and a constant-buffer address was
+# allowed for a read: the table is read as a table in one copy, the pointer as global in the other)
+builds("a table and a global pointer selected, read through the generic address: two accesses",
+       kernel("\tmov.u64 %rd2, ta;\n\tselp.u64 %rd4, %rd2, %rd8, %p1;\n\tld.u32 %r2, [%rd4];\n"),
+       reads_constant=False, global_load=True)
 builds("a table's address read as a shared address (cvta.shared)",
         kernel(SEL + "\tcvta.shared.u64 %rd5, %rd4;\n\tld.shared.u32 %r2, [%rd5];\n"), reads_constant=False)
 refused("min of a table address and a global pointer", kernel("\tmov.u64 %rd2, ta;\n\tmin.u64 %rd4, %rd2, %rd8;\n" + LD), MIXED)

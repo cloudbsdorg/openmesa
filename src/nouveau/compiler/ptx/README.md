@@ -110,6 +110,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/sync.c` | bar, membar and fence |
 | `middle/warp.c` | shfl, vote and redux |
 | `middle/cluster.c` | barrier.cluster, mapa and getctarank (the cluster of one block) |
+| `middle/assumed.c` | the count of the accesses that took the global space for a pointer of no known origin (the warning of the compiler) |
 | `middle/atomic.c` | atom and red |
 | `middle/match.c` | match.any.sync and match.all.sync |
 | `middle/matrix.c` | ldmatrix |
@@ -621,6 +622,12 @@ SM it needs, and the dry run reports the form.
   for `.s32` and `.u32`, 0x8000000000000000 for `.s64` and `.u64`, 0x8000 for
   `.s16` and `.u16`, and 0x80 for `.s8` and `.u8`.  A result narrower than its register (`cvt.s8.s32` into a `.b16`) is sign- or
   zero-extended to the register by the signedness of the type.
+- An `atom` or a `red` that names no state space (clang writes it so when the pointer is spilled to the stack and read back, as an
+  unoptimised build does) takes the space of its address by the rule of the loads: the space the address was made in (`cvta.shared`, an
+  object, a pointer followed through a call or a local slot), or global for a pointer of no known origin.  An address of local memory, of
+  a parameter or of a constant has no atomics and is refused by name.  A pointer of no known origin used with no space is an assumption
+  (the launch passes global pointers): the compiler says on standard error how many accesses took it, "warning: N accesses through a
+  pointer of no known origin take the global space"; a pointer made global by `cvta.to.global` is known and is not counted.
 - An access (`ld`, `st`, `atom`, `red`) through the result of a `selp.b64` of two addresses of
   two spaces (clang's `p == null ? &local : p`) is built twice behind the predicate of the
   `selp`, each copy in the space of its address.  For this selp of two spaces alone: the access

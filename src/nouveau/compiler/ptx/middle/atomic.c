@@ -106,6 +106,23 @@ parse_atom_mods(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    return true;
 }
 
+/*
+ * CloudBSD fork: an atom or a red with no state space is generic (clang writes it so when the pointer is spilled to the stack and read back,
+ * as an unoptimised build does).  It takes the space the address has, by the rule every access of the builder follows (ptx_nir_access_space):
+ * the space the address was made in (a cvta, an object), or global for a plain pointer (the launch passes global pointers).  An address that
+ * names a space the atomic has none in (local, a parameter, a constant) stays refused by name, by the check of the form.
+ */
+static void
+infer_atom_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn, struct ptx_nir_atom *a, unsigned first)
+{
+   enum ptx_nir_space space;
+
+   if (a->space != PTX_NIR_NSPACES || insn->noperands <= first || insn->operands[first].kind != PTX_OPERAND_ADDRESS)
+      return;
+   if (ptx_nir_access_space(ctx, insn, &insn->operands[first], "operates on", &space))
+      a->space = space;
+}
+
 /* Does the form of the atomic exist: its space, width and scope? */
 static bool
 check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
@@ -123,8 +140,8 @@ check_atom_form(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
                             "max; use atom.%s", ptx_nir_atomics[a->op].name,
                    ptx_nir_atomics[a->op].name);
    } else if (a->space != PTX_NIR_GLOBAL && a->space != PTX_NIR_SHARED) {
-      ptx_nir_fail(ctx, insn->line, "the instruction %s needs .global or .shared: an "
-                            "atomic of another memory is not supported",
+      ptx_nir_fail(ctx, insn->line, "the instruction %s needs .global or .shared, or an address "
+                            "of one of them: an atomic of another memory is not supported",
                    insn->opcode);
    } else if ((!strcmp(ptx_nir_atomics[a->op].name, "inc") ||
                !strcmp(ptx_nir_atomics[a->op].name, "dec")) &&
@@ -212,7 +229,10 @@ ptx_nir_lower_atom(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn)
    nir_variable_mode mode;
    nir_builder *bld = &ctx->b;
 
-   if (!parse_atom_mods(ctx, insn, &a) || !check_atom_form(ctx, insn, &a))
+   if (!parse_atom_mods(ctx, insn, &a))
+      return false;
+   infer_atom_space(ctx, insn, &a, first);
+   if (!check_atom_form(ctx, insn, &a))
       return false;
 
    if (a.ty.is_float)

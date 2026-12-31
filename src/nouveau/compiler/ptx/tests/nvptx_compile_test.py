@@ -1344,6 +1344,12 @@ else:
 rc_st, _, err_st = run(["--sm", "120"], SELP_PARAM.replace("ACCESS", "mov.b32 %r1, 7;\n\tst.b32 [%rd5], %r1;"))
 check(rc_st == 1 and "through" in err_st, "a store through the selp of a pointer and a parameter address is refused", (rc_st, err_st[:120]))
 
+# an atom or a red through a selp of a pointer and a parameter address has no copy that may write a constant buffer: refused by name
+for access in ("atom.global.add.u32 %r1, [%rd5], 1;", "atom.add.u32 %r1, [%rd5], 1;", "red.global.add.u32 [%rd5], 1;"):
+    rc_at, _, err_at = run(["--sm", "120"], SELP_PARAM.replace("ACCESS", access + "\n\tmov.b32 %r1, 5;"))
+    check(rc_at == 1 and "through" in err_at, "a selp of a pointer and a parameter address stays refused for " + access.split()[0], (rc_at, err_at[:120]))
+
+
 # The same for the other sources, each in a program of its own: the address of a table with a pointer is split (as the parameter address is);
 # a parameter address with a shared one, and a parameter address with a table address, have no global load to put behind the predicate and
 # stay refused.
@@ -1359,6 +1365,10 @@ def selp_two(first, second, decls):
 SELP_DECLS = ".const .align 4 .b8 tab[16] = {1,0,0,0,2,0,0,0,3,0,0,0,4,0,0,0};\n.shared .align 4 .b8 sh[16];\n"
 rc_tp, img_tp, err_tp = run(["--sm", "120"], selp_two("%rd10", "%rd4", SELP_DECLS))
 check(rc_tp == 0 and img_tp.startswith(b"NVPTXIMG"), "a selp of a table address and a pointer is split for a read", (rc_tp, err_tp[:120]))
+rc_tb, blocks_tb = final_nir_blocks(selp_two("%rd10", "%rd4", SELP_DECLS))
+loads_tb = [b for b, lines in blocks_tb.items() if any("load_global_nv" in l for l in lines)]
+check(rc_tb == 0 and len(loads_tb) == 1 and len(blocks_tb) >= 4,
+      "the table-and-pointer split has its global load in one block of its own (a branch on the pointer, a join)", (rc_tb, loads_tb, len(blocks_tb)))
 rc_ps, _, err_ps = run(["--sm", "120"], selp_two("%rd2", "%rd8", SELP_DECLS))
 check(rc_ps == 1 and "through" in err_ps, "a selp of a parameter address and a shared address stays refused", (rc_ps, err_ps[:120]))
 rc_pt, _, err_pt = run(["--sm", "120"], selp_two("%rd2", "%rd10", SELP_DECLS))
@@ -1372,6 +1382,13 @@ if rc_sp == 0 and len(gotos) == 1:
     check(len(load_ids) == 1 and len(ldc_ids) == 1 and re.search(taken + r": " + load_ids[0] + r", " + other + r": " + ldc_ids[0], cont) is not None,
           "the result of the split takes the global load from the pointer's block and the parameter read from the other", (cont, load_ids, ldc_ids))
 
+# An atom with no state space (an unoptimised build writes it so: the pointer is spilled to the stack and read back) takes the space of its
+# address: a plain pointer is global, an address made by cvta.shared is shared; the code is the code of the instruction that names the
+# space.  An address of local memory has no atomic and is refused by name.
+def atom_program(body):
+    return (".version 8.7\n.target sm_86\n.address_size 64\n.visible .entry k(.param .u64 p)\n{\n\t.reg .b32 %r<4>;\n\t.reg .b64 %rd<6>;\n"
+            "\t.shared .align 4 .b8 sh[16];\n\t.local .align 4 .b8 lo[16];\n\tld.param.u64 %rd1, [p];\n\tmov.u32 %r2, 1;\n" + body +
+            "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
 
 
 rc_ag, img_ag, err_ag = run(["--sm", "86"], atom_program("\tatom.add.u32 %r1, [%rd1], %r2;\n"))
@@ -1384,6 +1401,22 @@ check(rc_sg == 0 and rc_sn == 0 and img_sg.startswith(b"NVPTXIMG") and img_sg ==
       "an atom with no space through a cvta.shared address is the atom.shared, and not the atom.global", (rc_sg, err_sg[:100], rc_sn, err_sn[:100]))
 rc_lg, _, err_lg = run(["--sm", "86"], atom_program("\tmov.u64 %rd3, lo;\n\tcvta.local.u64 %rd4, %rd3;\n\tatom.add.u32 %r1, [%rd4], %r2;\n"))
 check(rc_lg == 1 and "needs .global or .shared" in err_lg, "an atom with no space through a local address is refused by name", (rc_lg, err_lg[:120]))
+
+# A pointer of no known origin (read from memory) used with no state space takes the global space, and the compiler says so on standard error,
+# by name and with the count; a pointer made global by cvta.to.global is known and has no warning.
+def plain_pointer_program(access):
+    return (".version 8.7\n.target sm_86\n.address_size 64\n.visible .entry k(.param .u64 p)\n{\n\t.reg .b32 %r<4>;\n\t.reg .b64 %rd<6>;\n"
+            "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd1, %rd1;\n\tld.global.u64 %rd2, [%rd1+8];\n" + access +
+            "\tst.global.b32 [%rd1], %r1;\n\tret;\n}\n")
+
+
+rc_w2, img_w2, err_w2 = run(["--sm", "86"], plain_pointer_program("\tld.b32 %r1, [%rd2];\n\tatom.add.u32 %r2, [%rd2], %r1;\n"))
+check(rc_w2 == 0 and "warning: 2 accesses through a pointer of no known origin take the global space" in err_w2,
+      "two accesses through a pointer read from memory, with no space, are counted in a warning", (rc_w2, err_w2[:200]))
+rc_w1, img_w1, err_w1 = run(["--sm", "86"], plain_pointer_program("\tld.global.b32 %r1, [%rd2];\n"))
+check(rc_w1 == 0 and "global space" not in err_w1, "an access that names .global has no warning", (rc_w1, err_w1[:200]))
+rc_w0, img_w0, err_w0 = run(["--sm", "86"], atom_program("\tcvta.to.global.u64 %rd2, %rd1;\n\tld.b32 %r1, [%rd2];\n\tatom.add.u32 %r3, [%rd2], %r1;\n"))
+check(rc_w0 == 0 and "global space" not in err_w0, "an access through a pointer made global by cvta.to.global has no warning", (rc_w0, err_w0[:200]))
 
 # mma lowers to NAK's HMMA and IMMA through the cooperative-matrix intrinsic.
 MMA = (HEADER + ".visible .entry k(.param .u64 p)\n{\n\t.reg .b64 %rd<2>;\n"

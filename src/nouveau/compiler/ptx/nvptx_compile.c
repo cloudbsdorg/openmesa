@@ -537,7 +537,13 @@ compile_all(void *ctx, const struct ptx_module *m, unsigned sm, bool json,
    nak = nak_compiler_create(&dev);
    k = rzalloc_array(ctx, struct nvptx_kernel, m->nfuncs ? m->nfuncs : 1);
 
+   ptx_nir_assumed_global_reset();
    rc = compile_module(ctx, m, nak, sm, k, &nk);
+   if (!rc && ptx_nir_assumed_global_count())
+      fprintf(stderr, "nvptx-compile: warning: %u access%s through a pointer of no known origin take%s the global space (the launch "
+              "passes global pointers); an address of shared or local memory that reaches one would be accessed wrongly\n",
+              ptx_nir_assumed_global_count(), ptx_nir_assumed_global_count() == 1 ? "" : "es",
+              ptx_nir_assumed_global_count() == 1 ? "s" : "");
    if (!rc) {
       static const struct module_data none = { .align = 1 };
       const struct module_data *md = nk ? &k[0].md : &none;

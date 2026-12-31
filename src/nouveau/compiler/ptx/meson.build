@@ -36,6 +36,7 @@ libnvptx_nir = static_library(
     'middle/splitaddr.c',
     'middle/arith.c',
     'middle/bf16.c',
+    'middle/assumed.c',
     'middle/atomic.c',
     'middle/bitwise.c',
     'middle/body.c',

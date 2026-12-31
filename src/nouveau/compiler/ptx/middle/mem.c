@@ -233,8 +233,11 @@ ptx_nir_access_space(struct ptx_nir_ctx *ctx, const struct ptx_insn *insn,
    if (addr_op->base && addr_op->base->kind == PTX_OPERAND_REG &&
        ptx_nir_operand_kval(ctx, addr_op->base).kind == PTX_KIND_NONE) {
       *space = modifier_space(insn);
-      if (*space == PTX_NIR_NSPACES)
+      if (*space == PTX_NIR_NSPACES) {
          *space = PTX_NIR_GLOBAL;
+         if (ptx_nir_operand_space(ctx, addr_op->base) == PTX_NIR_NSPACES) /* a cvta.to.global pointer is known, not assumed */
+            ptx_nir_note_assumed_global(insn);
+      }
       return true;
    }
 

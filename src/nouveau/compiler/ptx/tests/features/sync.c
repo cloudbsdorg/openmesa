@@ -278,7 +278,6 @@ test_atomic_refusals(void)
       "red.global.inc.s32 [%rd1], %r2;" "\t" "red.inc takes the type .u32, not .s32",
       "atom.global.min.f32 %r1, [%rd1], %r2;" "\t" "not supported on floats",
       "atom.local.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
-      "atom.add.u32 %r1, [%rd1], %r2;" "\t" "needs .global or .shared",
       "atom.global.add.u16 %r1, [%rd1], %r2;" "\t" "works on 32 and 64 bits",
       "atom.global.add %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
       "atom.global.u32 %r1, [%rd1], %r2;" "\t" "needs an operation and a type",
