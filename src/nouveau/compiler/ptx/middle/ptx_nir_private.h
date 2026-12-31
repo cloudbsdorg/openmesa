@@ -397,5 +397,4 @@ ptx_nir_find_lowering(const char *opcode, struct ptx_nir_lowering *out);
 
 #include "ptx_nir_helpers.h"
 #include "ptx_nir_joins.h"
-
 #endif
