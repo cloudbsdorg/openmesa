@@ -107,6 +107,7 @@ CUDA C --clang 23--> PTX text --libnvptx--> syntax tree --> NIR --> NAK
 | `middle/workgroup.c` | the work group size of a kernel |
 | `middle/nanosleep.c` | nanosleep |
 | `middle/griddep.c` | griddepcontrol, built to nothing (the launch contract) |
+| `middle/shared_refs.c` | the shared objects a kernel being built mentions (the others of the module take no room) |
 | `middle/sync.c` | bar, membar and fence |
 | `middle/warpdiv.c` | whether a `bar.warp.sync` is provably executed with the whole warp together (the divergence analysis of NIR on a copy) |
 | `middle/warp.c` | shfl, vote and redux |
@@ -532,6 +533,9 @@ SM it needs, and the dry run reports the form.
   hang": no row has shown that the ORDER of the memory accesses around the barrier is kept, because the controls that were to fail
   without the barrier did not fail.  The latency class of WARPSYNC with a register source (chosen as decoupled) is unproven.  Not known:
   where two bar.warp.sync of one program may stand when the lanes are not together.
+- The shared memory of a kernel is the room of the shared objects that it and the functions it names mention (`middle/shared_refs.c`): clang writes the
+  `.shared` object of a kernel as a static at module scope, and a module of many kernels declares them all, so the objects of the other kernels take no
+  room (a module of kernels of 40000 bytes each was refused as 'holds 370720 bytes').  A dynamic `.extern .shared` array is unchanged.
 - A module with no kernel (device functions only, or nothing) is an image with no entry (`NVPTXIMG 1`, then `end`): it loads and has nothing to
   launch.  A module with data and no kernel is refused by name: the data region is placed by the kernels that use it.
 - refused on purpose, with the reason in the message: `bar.arrive` and

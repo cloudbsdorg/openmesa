@@ -9,6 +9,7 @@
  */
 
 #include "ptx_nir_private.h"
+#include "ptx_nir_insns.h"
 
 /*
  * The index of the function of the name in the module, or -1.
@@ -376,6 +377,9 @@ ptx_nir_layout_module(struct ptx_nir_ctx *ctx, const struct ptx_module *module)
                         module->nfuncs ? module->nfuncs : 1);
 
    for (i = 0; i < module->ndecls; i++) {
+      /* CloudBSD fork: the shared objects of the other kernels of the module take no room (shared_refs.c) */
+      if (ptx_nir_decl_unused_by_kernel(ctx, module, &module->decls[i]))
+         continue;
       if (!ptx_nir_layout_decl(ctx, &module->decls[i], module->decls[i].line,
                                ctx->symbols) ||
           !ptx_nir_check_room(ctx, NULL, module->decls[i].line))

@@ -475,6 +475,58 @@ check(len(big) == LIMIT and run(["--sm", "120"], big)[0] == 0,
 refused("an input one byte over the limit", ["--sm", "120"], big + b"x", 1,
         "larger than")
 refused("SM zero", ["--sm", "0"], GOOD, 1, "the SM 0 is not known")
+# the shared memory of a kernel is what the kernel and its callees name: the shared objects of the other kernels of the module (clang writes each as
+# a static at module scope) take no room.  Two kernels of 40000 bytes each, a function that uses a third object, and a kernel that calls it.
+TWO_SHARED = (HEADER + ".shared .align 16 .b8 sa[40000];\n.shared .align 16 .b8 sb[40000];\n.shared .align 4 .b8 sc[1024];\n"
+              ".func use_c()\n{\n\t.reg .b32 %r<3>;\n\tmov.u32 %r1, 5;\n\tst.shared.b32 [sc+8], %r1;\n\tret;\n}\n"
+              ".visible .entry ka(.param .u64 p)\n{\n\t.reg .b32 %r<3>;\n\tmov.u32 %r1, 1;\n\tst.shared.b32 [sa+4], %r1;\n\tret;\n}\n"
+              ".visible .entry kb(.param .u64 p)\n{\n\t.reg .b32 %r<3>;\n\tmov.u32 %r1, 2;\n\tst.shared.b32 [sb+4], %r1;\n\tcall use_c, ();\n\tret;\n}\n")
+rc_sh, out_sh, err_sh = run(["--sm", "120", "--json"], TWO_SHARED)
+try:
+    sizes = {k["name"]: k["shared_bytes"] for k in json.loads(out_sh)["kernels"]}
+except Exception:
+    sizes = {}
+check(rc_sh == 0 and sizes == {"ka": 40000, "kb": 41024},
+      "each kernel has the room of the shared objects it and its callees name, not of the other kernels'", (rc_sh, sizes, err_sh[:120]))
+
+# the callee of two kernels counts once for each; a callee reached through another callee counts; and where the set of names cannot be determined (an
+# initializer that holds a name: refused today, and the layout would count every object if it were not) every object counts, as it did
+SHARED_CHAIN = (HEADER + ".shared .align 4 .b8 sf[512];\n.shared .align 4 .b8 sh[256];\n.shared .align 4 .b8 sx[8192];\n"
+                ".func h()\n{\n\t.reg .b32 %r<2>;\n\tmov.u32 %r1, 3;\n\tst.shared.b32 [sh], %r1;\n\tret;\n}\n"
+                ".func g()\n{\n\t.reg .b32 %r<2>;\n\tmov.u32 %r1, 4;\n\tst.shared.b32 [sf], %r1;\n\tcall h, ();\n\tret;\n}\n"
+                ".visible .entry ka(.param .u64 p)\n{\n\tcall g, ();\n\tret;\n}\n"
+                ".visible .entry kb(.param .u64 p)\n{\n\t.reg .b32 %r<2>;\n\tmov.u32 %r1, 1;\n\tst.shared.b32 [sx], %r1;\n\tcall g, ();\n\tret;\n}\n"
+                ".visible .entry kc(.param .u64 p)\n{\n\tret;\n}\n")
+rc_ch, out_ch, err_ch = run(["--sm", "120", "--json"], SHARED_CHAIN)
+try:
+    sizes_ch = {k["name"]: k["shared_bytes"] for k in json.loads(out_ch)["kernels"]}
+except Exception:
+    sizes_ch = {}
+check(rc_ch == 0 and sizes_ch == {"ka": 768, "kb": 8960, "kc": 0},
+      "a callee shared by two kernels and a callee reached through another callee are counted for each kernel, and a kernel that names none has none",
+      (rc_ch, sizes_ch, err_ch[:120]))
+SHARED_TABLE = SHARED_CHAIN.replace(".func h()", ".global .align 8 .u64 table[1] = {h};\n.func h()", 1)
+rc_tb2, out_tb2, err_tb2 = run(["--sm", "120", "--json"], SHARED_TABLE)
+check(rc_tb2 == 1 and "the address of h" in err_tb2,
+      "a table of function addresses is refused by name, so no kernel reaches a function (and its shared objects) by one the scan cannot see", (rc_tb2, err_tb2[:120]))
+
+# where an initializer holds a name that the scan cannot follow (the address of a data object here), every shared object counts for every kernel: the
+# fail-safe is measured, 4000 + 4000 bytes for a kernel that names one of them
+SHARED_OPEN = (HEADER + ".global .align 4 .b32 gv;\n.global .align 8 .u64 tab[1] = {gv};\n"
+               ".shared .align 16 .b8 sa[4000];\n.shared .align 16 .b8 sb[4000];\n"
+               ".visible .entry ka(.param .u64 p)\n{\n\t.reg .b32 %r<3>;\n\tmov.u32 %r1, 1;\n\tst.shared.b32 [sa+4], %r1;\n\tret;\n}\n")
+rc_op, out_op, err_op = run(["--sm", "120", "--json"], SHARED_OPEN)
+try:
+    sizes_op = {k["name"]: k["shared_bytes"] for k in json.loads(out_op)["kernels"]}
+except Exception:
+    sizes_op = {}
+check(rc_op == 0 and sizes_op == {"ka": 8000},
+      "where an initializer holds a name the scan cannot follow, every shared object counts for the kernel", (rc_op, sizes_op, err_op[:120]))
+# a function that calls itself ends the scan (and the build refuses it by name)
+refused("a function that calls itself and uses a shared object", ["--sm", "120"],
+        HEADER + ".shared .align 4 .b8 sa[256];\n.func f()\n{\n\t.reg .b32 %r<2>;\n\tmov.u32 %r1, 3;\n\tst.shared.b32 [sa], %r1;\n\tcall f, ();\n\tret;\n}\n"
+        ".visible .entry ka(.param .u64 p)\n{\n\tcall f, ();\n\tret;\n}\n", 1, "f calls f here")
+
 # a module with no kernel (device functions only, or nothing) is an image with no entry; with data and no kernel it is refused by name
 for what, text in (("functions only", HEADER + ".func f()\n{\n\tret;\n}\n"), ("nothing", HEADER)):
     rc_nk, img_nk, err_nk = run(["--sm", "120"], text)

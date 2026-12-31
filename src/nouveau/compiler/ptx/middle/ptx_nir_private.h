@@ -202,8 +202,9 @@ struct ptx_nir_ctx {
    void *mem_ctx;
    nir_shader *shader;
 
-   /* The kernel to build alone, or NULL to build every function. */
-   const char *only_entry;
+   const char *only_entry;        /* the kernel to build alone, or NULL to build every function */
+   bool names_open;               /* an initializer names something: the names the kernel mentions are not determined (shared_refs.c) */
+   struct hash_table *used_names; /* the names that kernel and its callees mention (shared_refs.c); NULL when built whole */
    struct ptx_diag diag;
    bool failed;
    /* A slot of a local object of the function holds the address of constant data (constmark.c). */

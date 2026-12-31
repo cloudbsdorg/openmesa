@@ -262,4 +262,7 @@ void ptx_nir_note_assumed_global(const struct ptx_insn *insn);
 /* The number of bar.warp.sync of the shader that are not provably executed with the whole warp together (warpdiv.c). */
 unsigned ptx_nir_divergent_warp_syncs(nir_shader *shader);
 
+/* Is this shared object of the module left out of the layout of the kernel being built, because the kernel and its callees do not mention it (shared_refs.c)? */
+bool ptx_nir_decl_unused_by_kernel(struct ptx_nir_ctx *ctx, const struct ptx_module *module, const struct ptx_decl *decl);
+
 #endif
